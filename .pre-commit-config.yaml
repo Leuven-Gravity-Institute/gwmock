@@ -33,6 +33,8 @@ repos:
       hooks:
           - id: typos
             args: []
+            # The JOSS paper names people, institutions and places.
+            exclude: ^paper/
 
     - repo: https://github.com/ComPWA/taplo-pre-commit
       rev: v0.9.3

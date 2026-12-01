@@ -32,8 +32,3 @@ aer = "aer"
 BA = "BA"
 # GWOSC's term for the time a detector was observing, not a misspelling of "lifetime"
 livetime = "livetime"
-# proper names in the JOSS paper (paper.md, paper.bib)
-STADIUS = "STADIUS"
-Circulaire = "Circulaire"
-Leary = "Leary"
-Frostig = "Frostig"
