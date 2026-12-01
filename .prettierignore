@@ -1,1 +1,3 @@
 docs/reference/**
+# The JOSS paper keeps the formatting the Open Journals toolchain was tested with.
+paper.md

@@ -1,0 +1,35 @@
+name: Draft PDF
+
+# Builds the JOSS paper (paper.md) with the Open Journals toolchain and uploads the PDF as an
+# artifact. Runs only on the joss-paper branch, which holds the paper for the JOSS submission.
+on:
+    push:
+        branches: [joss-paper]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    paper:
+        runs-on: ubuntu-latest
+        name: Paper draft
+        steps:
+            - name: Checkout
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+            - name: Build draft PDF
+              uses: openjournals/openjournals-draft-action@85a18372e48f551d8af9ddb7a747de685fbbb01c # v1.0
+              with:
+                  journal: joss
+                  paper-path: paper.md
+
+            - name: Upload PDF artifact
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: paper
+                  path: paper.pdf
