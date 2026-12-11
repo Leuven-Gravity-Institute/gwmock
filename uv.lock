@@ -860,11 +860,11 @@ requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
     { name = "filelock", specifier = ">=3.17.0" },
     { name = "gwmock-data", specifier = ">=0.4.7" },
-    { name = "gwmock-noise", specifier = ">=0.23.0" },
-    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.23.0" },
-    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.23.0" },
-    { name = "gwmock-pop", specifier = ">=0.21.0" },
-    { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.21.0" },
+    { name = "gwmock-noise", specifier = ">=0.23.1" },
+    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.23.1" },
+    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.23.1" },
+    { name = "gwmock-pop", specifier = ">=0.21.1" },
+    { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.21.1" },
     { name = "gwmock-signal", specifier = ">=0.24.1" },
     { name = "gwmock-signal", extras = ["gwpy"], marker = "extra == 'gwpy'", specifier = ">=0.24.1" },
     { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'cuda'", specifier = ">=0.24.1" },
@@ -925,7 +925,7 @@ wheels = [
 
 [[package]]
 name = "gwmock-noise"
-version = "0.23.0"
+version = "0.23.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -935,9 +935,9 @@ dependencies = [
     { name = "scipy" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/58/38/9efa4a42c3a92f92753c098cb572608cc612d23e9268d88c74e56f6e9921/gwmock_noise-0.23.0.tar.gz", hash = "sha256:c335c0092e0015218d3169a50800cdd82df6c19f324230c6c806bc601e3f961e", size = 1947537, upload-time = "2026-11-10T09:24:47.93Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/8c/ea03719e8e455e38dc290e1ffb7fcc8a4ec15340e3877cc20d30a23151c7/gwmock_noise-0.23.1.tar.gz", hash = "sha256:f488e83c0452aef8c9e3418ab16ba551717da67919314a838b5b59ca4e1be042", size = 1956651, upload-time = "2026-12-08T09:38:53.08Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/18/f3/2a7967bacf9b5c316a9b9122906092a945709178d6a78141ec57d40b2254/gwmock_noise-0.23.0-py3-none-any.whl", hash = "sha256:03d4acb89b3168a5ca03a0dba8be738dcc19706a72c2fbcb74ee6894373c119a", size = 1485425, upload-time = "2026-11-10T09:24:46.273Z" },
+    { url = "https://files.pythonhosted.org/packages/14/0a/20028d3b803b1727306751845a61dbfe5324150bb4f5349b4ea4627af218/gwmock_noise-0.23.1-py3-none-any.whl", hash = "sha256:5b29181d588ba2cd67ad777a3364ab88a680167a0e9029438f914361d308d027", size = 1485426, upload-time = "2026-12-08T09:38:51.431Z" },
 ]
 
 [package.optional-dependencies]
@@ -950,7 +950,7 @@ hdf5 = [
 
 [[package]]
 name = "gwmock-pop"
-version = "0.21.0"
+version = "0.21.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -961,9 +961,9 @@ dependencies = [
     { name = "ruyaml" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/80/98/4d2a658b3035309ca18976d9d75f27c098453960eef4c9bcfba10c9cf2e1/gwmock_pop-0.21.0.tar.gz", hash = "sha256:283e0e2f49beaa811a84d9fe7d190af2081ee016e7297703b602e29d582737b4", size = 560527, upload-time = "2026-11-25T13:27:06.323Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/55/553273874a8b682065c5e61ad934efa3f272c515bee0446c15c10087221e/gwmock_pop-0.21.1.tar.gz", hash = "sha256:9269df9df1b1041d978478189d1f19fb069358b1018a02af6c19546ff36e7715", size = 560617, upload-time = "2026-12-08T10:04:00.305Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/18/67/f3bfd2e8b8800d8480bbe3a360e5533b50d821369f0a35830212d34a422a/gwmock_pop-0.21.0-py3-none-any.whl", hash = "sha256:94d470ef4b9a970e60cafdab05a3d0a4b9fc13876540eb32ce369cb56efd9bd9", size = 211468, upload-time = "2026-11-25T13:27:04.779Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/35/b72898256abd1c81af9da8cfbde71cfea5239e3b61f0dc7edb3b9969de21/gwmock_pop-0.21.1-py3-none-any.whl", hash = "sha256:11d60eaa6889fba8bad29e9d42ca110231a47df4baddc53ae0e28c9f3174b7a1", size = 211467, upload-time = "2026-12-08T10:03:59.057Z" },
 ]
 
 [package.optional-dependencies]
