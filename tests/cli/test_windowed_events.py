@@ -1,0 +1,179 @@
+"""Events too long to generate whole are generated one segment at a time.
+
+A light binary from a low cutoff lasts days, longer than the signal backend projects in one piece. The
+signal adapter says so (``needs_window``), and the per-event loop then generates each segment's window of
+the event instead of the whole waveform and its tail. These tests stand a stub adapter in for the
+backend: its strain is an analytic function of GPS time over each event's span, so the segments the run
+builds can be compared with the function sample by sample.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from gwmock_data.multichannel_series import ON_GRID_EPOCH_METADATA_KEY, ON_GRID_METADATA_KEY
+
+from gwmock.cli.utils.config import Config
+from gwmock.data.time_series.time_series import TimeSeries
+from gwmock.utils.errors import DeterministicRefusalError
+
+_START = 1577491296.0
+_SAMPLING_FREQUENCY = 64.0
+_SEGMENT_DURATION = 16.0
+_N_SEGMENTS = 4
+_POPULATION_CSV = Path(__file__).resolve().parents[2] / "examples" / "signal" / "bbh_population.csv"
+
+#: Coalescing in segment 3, its waveform starting before the run: generated in windows.
+_LONG = {"coa_time": _START + 40.0, "lead": 100.0, "tail": 2.0, "frequency": 0.73, "windowed": True}
+#: Inside segment 1: generated whole.
+_SHORT = {"coa_time": _START + 20.0, "lead": 3.0, "tail": 1.0, "frequency": 2.1, "windowed": False}
+
+
+def _strain(event: Mapping[str, Any], times: np.ndarray) -> np.ndarray:
+    inside = (times >= event["coa_time"] - event["lead"]) & (times <= event["coa_time"] + event["tail"])
+    return np.where(inside, np.sin(2 * np.pi * event["frequency"] * (times - _START)), 0.0)
+
+
+class _AnalyticAdapter:
+    """A signal adapter whose strain is :func:`_strain`, generated whole or over a window."""
+
+    detector_names = ("E1",)
+
+    def __init__(self, refuse: bool = False) -> None:
+        self.windows: list[tuple[float, float, float]] = []
+        self.whole: list[float] = []
+        self._refuse = refuse
+
+    def pre_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
+        return parameters["lead"]
+
+    def post_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
+        return parameters["tail"]
+
+    def needs_window(self, parameters: Mapping[str, Any], **_: Any) -> bool:
+        if self._refuse and parameters["windowed"]:
+            raise ValueError("cannot be generated in time windows")
+        return bool(parameters["windowed"])
+
+    def simulate(self, parameters, *, sampling_frequency, output_grid, window=None, **_: Any) -> TimeSeries:
+        if window is None:
+            self.whole.append(parameters["coa_time"])
+            start = (
+                output_grid.epoch
+                + np.floor((parameters["coa_time"] - parameters["lead"] - output_grid.epoch) * sampling_frequency)
+                / sampling_frequency
+            )
+            n = int(np.ceil((parameters["lead"] + parameters["tail"]) * sampling_frequency)) + 2
+        else:
+            self.windows.append((parameters["coa_time"], *window))
+            start, n = window[0], round((window[1] - window[0]) * sampling_frequency)
+        times = start + np.arange(n) / sampling_frequency
+        chunk = TimeSeries(
+            data=_strain(parameters, times)[np.newaxis, :], start_time=start, sampling_frequency=sampling_frequency
+        )
+        chunk.metadata[ON_GRID_METADATA_KEY] = True
+        chunk.metadata[ON_GRID_EPOCH_METADATA_KEY] = float(output_grid.epoch)
+        return chunk
+
+
+def _orchestrator(working_directory: Path, adapter: _AnalyticAdapter, events: list[dict[str, Any]]):
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+
+    working_directory.mkdir(parents=True, exist_ok=True)
+    config = Config.model_validate(
+        {
+            "globals": {
+                "simulator-arguments": {
+                    "sampling-frequency": _SAMPLING_FREQUENCY,
+                    "duration": _SEGMENT_DURATION,
+                    "total-duration": _N_SEGMENTS * _SEGMENT_DURATION,
+                    "start-time": _START,
+                    "seed": 20261212,
+                },
+                "working-directory": str(working_directory),
+                "output-directory": "output",
+                "metadata-directory": "metadata",
+            },
+            "orchestration": {
+                "population": {
+                    "backend": "FilePopulationLoader",
+                    "source-type": "bbh",
+                    "n-samples": 1,
+                    "arguments": {"path": str(_POPULATION_CSV)},
+                },
+                "signal": {
+                    "source-type": "bbh",
+                    "waveform-model": "IMRPhenomD",
+                    "minimum-frequency": 30,
+                    "detectors": ["ET-Triangle-Sardinia"],
+                    "output": {
+                        "output_directory": "signal",
+                        "file_name": "sig-{{ detectors }}.gwf",
+                        "arguments": {"channel": "{{ detectors }}:STRAIN"},
+                    },
+                },
+            },
+        }
+    )
+    orchestrator = AdapterOrchestrator.from_config(
+        config.orchestration, global_simulator_arguments=dict(config.globals.simulator_arguments)
+    )
+    orchestrator.signal_adapter = adapter
+    orchestrator.detectors = ["E1"]
+    orchestrator.num_of_channels = 1
+    orchestrator._population_events = tuple(events)
+    orchestrator._placement_order_cache = None
+    return orchestrator
+
+
+def _run(orchestrator, n_segments: int = _N_SEGMENTS) -> list[tuple[np.ndarray, list[int]]]:
+    segments = []
+    for _ in range(n_segments):
+        segment = orchestrator.simulate()
+        ids = sorted({int(record["event_id"]) for record in orchestrator._segment_injections()})
+        segments.append((np.asarray(segment.signal_segment[0].value), ids))
+        orchestrator.update_state()
+    return segments
+
+
+@pytest.mark.requires_lalsuite
+def test_a_long_event_is_generated_segment_by_segment_and_a_short_one_whole(tmp_path):
+    adapter = _AnalyticAdapter()
+    events = [_SHORT, _LONG]
+    segments = _run(_orchestrator(tmp_path, adapter, events))
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    expected = _strain(_SHORT, times) + _strain(_LONG, times)
+    np.testing.assert_allclose(np.concatenate([data for data, _ in segments]), expected, rtol=0.0, atol=1e-12)
+    # One window per segment the long event reaches (it ends at 42 s, in segment 2), each the whole segment.
+    assert adapter.windows == [
+        (_LONG["coa_time"], _START + k * _SEGMENT_DURATION, _START + (k + 1) * _SEGMENT_DURATION) for k in range(3)
+    ]
+    assert adapter.whole == [_SHORT["coa_time"]]
+    # Provenance: each frame names the events in it; the long event is position 1, the short one 0.
+    assert [ids for _, ids in segments] == [[1], [0, 1], [1], []]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_long_event_continues_after_a_resume(tmp_path):
+    adapter = _AnalyticAdapter()
+    first = _orchestrator(tmp_path / "a", adapter, [_LONG])
+    _run(first, 1)
+    assert first.windowed_event_ids == [0]
+    resumed = _orchestrator(tmp_path / "b", adapter, [_LONG])
+    resumed.state = yaml.safe_load(yaml.safe_dump(first.state))  # as a checkpoint carries it
+    data, ids = _run(resumed, 1)[0]
+    times = _START + _SEGMENT_DURATION + np.arange(round(_SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(data, _strain(_LONG, times), rtol=0.0, atol=1e-12)
+    assert ids == [0]
+
+
+@pytest.mark.requires_lalsuite
+def test_an_event_the_adapter_cannot_window_fails_the_batch(tmp_path):
+    orchestrator = _orchestrator(tmp_path, _AnalyticAdapter(refuse=True), [_LONG])
+    with pytest.raises(DeterministicRefusalError, match="cannot be generated in time windows"):
+        orchestrator.simulate()

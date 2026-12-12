@@ -163,6 +163,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
     population_index = StateAttribute(0)
     noise_stream_committed_count = StateAttribute(0)
+    #: Catalogue positions of the consumed events generated one segment at a time (``needs_window`` on the
+    #: signal adapter) whose waveforms continue past the segment last built, in the order they were claimed.
+    #: A light binary from a low cutoff lasts days, longer than the signal backend projects in one piece,
+    #: so it carries no tail: every segment it reaches generates its own window of it. Checkpointed, so a
+    #: resumed run keeps generating the events it had claimed.
+    windowed_event_ids = StateAttribute(default_factory=list)
 
     def __init__(  # noqa: PLR0913
         self,
@@ -1056,6 +1062,17 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         grid = SamplingGrid(
             float(getattr(self.start_time, "value", self.start_time)), float(self.sampling_frequency.value)
         )
+        # The events claimed in earlier segments that are generated one segment at a time: this segment's
+        # window of each, first and in the order they were claimed, as carried tails are placed first.
+        continuing = []
+        for event_id in list(self.windowed_event_ids):
+            parameters = dict(self._population_events[int(event_id)])
+            if self._event_ended_before_segment_start(parameters):
+                continue
+            yield self._windowed_chunk(int(event_id), parameters, grid)
+            if self._event_continues_past_segment_end(parameters):
+                continuing.append(int(event_id))
+        self.windowed_event_ids = continuing
         while self.population_index < len(order):
             # `population_index` counts events consumed, and `order` turns that into the catalogue
             # position -- which is also the event id, so provenance keeps naming events by their
@@ -1077,6 +1094,16 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 continue
             if not self._event_starts_before_segment_end(parameters):
                 break
+            if self._needs_window(parameters):
+                # Too long to generate whole: this segment's window now, and every later segment it reaches
+                # its own, from `windowed_event_ids` above.
+                strain = self._windowed_chunk(event_id, parameters, grid)
+                self._batch_injections.append({"event_id": event_id, "parameters": dict(parameters)})
+                self.population_index = cast(int, self.population_index) + 1
+                if self._event_continues_past_segment_end(parameters):
+                    self.windowed_event_ids = [*self.windowed_event_ids, event_id]
+                yield strain
+                continue
             strain = self.signal_adapter.simulate(
                 parameters,
                 sampling_frequency=float(self.sampling_frequency.value),
@@ -1098,6 +1125,60 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             yield strain
             if strain.start_time >= self.end_time:
                 break
+
+    def _needs_window(self, parameters: Mapping[str, Any]) -> bool:
+        """Return whether the signal adapter generates this event one segment at a time (see ``windowed_event_ids``).
+
+        Raises:
+            DeterministicRefusalError: If the adapter refuses the event: one too long to generate whole, of a
+                model that cannot be generated in windows, fails every retry the same way.
+        """
+        query = getattr(self.signal_adapter, "needs_window", None)
+        if query is None:
+            return False
+        try:
+            return bool(
+                query(
+                    parameters,
+                    sampling_frequency=float(self.sampling_frequency.value),
+                    minimum_frequency=self.minimum_frequency,
+                    waveform_arguments=self._placement_waveform_arguments(),
+                    waveform_options=self.waveform_options,
+                )
+            )
+        except (ValueError, TypeError) as exc:
+            raise DeterministicRefusalError(f"{type(exc).__name__}: {exc}") from exc
+
+    def _event_continues_past_segment_end(self, parameters: Mapping[str, Any]) -> bool:
+        """Return whether this event's waveform has samples after the current segment ends.
+
+        An unknown tail continues: the event is then generated for one segment more than it reaches, which
+        costs a window of zeros and never drops signal.
+        """
+        tail = self._post_coalescence_duration(parameters)
+        end_time_value = float(getattr(self.end_time, "value", self.end_time))
+        return tail is None or float(parameters["coa_time"]) + float(tail) >= end_time_value
+
+    def _windowed_chunk(self, event_id: int, parameters: Mapping[str, Any], grid: SamplingGrid) -> TimeSeries:
+        """Generate the current segment's window of an event too long to generate whole.
+
+        The chunk covers the segment exactly, on its lattice, so it is added by whole samples and carries
+        no tail. In a run with segment gaps, the part of such an event inside a gap is never generated.
+        """
+        start = float(getattr(self.start_time, "value", self.start_time))
+        end = float(getattr(self.end_time, "value", self.end_time))
+        strain = self.signal_adapter.simulate(
+            parameters,
+            sampling_frequency=float(self.sampling_frequency.value),
+            minimum_frequency=self.minimum_frequency,
+            waveform_arguments=self.waveform_arguments,
+            waveform_options=self.waveform_options,
+            effects=self.effects,
+            output_grid=grid,
+            window=(start, end),
+        )
+        strain.metadata.update({"injection_parameters": dict(parameters), "event_id": event_id})
+        return strain
 
     def _warn_if_no_event_reaches_the_run(self) -> None:
         """Warn, once per orchestrator, when no event of the population reaches the requested span.

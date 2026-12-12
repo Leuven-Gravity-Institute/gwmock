@@ -836,6 +836,45 @@ class SignalAdapter:
                 minimum_frequency=minimum_frequency,
             )
 
+    def needs_window(
+        self,
+        parameters: Mapping[str, Any],
+        *,
+        sampling_frequency: float,
+        minimum_frequency: float,
+        waveform_arguments: Mapping[str, Any] | None = None,
+        waveform_options: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Return whether this event is too long to generate whole, so it is generated one segment at a time.
+
+        A light binary from a low cutoff lasts days, longer than the backend projects in one piece; such an
+        event is simulated window by window (``window`` on :meth:`simulate`). False for a backend without
+        the query, which generates every event whole.
+
+        Args:
+            parameters: Per-event source parameters, as :meth:`simulate` takes them.
+            sampling_frequency: Sample rate in Hz.
+            minimum_frequency: Low-frequency cutoff in Hz.
+            waveform_arguments: Fixed waveform parameters, as :meth:`simulate` takes them.
+            waveform_options: Extra waveform options, as :meth:`simulate` takes them.
+
+        Returns:
+            Whether the event is generated in windows.
+        """
+        query = getattr(self._backend, "needs_window", None)
+        if query is None:
+            return False
+        backend_parameters = self._backend_parameters(
+            parameters, waveform_arguments, waveform_options, minimum_frequency
+        )
+        try:
+            return bool(query(backend_parameters, sampling_frequency, minimum_frequency))
+        except ValueError as exc:
+            filtered = self._without_unsupported(exc, backend_parameters, waveform_arguments, minimum_frequency)
+            if filtered is None:
+                raise
+            return bool(query(filtered, sampling_frequency, minimum_frequency))
+
     def post_coalescence_duration(
         self,
         parameters: Mapping[str, Any],
@@ -905,6 +944,7 @@ class SignalAdapter:
         effects: ProjectionEffects | None = None,
         earth_rotation: bool | None = None,
         output_grid: SamplingGrid | None = None,
+        window: tuple[float, float] | None = None,
     ) -> DetectorStrainStack:
         """Generate one detector strain stack via the public ``gwmock_signal`` API.
 
@@ -926,6 +966,8 @@ class SignalAdapter:
                 when ``None`` or to a backend that does not name it, such as a third-party backend or a
                 gwmock-signal older than the option, which is then called as before
                 (:meth:`places_on_grid`).
+            window: GPS ``(start, end)`` of the part of the signal to return, for an event too long to
+                generate whole (:meth:`needs_window`); forwarded to the backend's ``simulate``.
 
         Returns:
             A DetectorStrainStack instance.
@@ -943,6 +985,13 @@ class SignalAdapter:
             parameters, waveform_arguments, waveform_options, minimum_frequency
         )
         placement = {"output_grid": output_grid} if output_grid is not None and self.places_on_grid() else {}
+        if window is not None:
+            if not self._backend_names("window"):
+                raise DeterministicRefusalError(
+                    "this event is generated one segment at a time, and the signal backend's simulate takes "
+                    "no window; install a gwmock-signal that generates windows"
+                )
+            placement["window"] = (float(window[0]), float(window[1]))
         try:
             try:
                 return self._backend.simulate(
@@ -991,6 +1040,7 @@ class SignalAdapter:
         effects: ProjectionEffects | None = None,
         earth_rotation: bool | None = None,
         output_grid: SamplingGrid | None = None,
+        window: tuple[float, float] | None = None,
     ) -> TimeSeries:
         """Generate one signal chunk via the public gwmock-signal ``simulate`` API.
 
@@ -1012,6 +1062,9 @@ class SignalAdapter:
                 injection adds it by whole samples instead of resampling it a second time. Another
                 backend is called as before and its chunk resampled when injected. Refused with
                 ``background``, whose own lattice decides where the sum lies.
+            window: GPS ``(start, end)`` of the part of the signal to return, for an event too long to
+                generate whole (:meth:`needs_window`). The chunk then covers the window only and ends
+                abruptly at its edges, so it is not marked tapered.
 
         Returns:
             A TimeSeries instance.
@@ -1030,6 +1083,7 @@ class SignalAdapter:
             background=background,
             effects=effects,
             output_grid=output_grid,
+            window=window,
         )
         chunk = TimeSeries(
             data=strain_stack.data,
@@ -1043,6 +1097,7 @@ class SignalAdapter:
         declared = getattr(self._backend, "polarizations_tapered", None)
         if (
             background is None
+            and window is None
             and callable(declared)
             and declared(
                 self._backend_parameters(parameters, waveform_arguments, waveform_options, minimum_frequency),
@@ -1069,8 +1124,12 @@ class SignalAdapter:
         passed by keyword, as it is: a positional-only parameter of that name does not count. A signature
         that cannot be read counts as not naming it. In each of those cases the backend is called as before.
         """
+        return self._backend_names("output_grid")
+
+    def _backend_names(self, name: str) -> bool:
+        """Return whether the backend's ``simulate`` names a keyword parameter *name* (see :meth:`places_on_grid`)."""
         try:
-            parameter = inspect.signature(self._backend.simulate).parameters.get("output_grid")
+            parameter = inspect.signature(self._backend.simulate).parameters.get(name)
         except (AttributeError, TypeError, ValueError):
             return False
         return parameter is not None and parameter.kind in (
