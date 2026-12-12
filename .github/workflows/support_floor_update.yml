@@ -22,7 +22,7 @@ jobs:
 
             - name: Apply support policy (spec0, from pyproject tool table)
               id: policy
-              uses: isaac-cf-wong/dependency-support-policy-action@b6cbe3a70e072d31c537978451edbbcbd3401ec9 # v0.3.0
+              uses: isaac-cf-wong/dependency-support-policy-action@abbbb9a9f55a647dd8315b7953beb38668d16262 # v0.3.1
               with:
                   mode: update
 
