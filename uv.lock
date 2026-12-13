@@ -865,11 +865,11 @@ requires-dist = [
     { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.23.1" },
     { name = "gwmock-pop", specifier = ">=0.21.1" },
     { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.21.1" },
-    { name = "gwmock-signal", specifier = ">=0.24.1" },
-    { name = "gwmock-signal", extras = ["gwpy"], marker = "extra == 'gwpy'", specifier = ">=0.24.1" },
-    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'cuda'", specifier = ">=0.24.1" },
-    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'jax'", specifier = ">=0.24.1" },
-    { name = "gwmock-signal", extras = ["sgwb"], marker = "extra == 'sgwb'", specifier = ">=0.24.1" },
+    { name = "gwmock-signal", specifier = ">=0.25.0" },
+    { name = "gwmock-signal", extras = ["gwpy"], marker = "extra == 'gwpy'", specifier = ">=0.25.0" },
+    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'cuda'", specifier = ">=0.25.0" },
+    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'jax'", specifier = ">=0.25.0" },
+    { name = "gwmock-signal", extras = ["sgwb"], marker = "extra == 'sgwb'", specifier = ">=0.25.0" },
     { name = "gwpy", marker = "extra == 'gwpy'", specifier = ">=4.0.0" },
     { name = "h5py", marker = "extra == 'hdf5'", specifier = ">=3.13.0" },
     { name = "h5py", marker = "extra == 'pycbc'", specifier = ">=3.13.0" },
@@ -973,7 +973,7 @@ hdf5 = [
 
 [[package]]
 name = "gwmock-signal"
-version = "0.24.1"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -983,9 +983,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/16/4cfcfcef48ca64b2a067809a921c0ff6ef01101d446dbb1b43b04c890ce9/gwmock_signal-0.24.1.tar.gz", hash = "sha256:fc18b192fdcc2d280aad91a8d9c65556b05902afb7a6c6ba36f53b63ce4c8599", size = 749592, upload-time = "2026-11-17T07:17:48.241Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/d6/02d4b6be0bd2167529df986540d1d1e8de6f3da719b043823ca83741a745/gwmock_signal-0.25.0.tar.gz", hash = "sha256:84bdddb32cf32294575acc95c2029fbe7e6ae040cc6872c47ab84e244d8ce840", size = 773248, upload-time = "2026-12-13T13:37:17.416Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9b/36/c0eef76df6ef5ed492c51a7ca63f8e2c24164fbec07868ec885ddb96cb7d/gwmock_signal-0.24.1-py3-none-any.whl", hash = "sha256:52e9df876e88fca7d69bfe77a33a061d02cc22193846a73e32cc6691717a1185", size = 260953, upload-time = "2026-11-17T07:17:46.489Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/75/dfe6d21ff7b93ea4af170c20c4a2d7fb956a5fca98243a7b44ded1ca0664/gwmock_signal-0.25.0-py3-none-any.whl", hash = "sha256:284948ba8fb9dc9cee2b0fc52f43eaca583ae4ee6d6f2e5fe1847d7f1d14daf0", size = 271913, upload-time = "2026-12-13T13:37:15.865Z" },
 ]
 
 [package.optional-dependencies]
