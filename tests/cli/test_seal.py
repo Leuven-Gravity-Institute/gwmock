@@ -1,0 +1,355 @@
+"""Sealing a blind release, and opening the sealed archive at the reveal."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from gwmock_data import hdf5
+from typer.testing import CliRunner
+
+from gwmock.cli.main import app
+from gwmock.cli.seal import (
+    SALT_MEMBER,
+    SealError,
+    read_sums,
+    seal_release,
+    unseal_archive,
+)
+from gwmock.cli.utils.metadata import embed_metadata_record
+
+runner = CliRunner()
+
+#: coreutils sha256sum, which participants check a release with.
+SHA256SUM = shutil.which("sha256sum")
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_strain(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdf5.write(hdf5.Group({"E1:STRAIN": hdf5.Dataset(np.arange(8.0), {"t0": 100.0, "dt": 0.25})}), str(path))
+    return path
+
+
+@pytest.fixture
+def layout(tmp_path: Path) -> dict[str, Path]:
+    """A release directory of data files, and a run's withheld files outside it."""
+    release = tmp_path / "release"
+    (release / "E1").mkdir(parents=True)
+    (release / "E1" / "E1-STRAIN-1000-4096.gwf").write_bytes(b"frame bytes one")
+    (release / "E2-STRAIN-1000-4096.gwf").write_bytes(b"frame bytes two")
+    _write_strain(release / "E3-STRAIN-1000-4096.hdf5")
+
+    run = tmp_path / "run"
+    metadata = run / "metadata"
+    metadata.mkdir(parents=True)
+    (metadata / "orchestration-0.metadata.json").write_text('{"config": {"seed": 7}}\n')
+    (metadata / "orchestration-0_state_key.npy").write_bytes(b"\x93NUMPY state")
+    (metadata / "signal_index.yaml").write_text("events: []\n")
+    (metadata / "orchestration-0.private.json").write_text('{"author": "someone", "hostname": "box"}\n')
+    config = run / "config.yaml"
+    config.write_text("globals: {}\norchestration:\n  population:\n    seed: 7\n")
+    return {"tmp": tmp_path, "release": release, "metadata": metadata, "config": config}
+
+
+def _seal(layout: dict[str, Path], archive_name: str = "withheld.tar", **kwargs):
+    return seal_release(
+        layout["release"], [layout["config"], layout["metadata"]], layout["tmp"] / archive_name, **kwargs
+    )
+
+
+class TestSeal:
+    def test_the_archive_starts_with_a_256_bit_salt_and_holds_every_withheld_file(self, layout):
+        result = _seal(layout)
+        with tarfile.open(result.archive) as tar:
+            members = tar.getmembers()
+            assert members[0].name == SALT_MEMBER
+            salt = tar.extractfile(members[0]).read().decode()
+            names = [member.name for member in members[1:]]
+            config_bytes = tar.extractfile("config.yaml").read()
+        assert len(salt.strip()) == 64
+        int(salt.strip(), 16)
+        assert names == [
+            "config.yaml",
+            "metadata/orchestration-0.metadata.json",
+            "metadata/orchestration-0_state_key.npy",
+            "metadata/signal_index.yaml",
+        ]
+        assert config_bytes == layout["config"].read_bytes()
+
+    def test_private_details_are_left_out_unless_asked_for(self, layout):
+        result = _seal(layout)
+        assert result.skipped_private == ("metadata/orchestration-0.private.json",)
+        with tarfile.open(result.archive) as tar:
+            assert "metadata/orchestration-0.private.json" not in tar.getnames()
+        included = _seal(layout, "with-private.tar", overwrite=True, include_private=True)
+        assert included.skipped_private == ()
+        assert "metadata/orchestration-0.private.json" in included.withheld_files
+
+    def test_the_archive_names_no_owner_and_is_private_until_the_reveal(self, layout):
+        result = _seal(layout)
+        with tarfile.open(result.archive) as tar:
+            for member in tar.getmembers():
+                assert (member.uname, member.gname, member.uid, member.gid, member.mtime) == ("", "", 0, 0, 0)
+        assert result.archive.stat().st_mode & 0o077 == 0
+
+    def test_sha256sums_lists_every_public_file_and_the_archive(self, layout):
+        result = _seal(layout)
+        listed = read_sums(result.sums_file)
+        release = layout["release"]
+        assert listed == {
+            "E1/E1-STRAIN-1000-4096.gwf": _sha256(release / "E1" / "E1-STRAIN-1000-4096.gwf"),
+            "E2-STRAIN-1000-4096.gwf": _sha256(release / "E2-STRAIN-1000-4096.gwf"),
+            "E3-STRAIN-1000-4096.hdf5": _sha256(release / "E3-STRAIN-1000-4096.hdf5"),
+            "withheld.tar": _sha256(result.archive),
+        }
+
+    @pytest.mark.skipif(SHA256SUM is None, reason="needs coreutils sha256sum")
+    def test_sha256sum_checks_the_release_before_and_after_the_reveal(self, layout):
+        result = _seal(layout)
+        release = layout["release"]
+        before = subprocess.run(  # noqa: S603  # fixed arguments, no shell
+            [SHA256SUM, "--check", "--ignore-missing", result.sums_file.name],
+            check=False,
+            cwd=release,
+            capture_output=True,
+        )
+        assert before.returncode == 0, before.stdout + before.stderr
+        shutil.copy(result.archive, release / result.archive.name)
+        after = subprocess.run(  # noqa: S603  # fixed arguments, no shell
+            [SHA256SUM, "--check", result.sums_file.name], check=False, cwd=release, capture_output=True
+        )
+        assert after.returncode == 0, after.stdout + after.stderr
+        assert after.stdout.count(b": OK") == 4
+
+    def test_two_seals_of_the_same_files_have_different_digests(self, layout):
+        first = _seal(layout, "first.tar")
+        second = _seal(layout, "second.tar", overwrite=True)
+        assert first.archive_sha256 != second.archive_sha256
+
+    def test_without_the_salt_the_digest_does_not_confirm_a_guess(self, layout):
+        """Rebuilding every withheld file exactly still does not reproduce the published digest."""
+        result = _seal(layout)
+        rebuilt = io.BytesIO()
+        with (
+            tarfile.open(result.archive) as source,
+            tarfile.open(fileobj=rebuilt, mode="w", format=tarfile.PAX_FORMAT) as tar,
+        ):
+            for member in source.getmembers():
+                payload = source.extractfile(member).read()
+                if member.name == SALT_MEMBER:
+                    payload = b"0" * 64 + b"\n"  # everything right but the salt
+                tar.addfile(member, io.BytesIO(payload))
+        assert hashlib.sha256(rebuilt.getvalue()).hexdigest() != result.archive_sha256
+
+
+class TestSealRefusals:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "orchestration-0.metadata.json",
+            "merged.metadata.yaml",
+            "orchestration-0.private.json",
+            "orchestration-0_state_bit_generator.npy",
+            "signal_index.yaml",
+            "glitch_index.yaml",
+            "index.yaml",
+            "simulation.checkpoint.json",
+            "resource_usage_summary.json",
+            "signal_index.yaml.lock",
+        ],
+    )
+    def test_a_bookkeeping_file_among_the_public_files_is_refused(self, layout, name):
+        (layout["release"] / name).write_text("{}")
+        with pytest.raises(SealError, match="bookkeeping"):
+            _seal(layout)
+        assert not (layout["tmp"] / "withheld.tar").exists()
+        assert not (layout["release"] / "SHA256SUMS").exists()
+
+    def test_a_configuration_among_the_public_files_is_refused_whatever_its_name(self, layout):
+        shutil.copy(layout["config"], layout["release"] / "challenge.yml")
+        with pytest.raises(SealError, match="configuration"):
+            _seal(layout)
+
+    def test_a_yaml_file_that_is_not_a_configuration_is_published(self, layout):
+        (layout["release"] / "segments.yaml").write_text("segments: [[1000, 5096]]\n")
+        assert "segments.yaml" in _seal(layout).public_files
+
+    def test_the_override_publishes_bookkeeping_files(self, layout):
+        (layout["release"] / "signal_index.yaml").write_text("events: []\n")
+        result = _seal(layout, allow_bookkeeping=True)
+        assert "signal_index.yaml" in result.public_files
+
+    def test_an_hdf5_file_carrying_its_run_record_is_refused(self, layout):
+        embed_metadata_record(layout["release"] / "E3-STRAIN-1000-4096.hdf5", {"config": {"seed": 7}})
+        with pytest.raises(SealError, match="run's record"):
+            _seal(layout)
+        assert "E3-STRAIN-1000-4096.hdf5" in _seal(layout, allow_embedded_record=True).public_files
+
+    def test_an_empty_release_is_refused(self, layout):
+        shutil.rmtree(layout["release"])
+        layout["release"].mkdir()
+        with pytest.raises(SealError, match="no files to publish"):
+            _seal(layout)
+
+    def test_withholding_nothing_is_refused(self, layout):
+        with pytest.raises(SealError, match="Nothing is withheld"):
+            seal_release(layout["release"], [], layout["tmp"] / "withheld.tar")
+        empty = layout["tmp"] / "empty"
+        empty.mkdir()
+        with pytest.raises(SealError, match="hold no files"):
+            seal_release(layout["release"], [empty], layout["tmp"] / "withheld.tar")
+
+    def test_a_withheld_path_inside_the_release_is_refused(self, layout):
+        inside = layout["release"] / "metadata"
+        shutil.copytree(layout["metadata"], inside)
+        with pytest.raises(SealError, match="overlaps the release directory"):
+            seal_release(layout["release"], [inside], layout["tmp"] / "withheld.tar")
+        with pytest.raises(SealError, match="overlaps the release directory"):
+            seal_release(layout["release"], [layout["tmp"]], layout["tmp"] / "withheld.tar")
+
+    def test_an_archive_inside_the_release_is_refused(self, layout):
+        with pytest.raises(SealError, match="outside the release directory"):
+            seal_release(layout["release"], [layout["config"]], layout["release"] / "withheld.tar")
+
+    def test_an_existing_archive_is_kept_without_overwrite(self, layout):
+        _seal(layout)
+        before = _sha256(layout["tmp"] / "withheld.tar")
+        with pytest.raises(SealError, match="exists"):
+            _seal(layout)
+        assert _sha256(layout["tmp"] / "withheld.tar") == before
+
+    def test_a_symbolic_link_in_the_release_is_refused(self, layout):
+        (layout["release"] / "link.gwf").symlink_to(layout["release"] / "E2-STRAIN-1000-4096.gwf")
+        with pytest.raises(SealError, match="symbolic link"):
+            _seal(layout)
+
+
+class TestUnseal:
+    def test_a_revealed_archive_is_checked_and_extracted(self, layout):
+        result = _seal(layout)
+        out = layout["tmp"] / "revealed"
+        salt = unseal_archive(result.archive, result.sums_file, out)
+        assert len(salt) == 64
+        assert (out / "config.yaml").read_bytes() == layout["config"].read_bytes()
+        assert (out / "metadata" / "signal_index.yaml").read_text() == "events: []\n"
+        assert (out / SALT_MEMBER).read_text().strip() == salt
+
+    def test_an_archive_that_differs_from_the_published_digest_is_refused(self, layout):
+        result = _seal(layout)
+        tampered = layout["tmp"] / "tampered" / result.archive.name
+        tampered.parent.mkdir()
+        data = bytearray(result.archive.read_bytes())
+        data[-1] ^= 1
+        tampered.write_bytes(bytes(data))
+        out = layout["tmp"] / "revealed"
+        with pytest.raises(SealError, match="differs from the published"):
+            unseal_archive(tampered, result.sums_file, out)
+        assert not out.exists()
+
+    def test_an_archive_the_checksums_do_not_list_is_refused(self, layout):
+        result = _seal(layout)
+        renamed = result.archive.with_name("other.tar")
+        result.archive.rename(renamed)
+        with pytest.raises(SealError, match=r"lists no file named other\.tar"):
+            unseal_archive(renamed, result.sums_file, layout["tmp"] / "revealed")
+
+    def test_a_non_empty_output_directory_is_refused(self, layout):
+        result = _seal(layout)
+        out = layout["tmp"] / "revealed"
+        out.mkdir()
+        (out / "keep.txt").write_text("x")
+        with pytest.raises(SealError, match="new or empty directory"):
+            unseal_archive(result.archive, result.sums_file, out)
+
+    @pytest.mark.parametrize(
+        ("name", "kind"),
+        [
+            ("../escape.txt", tarfile.REGTYPE),
+            ("/abs/escape.txt", tarfile.REGTYPE),
+            ("link", tarfile.SYMTYPE),
+            ("hard", tarfile.LNKTYPE),
+        ],
+    )
+    def test_a_member_that_would_leave_the_output_is_refused(self, layout, name, kind):
+        archive = layout["tmp"] / "evil.tar"
+        with tarfile.open(archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            salt = b"a" * 64 + b"\n"
+            info = tarfile.TarInfo(SALT_MEMBER)
+            info.size = len(salt)
+            tar.addfile(info, io.BytesIO(salt))
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            if kind == tarfile.REGTYPE:
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            else:
+                info.linkname = "/etc/passwd"
+                tar.addfile(info)
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)}  evil.tar\n")
+        out = layout["tmp"] / "revealed"
+        with pytest.raises(SealError, match="nothing extracted"):
+            unseal_archive(archive, sums, out)
+        assert not out.exists()
+        assert not (layout["tmp"] / "escape.txt").exists()
+
+    def test_an_archive_without_a_salt_is_refused(self, layout):
+        archive = layout["tmp"] / "plain.tar"
+        with tarfile.open(archive, mode="w") as tar:
+            tar.add(layout["config"], arcname="config.yaml")
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)} *plain.tar\n")
+        with pytest.raises(SealError, match="not a sealed archive"):
+            unseal_archive(archive, sums, layout["tmp"] / "revealed")
+
+
+class TestCommands:
+    def test_seal_and_unseal_from_the_command_line(self, layout):
+        archive = layout["tmp"] / "withheld.tar"
+        sealed = runner.invoke(
+            app,
+            [
+                "seal",
+                str(layout["release"]),
+                "--withhold",
+                str(layout["config"]),
+                "--withhold",
+                str(layout["metadata"]),
+                "--archive",
+                str(archive),
+            ],
+        )
+        assert sealed.exit_code == 0, sealed.output
+        assert "keep withheld.tar back until the reveal" in sealed.output
+        out = layout["tmp"] / "revealed"
+        opened = runner.invoke(
+            app, ["unseal", str(archive), "--sums", str(layout["release"] / "SHA256SUMS"), "--output", str(out)]
+        )
+        assert opened.exit_code == 0, opened.output
+        assert (out / "config.yaml").exists()
+
+    def test_a_refusal_exits_non_zero_with_the_reason(self, layout):
+        (layout["release"] / "signal_index.yaml").write_text("events: []\n")
+        result = runner.invoke(
+            app,
+            [
+                "seal",
+                str(layout["release"]),
+                "--withhold",
+                str(layout["config"]),
+                "--archive",
+                str(layout["tmp"] / "w.tar"),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "signal_index.yaml" in result.output

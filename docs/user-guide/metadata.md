@@ -161,5 +161,8 @@ paths, but nothing can recognise a user name typed into an unrelated
 configuration value; review the `config` section of a record before a public
 release.
 
+For a blind mock data challenge, which withholds the configurations and metadata
+until the truths are revealed, see [Releasing Blind Data](blind-release.md).
+
 See [Reproducibility](reproducibility.md) for the full schema, reproduction
 recipe, and versioning rules.

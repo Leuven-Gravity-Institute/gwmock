@@ -65,6 +65,7 @@ nav = [
     { "Metadata Files" = "user-guide/metadata.md" },
     { "Reproducibility" = "user-guide/reproducibility.md" },
     { "Validating Output Files" = "user-guide/validate.md" },
+    { "Releasing Blind Data" = "user-guide/blind-release.md" },
     { "Publishing Data to Zenodo" = "user-guide/repository.md" },
     { "Running Simulations on a Cluster" = "user-guide/cluster.md" },
   ] },

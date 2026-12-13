@@ -1,0 +1,574 @@
+# ruff: noqa: PLC0415
+"""Seal a blind data release, and open the sealed archive once the truths are revealed.
+
+A blind mock data challenge publishes its data files and withholds everything that says what is in
+them: the configurations, the metadata records, the saved random-number state and the truth indexes.
+Publishing a checksum of each withheld file would let anyone check them later, but it would also let
+anyone confirm a guess: the withheld files follow from the configuration and its seeds, so whoever can
+guess a seed (a small integer, a date) can rebuild a file and compare its digest with the published one.
+
+``gwmock seal`` closes that gap by packing every withheld file into one tar archive whose first member
+is a random 256-bit salt, and publishing the archive's SHA-256 beside the data files' own. A guess can
+no longer be checked against the published digest without the salt, which is only released with the
+archive. ``gwmock unseal`` checks a revealed archive against the published digest and extracts it.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import io
+import os
+import secrets
+import tarfile
+import tempfile
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Annotated
+
+import typer
+
+#: The archive's first member: the salt, as 64 hexadecimal digits and a newline.
+SALT_MEMBER = "SALT"
+
+#: Bytes of randomness in the salt: 256 bits.
+SALT_BYTES = 32
+
+#: The default name of the checksum file written into the release directory.
+DEFAULT_SUMS_NAME = "SHA256SUMS"
+
+#: Names of the files gwmock writes beside its outputs to describe or manage a run. Any of them among
+#: the published files tells participants what the data holds, or lets them regenerate it.
+BOOKKEEPING_PATTERNS = (
+    "*.metadata.json",
+    "*.metadata.yaml",
+    "*.metadata.yml",
+    "*.private.*",
+    "*_state_*.npy",
+    "index.yaml",
+    "signal_index.yaml",
+    "glitch_index.yaml",
+    "simulation.checkpoint.json*",
+    "resource_usage_summary.json",
+    "*.lock",
+    "*.tmp",
+)
+
+#: Suffixes of files that may hold a gwmock configuration, which is recognised by its content.
+_CONFIG_SUFFIXES = (".yaml", ".yml", ".json")
+
+#: Configuration files larger than this are not parsed to look for one: a configuration is small, and
+#: parsing a large data file in a text format would only cost time.
+_CONFIG_SCAN_LIMIT_BYTES = 16 * 1024 * 1024
+
+_READ_CHUNK = 1 << 20
+
+#: Hexadecimal digits in a SHA-256 digest.
+_SHA256_HEX_DIGITS = 64
+
+
+class SealError(ValueError):
+    """A release that cannot be sealed, or an archive that cannot be opened, as given."""
+
+
+@dataclass(frozen=True)
+class SealResult:
+    """What :func:`seal_release` wrote."""
+
+    archive: Path
+    sums_file: Path
+    archive_sha256: str
+    public_files: tuple[str, ...]
+    withheld_files: tuple[str, ...]
+    skipped_private: tuple[str, ...] = ()
+
+
+def file_sha256(path: Path) -> str:
+    """Return the SHA-256 of a file's bytes, read in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(_READ_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_inside(path: Path, directory: Path) -> bool:
+    return path == directory or directory in path.parents
+
+
+def _check_listable_name(name: str) -> None:
+    # sha256sum escapes a name holding a backslash or a newline, and `sha256sum -c` would then read a
+    # line this module wrote differently from how it was meant; refusing them keeps the file plain.
+    if "\n" in name or "\r" in name or "\\" in name:
+        raise SealError(f"{name!r}: a file name holding a newline or a backslash cannot be listed in a checksum file.")
+
+
+def _public_files(release_dir: Path, sums_name: str) -> list[Path]:
+    files: list[Path] = []
+    for path in sorted(release_dir.rglob("*")):
+        if path.is_symlink():
+            raise SealError(
+                f"{path}: the release directory holds a symbolic link. Copy the file it points to into the "
+                "release instead, so the published checksum is of the bytes participants download."
+            )
+        if path.is_file() and path.relative_to(release_dir).as_posix() != sums_name:
+            files.append(path)
+    return files
+
+
+#: Private details files (author, host name, absolute paths). The archive is published at the reveal, so
+#: they are left out of it unless asked for; the shareable record needs none of them.
+PRIVATE_PATTERN = "*.private.*"
+
+
+def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Expand the withheld paths into (file, archive member name) pairs, and the private files left out.
+
+    A file keeps its own name; a directory keeps its name and its layout beneath it, so
+    ``--withhold run/metadata`` packs ``metadata/...``.
+    """
+    members: dict[str, Path] = {}
+    skipped: list[str] = []
+    for given in withheld:
+        if given.is_symlink():
+            raise SealError(f"{given}: a withheld path is a symbolic link; give the file or directory it points to.")
+        if given.is_file():
+            pairs = [(given, given.name)]
+        elif given.is_dir():
+            pairs = []
+            for path in sorted(given.rglob("*")):
+                if path.is_symlink():
+                    raise SealError(f"{path}: a withheld directory holds a symbolic link; replace it by the file.")
+                if path.is_file():
+                    pairs.append((path, (Path(given.name) / path.relative_to(given)).as_posix()))
+        else:
+            raise SealError(f"{given}: no such file or directory to withhold.")
+        for path, name in pairs:
+            if not include_private and fnmatch.fnmatch(path.name, PRIVATE_PATTERN):
+                skipped.append(name)
+                continue
+            if name == SALT_MEMBER:
+                raise SealError(f"{path}: a withheld file cannot be named {SALT_MEMBER}, the archive's salt member.")
+            if name in members and members[name].resolve() != path.resolve():
+                raise SealError(f"{path} and {members[name]} would both be packed as {name!r}.")
+            members[name] = path
+    return [(path, name) for name, path in sorted(members.items())], sorted(skipped)
+
+
+def _looks_like_gwmock_config(path: Path) -> bool:
+    if path.suffix.lower() not in _CONFIG_SUFFIXES or path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
+        return False
+    import yaml
+
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError):
+        return False
+    return isinstance(document, dict) and "orchestration" in document
+
+
+def bookkeeping_reason(path: Path) -> str | None:
+    """Say why a file must not be published with blind data, or return None if it may be.
+
+    Args:
+        path: A file proposed for publication.
+
+    Returns:
+        A short reason naming what the file is, or None.
+    """
+    for pattern in BOOKKEEPING_PATTERNS:
+        if fnmatch.fnmatch(path.name, pattern):
+            return f"a gwmock bookkeeping file (matches {pattern!r})"
+    if _looks_like_gwmock_config(path):
+        return "a gwmock configuration, which holds the seeds"
+    return None
+
+
+def embedded_record_reason(path: Path) -> str | None:
+    """Say whether an HDF5 data file carries its run's record, which holds the configuration and seeds.
+
+    Args:
+        path: A file proposed for publication.
+
+    Returns:
+        A short reason, or None when the file carries no record (or cannot carry one).
+    """
+    from gwmock.strain_schema import carries_strain_schema, read_run_metadata
+
+    if not carries_strain_schema(path):
+        return None
+    try:
+        record = read_run_metadata(path)
+    except ValueError:
+        return "an HDF5 file carrying a run-metadata attribute"
+    except OSError as exc:
+        raise SealError(f"{path}: cannot be read as HDF5 to check for an embedded run record: {exc}") from exc
+    if record is None:
+        return None
+    return (
+        "an HDF5 file carrying its run's record (configuration and seeds); write it with "
+        "`globals.metadata.embed: false` or `gwmock merge --no-embed-metadata`"
+    )
+
+
+def _reset_member_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    # The archive is published at the reveal: carry no user or group name, and no modification time,
+    # which say who produced the data and when, for nothing a participant needs.
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mtime = 0
+    info.mode = 0o644
+    return info
+
+
+def _write_archive(archive: Path, members: Iterable[tuple[Path, str]], salt: str) -> None:
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{archive.name}.", suffix=".tmp", dir=archive.parent)
+    try:
+        # Created 0600 by mkstemp: the archive is the secret until the reveal.
+        with (
+            os.fdopen(descriptor, "wb") as handle,
+            tarfile.open(fileobj=handle, mode="w", format=tarfile.PAX_FORMAT) as tar,
+        ):
+            payload = (salt + "\n").encode("ascii")
+            info = _reset_member_owner(tarfile.TarInfo(SALT_MEMBER))
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+            for path, name in members:
+                info = _reset_member_owner(tar.gettarinfo(str(path), arcname=name))
+                with path.open("rb") as source:
+                    tar.addfile(info, source)
+        os.replace(temporary, archive)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _check_locations(
+    release_dir: Path, withheld: Sequence[Path], archive: Path, sums_name: str, *, overwrite: bool
+) -> Path:
+    """Refuse a layout that would publish the withheld files, and return the checksum file's path."""
+    if not release_dir.is_dir():
+        raise SealError(f"{release_dir}: the release directory does not exist.")
+    _check_listable_name(sums_name)
+    if "/" in sums_name or sums_name in ("", ".", ".."):
+        raise SealError(f"{sums_name!r}: the checksum file is named by a plain file name.")
+    if _is_inside(archive, release_dir):
+        raise SealError(
+            f"{archive}: the archive must be written outside the release directory, and kept back until the "
+            "reveal; publishing it with the data would publish the answers."
+        )
+    for given in withheld:
+        resolved = given.resolve()
+        if _is_inside(resolved, release_dir) or _is_inside(release_dir, resolved):
+            raise SealError(
+                f"{given}: a withheld path overlaps the release directory, so it would be published too. "
+                "Keep the withheld files outside the directory you publish."
+            )
+    sums_file = release_dir / sums_name
+    for target in (archive, sums_file):
+        if target.exists() and not overwrite:
+            raise SealError(f"{target} exists; pass --overwrite to replace it.")
+    return sums_file
+
+
+def _refuse_leaks(
+    public: Sequence[Path], names: Sequence[str], *, allow_bookkeeping: bool, allow_embedded_record: bool
+) -> None:
+    """Refuse public files that would tell participants what the data holds."""
+    leaks: list[str] = []
+    for path, name in zip(public, names, strict=True):
+        if not allow_bookkeeping and (reason := bookkeeping_reason(path)):
+            leaks.append(f"{name}: {reason}")
+        if not allow_embedded_record and (reason := embedded_record_reason(path)):
+            leaks.append(f"{name}: {reason}")
+    if leaks:
+        raise SealError(
+            "These files would tell participants what the data holds; move them out of the release "
+            "directory (and withhold them), or override with --allow-bookkeeping / "
+            "--allow-embedded-record if they are meant to be published:\n  " + "\n  ".join(leaks)
+        )
+
+
+def _write_sums(sums_file: Path, lines: Sequence[str]) -> None:
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{sums_file.name}.", suffix=".tmp", dir=sums_file.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(lines)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, sums_file)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def seal_release(
+    release_dir: Path,
+    withheld: Sequence[Path],
+    archive: Path,
+    *,
+    sums_name: str = DEFAULT_SUMS_NAME,
+    overwrite: bool = False,
+    allow_bookkeeping: bool = False,
+    allow_embedded_record: bool = False,
+    include_private: bool = False,
+) -> SealResult:
+    """Seal a blind release: pack the withheld files with a salt and write the published checksums.
+
+    Args:
+        release_dir: The directory to publish. Every file in it is a public file.
+        withheld: Files and directories withheld until the reveal.
+        archive: Where to write the sealed archive. It must lie outside ``release_dir``, and is copied
+            into it at the reveal; its name is the one ``SHA256SUMS`` lists.
+        sums_name: Name of the checksum file written into ``release_dir``.
+        overwrite: Replace an existing archive or checksum file.
+        allow_bookkeeping: Publish gwmock bookkeeping files and configurations found in ``release_dir``.
+        allow_embedded_record: Publish HDF5 files that carry their run's record.
+        include_private: Pack the private details files (``*.private.*``: author, host name, absolute
+            paths) found among the withheld files. Left out by default, since the archive is published
+            at the reveal.
+
+    Returns:
+        What was written.
+
+    Raises:
+        SealError: If the release cannot be sealed as given. Nothing is written in that case.
+    """
+    release_dir = release_dir.resolve()
+    archive = archive.resolve()
+    sums_file = _check_locations(release_dir, withheld, archive, sums_name, overwrite=overwrite)
+
+    public = _public_files(release_dir, sums_name)
+    if not public:
+        raise SealError(f"{release_dir}: the release directory holds no files to publish.")
+    if not withheld:
+        raise SealError("Nothing is withheld: give the configurations and metadata with --withhold.")
+    members, skipped_private = _withheld_files(withheld, include_private=include_private)
+    if not members:
+        raise SealError("The withheld directories hold no files.")
+
+    names = [path.relative_to(release_dir).as_posix() for path in public]
+    for name in names:
+        _check_listable_name(name)
+    _check_listable_name(archive.name)
+    if archive.name in names:
+        raise SealError(f"{archive.name}: the archive would take the name of a published file at the reveal.")
+
+    _refuse_leaks(public, names, allow_bookkeeping=allow_bookkeeping, allow_embedded_record=allow_embedded_record)
+
+    salt = secrets.token_hex(SALT_BYTES)
+    _write_archive(archive, members, salt)
+    archive_sha256 = file_sha256(archive)
+
+    lines = [f"{file_sha256(path)}  {name}\n" for path, name in zip(public, names, strict=True)]
+    lines.append(f"{archive_sha256}  {archive.name}\n")
+    _write_sums(sums_file, lines)
+
+    return SealResult(
+        archive=archive,
+        sums_file=sums_file,
+        archive_sha256=archive_sha256,
+        public_files=tuple(names),
+        withheld_files=tuple(name for _, name in members),
+        skipped_private=tuple(skipped_private),
+    )
+
+
+def read_sums(sums_file: Path) -> dict[str, str]:
+    """Read a checksum file in the format ``sha256sum`` writes: ``<digest>  <name>`` per line.
+
+    Args:
+        sums_file: The checksum file.
+
+    Returns:
+        The digest of each listed name.
+
+    Raises:
+        SealError: If a line is not in that format.
+    """
+    digests: dict[str, str] = {}
+    for number, line in enumerate(sums_file.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        digest, separator, name = line.partition(" ")
+        if name.startswith("*") or name.startswith(" "):  # sha256sum's binary-mode marker
+            name = name[1:]
+        if (
+            not separator
+            or len(digest) != _SHA256_HEX_DIGITS
+            or any(c not in "0123456789abcdefABCDEF" for c in digest)
+            or not name
+        ):
+            raise SealError(f"{sums_file}:{number}: not a sha256sum line: {line!r}")
+        digests[name] = digest.lower()
+    return digests
+
+
+def unseal_archive(archive: Path, sums_file: Path, output_dir: Path) -> str:
+    """Check a revealed archive against the published checksums, then extract it.
+
+    Args:
+        archive: The revealed archive.
+        sums_file: The checksum file published with the data.
+        output_dir: Where to extract; it must not exist or be empty.
+
+    Returns:
+        The salt the archive carries.
+
+    Raises:
+        SealError: If the archive is not the one the checksum file lists, is not a sealed archive, or
+            holds a member that would land outside ``output_dir``. Nothing is extracted in that case.
+    """
+    published = read_sums(sums_file).get(archive.name)
+    if published is None:
+        raise SealError(f"{sums_file} lists no file named {archive.name}; it does not commit to this archive.")
+    actual = file_sha256(archive)
+    if actual != published:
+        raise SealError(
+            f"{archive.name}: SHA-256 {actual} differs from the published {published}. This is not the archive "
+            "that was sealed when the data were released."
+        )
+    if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
+        raise SealError(f"{output_dir}: extract into a new or empty directory.")
+
+    with tarfile.open(archive, mode="r:") as tar:
+        members = tar.getmembers()
+        if not members or members[0].name != SALT_MEMBER or not members[0].isfile():
+            raise SealError(f"{archive.name}: its first member is not {SALT_MEMBER}; it is not a sealed archive.")
+        salt_file = tar.extractfile(members[0])
+        salt = salt_file.read().decode("ascii", errors="replace").strip() if salt_file else ""
+        if len(salt) != 2 * SALT_BYTES or any(c not in "0123456789abcdef" for c in salt):
+            raise SealError(f"{archive.name}: its {SALT_MEMBER} member is not a 256-bit hexadecimal salt.")
+        for member in members:
+            if not (member.isfile() or member.isdir()):
+                raise SealError(f"{archive.name}: member {member.name!r} is not a regular file; nothing extracted.")
+            # The data filter would strip a leading "/" and extract the member anyway; a sealed archive
+            # never holds such a name, so one that does was not written by `gwmock seal`.
+            parts = PurePosixPath(member.name).parts
+            if PurePosixPath(member.name).is_absolute() or ".." in parts or "\\" in member.name:
+                raise SealError(f"{archive.name}: member {member.name!r} is not a relative path; nothing extracted.")
+            try:
+                tarfile.data_filter(member, str(output_dir.resolve()))
+            except tarfile.FilterError as exc:
+                raise SealError(
+                    f"{archive.name}: member {member.name!r} is refused: {exc}; nothing extracted."
+                ) from exc
+        output_dir.mkdir(parents=True, exist_ok=True)
+        tar.extractall(output_dir, filter="data")
+    return salt
+
+
+def seal_command(
+    release_dir: Annotated[Path, typer.Argument(help="Directory to publish: every file in it is a public file.")],
+    withhold: Annotated[
+        list[Path],
+        typer.Option("--withhold", help="File or directory withheld until the reveal (repeatable)."),
+    ],
+    archive: Annotated[
+        Path,
+        typer.Option("--archive", help="Sealed archive to write, outside the release directory."),
+    ] = Path("withheld.tar"),
+    sums_name: Annotated[
+        str, typer.Option("--sums-name", help="Name of the checksum file written into the release directory.")
+    ] = DEFAULT_SUMS_NAME,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Replace an existing archive or checksum file.")
+    ] = False,
+    allow_bookkeeping: Annotated[
+        bool,
+        typer.Option(
+            "--allow-bookkeeping",
+            help="Publish gwmock metadata, indexes, saved state or configurations found in the release directory.",
+        ),
+    ] = False,
+    allow_embedded_record: Annotated[
+        bool,
+        typer.Option("--allow-embedded-record", help="Publish HDF5 files that carry their run's record."),
+    ] = False,
+    include_private: Annotated[
+        bool,
+        typer.Option(
+            "--include-private",
+            help="Pack the private details files (author, host name, paths) found among the withheld files.",
+        ),
+    ] = False,
+) -> None:
+    """Seal a blind data release.
+
+    Packs every withheld file (configurations, metadata records, saved random-number state, truth
+    indexes) into one tar archive whose first member is a fresh random 256-bit salt, and writes
+    ``SHA256SUMS`` into the release directory listing every public file and the archive. Publish the
+    release directory; keep the archive back until the truths are revealed, then publish it beside the
+    data. Anyone can then check every file with ``sha256sum -c SHA256SUMS`` and open the archive with
+    ``gwmock unseal``.
+
+    The salt is what makes the published digest safe: the withheld files follow from the seeds, and
+    without it a guessed seed could be confirmed by rebuilding a file and comparing digests.
+
+    Sealing refuses a release that would leak the answers by mistake: gwmock metadata, private files,
+    saved state, truth indexes, checkpoints or configurations among the public files, and HDF5 data
+    files carrying their run's record. Private details files (``*.private.*``) among the withheld files
+    are left out of the archive, which is published at the reveal, unless ``--include-private`` is given.
+    """
+    try:
+        result = seal_release(
+            release_dir,
+            withhold,
+            archive,
+            sums_name=sums_name,
+            overwrite=overwrite,
+            allow_bookkeeping=allow_bookkeeping,
+            allow_embedded_record=allow_embedded_record,
+            include_private=include_private,
+        )
+    except SealError as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(
+        f"Sealed {len(result.withheld_files)} withheld file(s) into {result.archive} "
+        f"(SHA-256 {result.archive_sha256}).\n"
+        f"Wrote {result.sums_file} listing {len(result.public_files)} public file(s) and the archive.\n"
+        f"Publish {result.sums_file.parent}; keep {result.archive.name} back until the reveal."
+    )
+    if result.skipped_private:
+        typer.echo(
+            f"Left out {len(result.skipped_private)} private details file(s) (author, host name, paths); "
+            "pass --include-private to pack them."
+        )
+
+
+def unseal_command(
+    archive: Annotated[Path, typer.Argument(help="The revealed archive.")],
+    sums: Annotated[Path, typer.Option("--sums", help="The checksum file published with the data.")],
+    output: Annotated[Path, typer.Option("--output", "-o", help="New or empty directory to extract into.")],
+) -> None:
+    """Check a revealed archive against the published checksums, then extract it.
+
+    Refuses an archive whose SHA-256 differs from the one published with the data, and any member that
+    would land outside the output directory. After extracting, check the data files against the revealed
+    metadata with ``gwmock validate``.
+    """
+    try:
+        salt = unseal_archive(archive, sums, output)
+    except SealError as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(
+        f"{archive.name} matches {sums.name}; extracted into {output} (salt {salt}).\n"
+        f"Check the data files against the revealed metadata with: gwmock validate <data files> "
+        f"--metadata-paths {output}"
+    )
+
+
+__all__ = [
+    "BOOKKEEPING_PATTERNS",
+    "SALT_MEMBER",
+    "SealError",
+    "SealResult",
+    "bookkeeping_reason",
+    "embedded_record_reason",
+    "read_sums",
+    "seal_release",
+    "unseal_archive",
+]
