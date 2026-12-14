@@ -16,6 +16,7 @@ archive. ``gwmock unseal`` checks a revealed archive against the published diges
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import io
 import os
@@ -38,22 +39,39 @@ SALT_BYTES = 32
 #: The default name of the checksum file written into the release directory.
 DEFAULT_SUMS_NAME = "SHA256SUMS"
 
-#: Names of the files gwmock writes beside its outputs to describe or manage a run. Any of them among
-#: the published files tells participants what the data holds, or lets them regenerate it.
-BOOKKEEPING_PATTERNS = (
-    "*.metadata.json",
-    "*.metadata.yaml",
-    "*.metadata.yml",
-    "*.private.*",
-    "*_state_*.npy",
-    "index.yaml",
-    "signal_index.yaml",
-    "glitch_index.yaml",
-    "simulation.checkpoint.json*",
-    "resource_usage_summary.json",
-    "*.lock",
-    "*.tmp",
-)
+
+@functools.cache
+def bookkeeping_patterns() -> tuple[str, ...]:
+    """Name patterns of the files gwmock writes beside its outputs to describe or manage a run.
+
+    Any of them among the published files tells participants what the data holds, or lets them
+    regenerate it. Each name comes from the module that writes the file, so a new truth index or a
+    renamed artifact is refused without a change here; the metadata and private record suffixes are
+    the naming convention every reader of those records globs for.
+
+    Returns:
+        ``fnmatch`` patterns matched against a file's name.
+    """
+    # Imported here: ``gwmock --help`` and every other command import this module at start-up.
+    from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+    from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
+    from gwmock.cli.utils.checkpoint import CHECKPOINT_FILE_NAME
+    from gwmock.cli.utils.metadata import STATE_FILE_INFIX
+    from gwmock.cli.utils.truth_index import TRUTH_INDEXES
+
+    return (
+        "*.metadata.json",
+        "*.metadata.yaml",
+        "*.metadata.yml",
+        "*.private.*",
+        f"*{STATE_FILE_INFIX}*.npy",
+        METADATA_INDEX_FILE_NAME,
+        *(spec.index_file_name for spec in TRUTH_INDEXES),
+        f"{CHECKPOINT_FILE_NAME}*",
+        RESOURCE_USAGE_SUMMARY_FILE_NAME,
+        f"*{INDEX_LOCK_SUFFIX}",
+        "*.tmp",
+    )
 
 
 #: Configuration files larger than this are not parsed to look for one: a configuration is small, and
@@ -180,7 +198,7 @@ def bookkeeping_reason(path: Path) -> str | None:
     Returns:
         A short reason naming what the file is, or None.
     """
-    for pattern in BOOKKEEPING_PATTERNS:
+    for pattern in bookkeeping_patterns():
         if fnmatch.fnmatch(path.name, pattern):
             return f"a gwmock bookkeeping file (matches {pattern!r})"
     if _looks_like_gwmock_config(path):
@@ -572,10 +590,10 @@ def unseal_command(
 
 
 __all__ = [
-    "BOOKKEEPING_PATTERNS",
     "SALT_MEMBER",
     "SealError",
     "SealResult",
+    "bookkeeping_patterns",
     "bookkeeping_reason",
     "embedded_record_reason",
     "read_sums",

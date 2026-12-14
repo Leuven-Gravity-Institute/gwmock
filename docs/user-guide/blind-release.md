@@ -75,6 +75,8 @@ writes nothing when it does:
 | a withheld path that overlaps the release directory, or an archive written inside it                                                                                                      | --                        |
 | an empty release directory or nothing to withhold                                                                                                                                         | --                        |
 | a symbolic link in the release directory or among the withheld files                                                                                                                      | --                        |
+| an HDF5 file in the release directory that cannot be read to check for a run record                                                                                                       | `--allow-embedded-record` |
+| a file name holding a newline or a backslash, which a checksum file cannot list                                                                                                           | --                        |
 
 Private details files (`*.private.*`: the author, the host name and absolute
 paths) found among the withheld files are left out of the archive, since it is

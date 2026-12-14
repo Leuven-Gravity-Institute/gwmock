@@ -9,6 +9,9 @@ from typing import Annotated
 
 import typer
 
+#: The resource-usage summary a run writes into its working directory.
+RESOURCE_USAGE_SUMMARY_FILE_NAME = "resource_usage_summary.json"
+
 
 def _resolve_recorded_environment(config_file_names_list: list[str]) -> dict | None:
     """Return the single environment freeze recorded across the given metadata.
@@ -301,7 +304,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         resource_monitor.log_summary(logger)
 
         # Write the resource usage summary to a json file.
-        resource_file = working_dir / "resource_usage_summary.json"
+        resource_file = working_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
         resource_monitor.save_metrics(resource_file, overwrite=True)
 
         logger.info("Simulation completed successfully. Output written to %s", final_output_dir)

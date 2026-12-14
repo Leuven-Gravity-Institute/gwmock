@@ -21,11 +21,16 @@ from gwmock.cli.main import app
 from gwmock.cli.seal import (
     SALT_MEMBER,
     SealError,
+    bookkeeping_reason,
     read_sums,
     seal_release,
     unseal_archive,
 )
-from gwmock.cli.utils.metadata import embed_metadata_record
+from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
+from gwmock.cli.utils.checkpoint import CheckpointManager
+from gwmock.cli.utils.metadata import _extract_external_state, embed_metadata_record
+from gwmock.cli.utils.truth_index import TRUTH_INDEXES
 
 runner = CliRunner()
 
@@ -177,6 +182,25 @@ class TestSealRefusals:
             _seal(layout)
         assert not (layout["tmp"] / "withheld.tar").exists()
         assert not (layout["release"] / "SHA256SUMS").exists()
+
+    def test_the_refused_names_follow_the_modules_that_write_them(self, tmp_path):
+        # Every truth index, with the lock file it is updated under, whatever catalogues exist.
+        for spec in TRUTH_INDEXES:
+            assert bookkeeping_reason(Path(spec.index_file_name)), spec.index_file_name
+            assert bookkeeping_reason(Path(spec.index_file_name + INDEX_LOCK_SUFFIX))
+        assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME))
+        assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME + INDEX_LOCK_SUFFIX))
+        assert bookkeeping_reason(Path(RESOURCE_USAGE_SUMMARY_FILE_NAME))
+        # The checkpoint files the checkpoint manager writes.
+        manager = CheckpointManager(tmp_path / "work")
+        for path in (manager.checkpoint_file, manager.checkpoint_tmp, manager.checkpoint_backup):
+            assert bookkeeping_reason(path), path.name
+        # A saved random-number state file, as the metadata writer names it.
+        record = tmp_path / "meta" / "orchestration-0.metadata.json"
+        record.parent.mkdir()
+        _extract_external_state({"pre_batch_state": {"bit_generator": np.arange(3)}}, record, record.parent)
+        (state_file,) = record.parent.glob("*.npy")
+        assert bookkeeping_reason(state_file), state_file.name
 
     @pytest.mark.parametrize("name", ["challenge.yml", "challenge", "config.txt", "run.json.bak"])
     def test_a_configuration_among_the_public_files_is_refused_whatever_its_name(self, layout, name):
