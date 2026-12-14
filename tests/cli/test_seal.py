@@ -424,3 +424,84 @@ class TestCommands:
         )
         assert result.exit_code == 1
         assert "signal_index.yaml" in result.output
+
+
+class TestWithheldPathRefusals:
+    def test_a_missing_withheld_path_is_refused(self, layout):
+        with pytest.raises(SealError, match="no such file or directory"):
+            seal_release(layout["release"], [layout["tmp"] / "absent"], layout["tmp"] / "withheld.tar")
+
+    def test_a_withheld_symbolic_link_is_refused(self, layout):
+        link = layout["tmp"] / "config-link.yaml"
+        link.symlink_to(layout["config"])
+        with pytest.raises(SealError, match="withheld path is a symbolic link"):
+            seal_release(layout["release"], [link], layout["tmp"] / "withheld.tar")
+
+    def test_a_symbolic_link_inside_a_withheld_directory_is_refused(self, layout):
+        (layout["metadata"] / "link.json").symlink_to(layout["config"])
+        with pytest.raises(SealError, match="withheld directory holds a symbolic link"):
+            _seal(layout)
+
+    def test_a_withheld_file_named_like_the_salt_is_refused(self, layout):
+        salt_named = layout["tmp"] / "other" / SALT_MEMBER
+        salt_named.parent.mkdir()
+        salt_named.write_text("not a salt\n")
+        with pytest.raises(SealError, match="the archive's salt member"):
+            seal_release(layout["release"], [salt_named], layout["tmp"] / "withheld.tar")
+
+    def test_two_withheld_files_that_would_share_a_name_are_refused(self, layout):
+        twin = layout["tmp"] / "elsewhere" / layout["config"].name
+        twin.parent.mkdir()
+        twin.write_text("orchestration: {}\n")
+        with pytest.raises(SealError, match="would both be packed"):
+            seal_release(layout["release"], [layout["config"], twin], layout["tmp"] / "withheld.tar")
+
+    def test_a_checksum_file_name_with_a_directory_is_refused(self, layout):
+        with pytest.raises(SealError, match="plain file name"):
+            _seal(layout, sums_name="sub/SHA256SUMS")
+
+    def test_a_public_file_name_with_a_backslash_is_refused(self, layout):
+        (layout["release"] / "odd\\name.gwf").write_bytes(b"frame")
+        with pytest.raises(SealError, match="cannot be listed in a checksum file"):
+            _seal(layout)
+
+
+class TestReadSums:
+    def test_blank_lines_and_the_binary_marker_are_read(self, tmp_path):
+        sums = tmp_path / "SHA256SUMS"
+        sums.write_text(f"{'a' * 64}  plain.gwf\n\n{'b' * 64} *binary.tar\n")
+        assert read_sums(sums) == {"plain.gwf": "a" * 64, "binary.tar": "b" * 64}
+
+
+class TestUnsealSalt:
+    def test_a_salt_that_is_not_hexadecimal_is_refused(self, layout):
+        archive = layout["tmp"] / "badsalt.tar"
+        with tarfile.open(archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            salt = b"z" * 64 + b"\n"
+            info = tarfile.TarInfo(SALT_MEMBER)
+            info.size = len(salt)
+            tar.addfile(info, io.BytesIO(salt))
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)}  badsalt.tar\n")
+        with pytest.raises(SealError, match="not a 256-bit hexadecimal salt"):
+            unseal_archive(archive, sums, layout["tmp"] / "revealed")
+
+
+class TestCommandMessages:
+    def test_seal_says_it_left_private_files_out(self, layout):
+        (layout["metadata"] / "orchestration-0.private.json").write_text("{}\n")
+        archive = layout["tmp"] / "withheld.tar"
+        result = runner.invoke(
+            app, ["seal", str(layout["release"]), "--withhold", str(layout["metadata"]), "--archive", str(archive)]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Left out 1 private details file(s)" in result.output
+
+    def test_unseal_reports_a_refusal_and_exits_non_zero(self, layout):
+        result = _seal(layout)
+        result.archive.write_bytes(result.archive.read_bytes() + b"\0")
+        out = runner.invoke(
+            app, ["unseal", str(result.archive), "--sums", str(result.sums_file), "--output", str(layout["tmp"] / "r")]
+        )
+        assert out.exit_code == 1
+        assert "differs from the published" in out.output
