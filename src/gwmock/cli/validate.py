@@ -138,6 +138,10 @@ def validate_command(
 
     # Build validation plan: output_file -> metadata_file
     output_to_metadata = {}
+    # A file given explicitly stands for the recorded output of the same name that is not where the record
+    # says, as in a published release: the data files are copied out of the run's output directories, and
+    # the records revealed later still name those directories.
+    explicit_names = {path.name for path in output_files}
 
     # First, extract output files from provided metadata files
     for metadata_file in metadata_files:
@@ -171,6 +175,8 @@ def validate_command(
                 continue
 
             output_file = _same_file_key(_locate_output(output_dir / filename, filename, metadata_file, globals_config))
+            if not output_file.exists() and Path(filename).name in explicit_names:
+                continue
             if output_file not in output_to_metadata:
                 output_to_metadata[output_file] = metadata_file
 

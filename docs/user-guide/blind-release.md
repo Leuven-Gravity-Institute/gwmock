@@ -77,6 +77,8 @@ writes nothing when it does:
 | a symbolic link in the release directory or among the withheld files                                                                                                                      | --                        |
 | an HDF5 file in the release directory that cannot be read to check for a run record                                                                                                       | `--allow-embedded-record` |
 | a file name holding a newline or a backslash, which a checksum file cannot list                                                                                                           | --                        |
+| an archive name already taken in the release directory (a file, a directory or `SHA256SUMS`)                                                                                              | --                        |
+| withheld names `gwmock unseal` could not extract: anything named or under `SALT`, a name holding a backslash, a file named like a withheld directory                                      | --                        |
 
 Private details files (`*.private.*`: the author, the host name and absolute
 paths) found among the withheld files are left out of the archive, since it is
@@ -95,8 +97,7 @@ Participants can check the data at once; `--ignore-missing` skips the archive
 they do not have yet:
 
 ```bash
-cd release/
-sha256sum --check --ignore-missing SHA256SUMS
+(cd release/ && sha256sum --check --ignore-missing SHA256SUMS)
 ```
 
 ### 5. Reveal
@@ -105,8 +106,7 @@ Publish `withheld.tar` beside the data, under the same name. Anyone can then
 check every file, the archive included:
 
 ```bash
-cd release/
-sha256sum --check SHA256SUMS
+(cd release/ && sha256sum --check SHA256SUMS)
 ```
 
 and open the archive:
@@ -124,7 +124,9 @@ only into a new or empty directory.
 ### 6. Check the data against the revealed records
 
 The revealed metadata records hold the SHA-256 of every data file the run wrote,
-so the data can be checked against the run that produced them:
+so the data can be checked against the run that produced them. The records name
+the files where the run wrote them; each data file given on the command line is
+checked against the record of the same name:
 
 ```bash
 gwmock validate release/*.hdf5 --metadata-paths revealed/metadata

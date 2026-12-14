@@ -20,6 +20,7 @@ import functools
 import hashlib
 import io
 import os
+import re
 import secrets
 import tarfile
 import tempfile
@@ -120,6 +121,28 @@ def _check_listable_name(name: str) -> None:
         raise SealError(f"{name!r}: a file name holding a newline or a backslash cannot be listed in a checksum file.")
 
 
+def _check_member_names(names: Sequence[str], archive_name: str) -> None:
+    """Refuse member names `gwmock unseal` would not extract, so sealing never writes an archive its reader refuses.
+
+    The salt's name is reserved as a whole subtree, a name holding a backslash is refused as unseal refuses
+    it, and no file may share its name with a directory that another member needs (``metadata`` beside
+    ``metadata/x``), which extraction could not create.
+    """
+    files = set(names)
+    for name in names:
+        path = PurePosixPath(name)
+        if path.parts and path.parts[0] == SALT_MEMBER:
+            raise SealError(f"{archive_name}: member {name!r} lies under {SALT_MEMBER!r}, the archive's salt member.")
+        if "\\" in name:
+            raise SealError(f"{archive_name}: member {name!r} holds a backslash, which unseal refuses.")
+        for parent in path.parents:
+            if parent.as_posix() in files:
+                raise SealError(
+                    f"{archive_name}: member {name!r} needs a directory {parent.as_posix()!r}, but another "
+                    "withheld file has that name."
+                )
+
+
 def _public_files(release_dir: Path, sums_name: str) -> list[Path]:
     files: list[Path] = []
     for path in sorted(release_dir.rglob("*")):
@@ -164,11 +187,12 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
             if not include_private and fnmatch.fnmatch(path.name, PRIVATE_PATTERN):
                 skipped.append(name)
                 continue
-            if name == SALT_MEMBER:
+            if PurePosixPath(name).parts[0] == SALT_MEMBER:
                 raise SealError(f"{path}: a withheld file cannot be named {SALT_MEMBER}, the archive's salt member.")
             if name in members and members[name].resolve() != path.resolve():
                 raise SealError(f"{path} and {members[name]} would both be packed as {name!r}.")
             members[name] = path
+    _check_member_names(list(members), "the archive")
     return [(path, name) for name, path in sorted(members.items())], sorted(skipped)
 
 
@@ -176,7 +200,7 @@ def _looks_like_gwmock_config(path: Path) -> bool:
     # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
     # mapping with an ``orchestration`` section. A NUL byte marks a binary data file, skipped unparsed.
     if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
-        return False
+        return _large_text_names_orchestration(path)
     data = path.read_bytes()
     if b"\x00" in data:
         return False
@@ -187,6 +211,21 @@ def _looks_like_gwmock_config(path: Path) -> bool:
     except (UnicodeDecodeError, yaml.YAMLError):
         return False
     return isinstance(document, dict) and "orchestration" in document
+
+
+#: A top-level ``orchestration`` key in YAML or JSON text, as a line of a file too large to parse whole.
+_ORCHESTRATION_KEY = re.compile(rb"""^\s*["']?orchestration["']?\s*:""")
+
+
+def _large_text_names_orchestration(path: Path) -> bool:
+    # Too large to parse, yet a configuration padded with comments can be this large: a text file that holds
+    # an ``orchestration`` key at the start of a line is treated as one. A NUL byte in its first block marks
+    # binary data, which is not scanned.
+    with path.open("rb") as handle:
+        if b"\x00" in handle.read(_READ_CHUNK):
+            return False
+        handle.seek(0)
+        return any(_ORCHESTRATION_KEY.match(line) for line in handle)
 
 
 def bookkeeping_reason(path: Path) -> str | None:
@@ -257,7 +296,10 @@ def _write_archive(archive: Path, members: Iterable[tuple[Path, str]], salt: str
             info.size = len(payload)
             tar.addfile(info, io.BytesIO(payload))
             for path, name in members:
-                info = _reset_member_owner(tar.gettarinfo(str(path), arcname=name))
+                # A regular member whatever the inode: tarfile writes a second path to an inode it has already
+                # stored as a hard link, which unseal refuses.
+                info = _reset_member_owner(tarfile.TarInfo(name))
+                info.size = path.stat().st_size
                 with path.open("rb") as source:
                     tar.addfile(info, source)
         os.replace(temporary, archive)
@@ -373,8 +415,11 @@ def seal_release(
     for name in names:
         _check_listable_name(name)
     _check_listable_name(archive.name)
-    if archive.name in names:
-        raise SealError(f"{archive.name}: the archive would take the name of a published file at the reveal.")
+    if archive.name in names or archive.name == sums_name or (release_dir / archive.name).exists():
+        raise SealError(
+            f"{archive.name}: the archive would take the name of a published file, directory or checksum file "
+            "when it is published beside the data at the reveal."
+        )
 
     _refuse_leaks(public, names, allow_bookkeeping=allow_bookkeeping, allow_embedded_record=allow_embedded_record)
 
@@ -409,7 +454,7 @@ def read_sums(sums_file: Path) -> dict[str, str]:
         SealError: If a line is not in that format.
     """
     digests: dict[str, str] = {}
-    for number, line in enumerate(sums_file.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, line in enumerate(sums_file.read_text(encoding="utf-8").split("\n"), start=1):
         if not line.strip():
             continue
         digest, separator, name = line.partition(" ")
@@ -484,6 +529,12 @@ def _check_members(tar: tarfile.TarFile, archive_name: str, output_dir: Path) ->
             tarfile.data_filter(member, str(output_dir.resolve()))
         except tarfile.FilterError as exc:
             raise SealError(f"{archive_name}: member {member.name!r} is refused: {exc}; nothing extracted.") from exc
+    # The same name rules `gwmock seal` applies: nothing under SALT, no file where another member needs a
+    # directory. Checked here so such an archive is refused before extraction leaves a partial output.
+    try:
+        _check_member_names([member.name for member in members[1:] if member.isfile()], archive_name)
+    except SealError as exc:
+        raise SealError(f"{exc} Nothing extracted.") from exc
     return salt
 
 

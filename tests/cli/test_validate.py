@@ -635,3 +635,49 @@ class TestValidateOutputLocationFromMetadata:
             validate_command([], metadata_paths=[str(metadata_file)])
 
         assert "1/1 files passed validation" in capsys.readouterr().out
+
+
+class TestValidateRelocatedOutputs:
+    """Data files copied out of the run's output directories, as a published release holds them."""
+
+    def test_a_file_given_explicitly_stands_for_its_recorded_output_elsewhere(self, temp_dir, capsys):
+        release = temp_dir / "release"
+        release.mkdir()
+        data = release / "data.gwf"
+        data.write_text("data")
+        metadata_file = _metadata_with(
+            temp_dir,
+            {
+                "outputs": [{"kind": "signal", "path": "output/signal/data.gwf", "sha256": compute_file_hash(data)}],
+                "config": {"globals": {"working-directory": str(temp_dir / "run")}},
+            },
+        )
+
+        validate_command([str(data)], metadata_paths=[str(metadata_file)])
+
+        captured = capsys.readouterr()
+        assert "File not found" not in captured.out
+        assert "1/1 files passed validation" in captured.out
+
+    def test_a_recorded_output_with_no_file_of_its_name_is_still_reported_missing(self, temp_dir, capsys):
+        release = temp_dir / "release"
+        release.mkdir()
+        data = release / "data.gwf"
+        data.write_text("data")
+        metadata_file = _metadata_with(
+            temp_dir,
+            {
+                "outputs": [
+                    {"kind": "signal", "path": "output/signal/data.gwf", "sha256": compute_file_hash(data)},
+                    {"kind": "signal", "path": "output/signal/other.gwf", "sha256": "0" * 64},
+                ],
+                "config": {"globals": {"working-directory": str(temp_dir / "run")}},
+            },
+        )
+
+        with pytest.raises(typer.Exit):
+            validate_command([str(data)], metadata_paths=[str(metadata_file)])
+
+        captured = capsys.readouterr()
+        assert "File not found" in captured.out
+        assert "1/2 files passed validation" in captured.out

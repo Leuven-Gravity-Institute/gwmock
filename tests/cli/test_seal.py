@@ -529,3 +529,95 @@ class TestCommandMessages:
         )
         assert out.exit_code == 1
         assert "differs from the published" in out.output
+
+
+class TestArchiveNamesUnsealCanExtract:
+    """Seal refuses, before writing anything, an archive its own `unseal` would refuse or break on."""
+
+    def test_a_withheld_directory_named_like_the_salt_is_refused(self, layout):
+        salt_dir = layout["tmp"] / "other" / SALT_MEMBER
+        salt_dir.mkdir(parents=True)
+        (salt_dir / "x.yaml").write_text("events: []\n")
+        before = _tree(layout["tmp"])
+        with pytest.raises(SealError, match="the archive's salt member"):
+            seal_release(layout["release"], [salt_dir], layout["tmp"] / "withheld.tar")
+        assert _tree(layout["tmp"]) == before
+
+    def test_a_withheld_file_named_like_a_withheld_directory_is_refused(self, layout):
+        clash = layout["tmp"] / "elsewhere" / layout["metadata"].name
+        clash.parent.mkdir()
+        clash.write_text("not a directory\n")
+        before = _tree(layout["tmp"])
+        with pytest.raises(SealError, match="needs a directory 'metadata'"):
+            seal_release(layout["release"], [layout["metadata"], clash], layout["tmp"] / "withheld.tar")
+        assert _tree(layout["tmp"]) == before
+
+    def test_a_withheld_name_with_a_backslash_is_refused(self, layout):
+        odd = layout["tmp"] / "truth\\copy.json"
+        odd.write_text("{}\n")
+        before = _tree(layout["tmp"])
+        with pytest.raises(SealError, match="holds a backslash"):
+            seal_release(layout["release"], [odd], layout["tmp"] / "withheld.tar")
+        assert _tree(layout["tmp"]) == before
+
+    def test_hard_linked_withheld_files_are_packed_as_regular_files(self, layout):
+        twin = layout["tmp"] / "twin" / "config-copy.yaml"
+        twin.parent.mkdir()
+        twin.hardlink_to(layout["config"])
+        result = seal_release(layout["release"], [layout["config"], twin], layout["tmp"] / "withheld.tar")
+        with tarfile.open(result.archive) as tar:
+            assert all(member.isfile() for member in tar.getmembers())
+        out = layout["tmp"] / "revealed"
+        unseal_archive(result.archive, result.sums_file, out)
+        assert (out / "config-copy.yaml").read_bytes() == layout["config"].read_bytes()
+
+    @pytest.mark.parametrize("name", [DEFAULT_SUMS_NAME, "E1"])
+    def test_an_archive_named_like_an_entry_of_the_release_is_refused(self, layout, name):
+        before = _tree(layout["tmp"])
+        with pytest.raises(SealError, match="when it is published beside the data"):
+            _seal(layout, archive_name=name)
+        assert _tree(layout["tmp"]) == before
+
+    def test_an_archive_name_with_a_line_separator_is_listed_and_read_back(self, layout):
+        name = f"with{chr(0x2028)}held.tar"  # U+2028 LINE SEPARATOR, a str.splitlines() boundary
+        result = _seal(layout, archive_name=name)
+        assert read_sums(result.sums_file)[name] == result.archive_sha256
+
+
+class TestUnsealRefusesNamesSealWouldNot:
+    def _archive(self, layout, names):
+        archive = layout["tmp"] / "odd.tar"
+        with tarfile.open(archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name, payload in [(SALT_MEMBER, b"a" * 64 + b"\n"), *[(n, b"x") for n in names]]:
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)}  odd.tar\n")
+        return archive, sums
+
+    @pytest.mark.parametrize("names", [["SALT/x"], ["metadata", "metadata/x"]])
+    def test_a_member_extraction_could_not_place_is_refused_before_anything_is_written(self, layout, names):
+        archive, sums = self._archive(layout, names)
+        out = layout["tmp"] / "revealed"
+        with pytest.raises(SealError, match="Nothing extracted"):
+            unseal_archive(archive, sums, out)
+        assert not out.exists()
+
+
+class TestLargeConfigurations:
+    def test_a_configuration_padded_past_the_scan_limit_is_refused(self, layout, monkeypatch):
+        import gwmock.cli.seal as seal_module
+
+        monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
+        padded = layout["release"] / "challenge.yaml"
+        padded.write_text("# padding\n" * 20 + layout["config"].read_text())
+        with pytest.raises(SealError, match="configuration"):
+            _seal(layout)
+
+    def test_a_large_text_data_file_without_an_orchestration_key_is_published(self, layout, monkeypatch):
+        import gwmock.cli.seal as seal_module
+
+        monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
+        (layout["release"] / "events.csv").write_text("time,orchestration_note\n" + "1,2\n" * 100)
+        assert "events.csv" in _seal(layout).public_files
