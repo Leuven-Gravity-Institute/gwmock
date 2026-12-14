@@ -1048,6 +1048,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._warn_if_no_event_reaches_the_run()
 
         if self._execution_mode() == "batched":
+            if self.windowed_event_ids:
+                # Restored from a per-event run: only the per-event loop generates the rest of these events, and
+                # the batched path would leave them out of every later segment without a word.
+                raise DeterministicRefusalError(
+                    f"events {list(self.windowed_event_ids)} are being generated one segment at a time, which "
+                    "only the per-event execution continues; resume this run with execution: per-event"
+                )
             return self._simulate_batched_segment()
         return self._per_event_chunks()
 
@@ -1135,6 +1142,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         """
         query = getattr(self.signal_adapter, "needs_window", None)
         if query is None:
+            return False
+        if not self.effects.earth_rotation:
+            # Without Earth rotation the antenna pattern is fixed, and a buffer of any length is projected in one
+            # call; a window is projected with Earth rotation only, so such an event stays whole.
             return False
         try:
             return bool(

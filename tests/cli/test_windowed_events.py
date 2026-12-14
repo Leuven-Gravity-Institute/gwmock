@@ -177,3 +177,57 @@ def test_an_event_the_adapter_cannot_window_fails_the_batch(tmp_path):
     orchestrator = _orchestrator(tmp_path, _AnalyticAdapter(refuse=True), [_LONG])
     with pytest.raises(DeterministicRefusalError, match="cannot be generated in time windows"):
         orchestrator.simulate()
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_a_long_event_is_generated_whole(tmp_path):
+    from gwmock_signal.projection.effects import ProjectionEffects
+
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [_LONG])
+    orchestrator.effects = ProjectionEffects(earth_rotation=False)
+    segments = _run(orchestrator)
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
+    )
+    assert adapter.windows == []
+    assert adapter.whole == [_LONG["coa_time"]]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_batched_resume_refuses_events_still_generated_in_windows(tmp_path, monkeypatch):
+    adapter = _AnalyticAdapter()
+    first = _orchestrator(tmp_path / "a", adapter, [_LONG])
+    _run(first, 1)
+    assert first.windowed_event_ids == [0]
+    resumed = _orchestrator(tmp_path / "b", adapter, [_LONG])
+    resumed.state = yaml.safe_load(yaml.safe_dump(first.state))
+    monkeypatch.setattr(resumed, "_execution_mode", lambda: "batched")
+    with pytest.raises(DeterministicRefusalError, match="only the per-event execution continues"):
+        resumed.simulate()
+
+
+@pytest.mark.requires_lalsuite
+def test_a_windowed_event_ending_in_its_first_segment_is_not_continued(tmp_path):
+    # Starts before the run and ends inside the first segment: one window, and nothing left to continue.
+    event = {**_LONG, "coa_time": _START + 5.0}
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [event])
+    segments = _run(orchestrator, 2)
+    assert adapter.windows == [(event["coa_time"], _START, _START + _SEGMENT_DURATION)]
+    assert orchestrator.windowed_event_ids == []
+    assert [ids for _, ids in segments] == [[0], []]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_restored_windowed_event_that_has_already_ended_is_dropped(tmp_path):
+    # A checkpoint can name an event that ends before the segment it resumes at (a run with gaps does):
+    # it is generated no more and leaves the list.
+    ended = {**_LONG, "coa_time": _START - 10.0}
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [ended])
+    orchestrator.windowed_event_ids = [0]
+    _run(orchestrator, 1)
+    assert adapter.windows == []
+    assert orchestrator.windowed_event_ids == []

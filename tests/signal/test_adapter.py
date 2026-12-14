@@ -989,6 +989,35 @@ class TestWindows:
         assert TAPERED_METADATA_KEY not in windowed.metadata
         assert whole.metadata[TAPERED_METADATA_KEY] is True
 
+    def test_the_window_query_drops_a_population_column_the_backend_rejects(self):
+        class RejectingBackend(self._WindowedBackend):
+            def needs_window(self, params, sampling_frequency, minimum_frequency):
+                if "redshift" in params:
+                    raise ValueError("Unsupported LAL waveform parameters: redshift")
+                return super().needs_window(params, sampling_frequency, minimum_frequency)
+
+        backend = RejectingBackend()
+        adapter = self._adapter(backend)
+        assert adapter.needs_window(
+            {"coa_time": 200.0, "redshift": 0.1}, sampling_frequency=64.0, minimum_frequency=2.5
+        )
+        assert "redshift" not in backend.asked[-1][0]
+
+    def test_the_window_query_reraises_any_other_refusal(self):
+        class RefusingBackend(self._WindowedBackend):
+            def needs_window(self, params, sampling_frequency, minimum_frequency):
+                raise ValueError("IMRPhenomD cannot be generated in time windows")
+
+        adapter = self._adapter(RefusingBackend())
+        with pytest.raises(ValueError, match="cannot be generated in time windows"):
+            adapter.needs_window({"coa_time": 200.0}, sampling_frequency=64.0, minimum_frequency=2.5)
+
+    def test_a_backend_whose_signature_cannot_be_read_takes_no_window(self):
+        backend = self._WindowedBackend()
+        adapter = self._adapter(backend)
+        backend.simulate = SimpleNamespace()  # not callable: inspect.signature raises TypeError
+        assert not adapter._backend_names("window")
+
     def test_a_window_for_a_backend_that_takes_none_is_refused(self):
         from gwmock.utils.errors import DeterministicRefusalError
 
