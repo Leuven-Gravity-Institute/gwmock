@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
+import json
 import shutil
 import subprocess
 import tarfile
@@ -11,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from gwmock_data import hdf5
 from typer.testing import CliRunner
 
@@ -175,10 +178,21 @@ class TestSealRefusals:
         assert not (layout["tmp"] / "withheld.tar").exists()
         assert not (layout["release"] / "SHA256SUMS").exists()
 
-    def test_a_configuration_among_the_public_files_is_refused_whatever_its_name(self, layout):
-        shutil.copy(layout["config"], layout["release"] / "challenge.yml")
+    @pytest.mark.parametrize("name", ["challenge.yml", "challenge", "config.txt", "run.json.bak"])
+    def test_a_configuration_among_the_public_files_is_refused_whatever_its_name(self, layout, name):
+        shutil.copy(layout["config"], layout["release"] / name)
         with pytest.raises(SealError, match="configuration"):
             _seal(layout)
+
+    def test_a_configuration_written_as_json_is_refused(self, layout):
+        document = yaml.safe_load(layout["config"].read_text())
+        (layout["release"] / "notes").write_text(json.dumps(document))
+        with pytest.raises(SealError, match="configuration"):
+            _seal(layout)
+
+    def test_a_binary_file_is_not_parsed_as_a_configuration(self, layout):
+        (layout["release"] / "blob.dat").write_bytes(b"orchestration: {}\n\x00")
+        assert "blob.dat" in _seal(layout).public_files
 
     def test_a_yaml_file_that_is_not_a_configuration_is_published(self, layout):
         (layout["release"] / "segments.yaml").write_text("segments: [[1000, 5096]]\n")
@@ -302,6 +316,39 @@ class TestUnseal:
             unseal_archive(archive, sums, out)
         assert not out.exists()
         assert not (layout["tmp"] / "escape.txt").exists()
+
+    def test_a_member_with_an_empty_name_is_refused(self, layout):
+        archive = layout["tmp"] / "empty-name.tar"
+        with tarfile.open(archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            salt = b"a" * 64 + b"\n"
+            info = tarfile.TarInfo(SALT_MEMBER)
+            info.size = len(salt)
+            tar.addfile(info, io.BytesIO(salt))
+            info = tarfile.TarInfo("")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)}  empty-name.tar\n")
+        out = layout["tmp"] / "revealed"
+        with pytest.raises(SealError, match="not a relative path"):
+            unseal_archive(archive, sums, out)
+        assert not out.exists()
+
+    @pytest.mark.parametrize("damage", ["gzip", "truncated", "garbage"])
+    def test_an_archive_that_is_not_a_readable_tar_is_refused(self, layout, damage):
+        result = _seal(layout)
+        data = result.archive.read_bytes()
+        if damage == "gzip":
+            data = gzip.compress(data)
+        elif damage == "truncated":
+            data = data[:700]
+        else:
+            data = b"not a tar archive" * 64
+        result.archive.write_bytes(data)
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(result.archive)}  {result.archive.name}\n")
+        with pytest.raises(SealError, match=r"tar archive|not a sealed archive"):
+            unseal_archive(result.archive, sums, layout["tmp"] / "revealed")
 
     def test_an_archive_without_a_salt_is_refused(self, layout):
         archive = layout["tmp"] / "plain.tar"

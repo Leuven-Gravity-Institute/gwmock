@@ -55,8 +55,6 @@ BOOKKEEPING_PATTERNS = (
     "*.tmp",
 )
 
-#: Suffixes of files that may hold a gwmock configuration, which is recognised by its content.
-_CONFIG_SUFFIXES = (".yaml", ".yml", ".json")
 
 #: Configuration files larger than this are not parsed to look for one: a configuration is small, and
 #: parsing a large data file in a text format would only cost time.
@@ -157,12 +155,17 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
 
 
 def _looks_like_gwmock_config(path: Path) -> bool:
-    if path.suffix.lower() not in _CONFIG_SUFFIXES or path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
+    # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
+    # mapping with an ``orchestration`` section. A NUL byte marks a binary data file, skipped unparsed.
+    if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
+        return False
+    data = path.read_bytes()
+    if b"\x00" in data:
         return False
     import yaml
 
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = yaml.safe_load(data.decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError):
         return False
     return isinstance(document, dict) and "orchestration" in document
@@ -432,30 +435,37 @@ def unseal_archive(archive: Path, sums_file: Path, output_dir: Path) -> str:
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
         raise SealError(f"{output_dir}: extract into a new or empty directory.")
 
-    with tarfile.open(archive, mode="r:") as tar:
-        members = tar.getmembers()
-        if not members or members[0].name != SALT_MEMBER or not members[0].isfile():
-            raise SealError(f"{archive.name}: its first member is not {SALT_MEMBER}; it is not a sealed archive.")
-        salt_file = tar.extractfile(members[0])
-        salt = salt_file.read().decode("ascii", errors="replace").strip() if salt_file else ""
-        if len(salt) != 2 * SALT_BYTES or any(c not in "0123456789abcdef" for c in salt):
-            raise SealError(f"{archive.name}: its {SALT_MEMBER} member is not a 256-bit hexadecimal salt.")
-        for member in members:
-            if not (member.isfile() or member.isdir()):
-                raise SealError(f"{archive.name}: member {member.name!r} is not a regular file; nothing extracted.")
-            # The data filter would strip a leading "/" and extract the member anyway; a sealed archive
-            # never holds such a name, so one that does was not written by `gwmock seal`.
-            parts = PurePosixPath(member.name).parts
-            if PurePosixPath(member.name).is_absolute() or ".." in parts or "\\" in member.name:
-                raise SealError(f"{archive.name}: member {member.name!r} is not a relative path; nothing extracted.")
-            try:
-                tarfile.data_filter(member, str(output_dir.resolve()))
-            except tarfile.FilterError as exc:
-                raise SealError(
-                    f"{archive.name}: member {member.name!r} is refused: {exc}; nothing extracted."
-                ) from exc
-        output_dir.mkdir(parents=True, exist_ok=True)
-        tar.extractall(output_dir, filter="data")
+    try:
+        with tarfile.open(archive, mode="r:") as tar:
+            salt = _check_members(tar, archive.name, output_dir)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            tar.extractall(output_dir, filter="data")
+    except (tarfile.ReadError, EOFError) as exc:
+        raise SealError(f"{archive.name}: not a readable uncompressed tar archive ({exc}).") from exc
+    return salt
+
+
+def _check_members(tar: tarfile.TarFile, archive_name: str, output_dir: Path) -> str:
+    """Check every member of a revealed archive before anything is extracted; return its salt."""
+    members = tar.getmembers()
+    if not members or members[0].name != SALT_MEMBER or not members[0].isfile():
+        raise SealError(f"{archive_name}: its first member is not {SALT_MEMBER}; it is not a sealed archive.")
+    salt_file = tar.extractfile(members[0])
+    salt = salt_file.read().decode("ascii", errors="replace").strip() if salt_file else ""
+    if len(salt) != 2 * SALT_BYTES or any(c not in "0123456789abcdef" for c in salt):
+        raise SealError(f"{archive_name}: its {SALT_MEMBER} member is not a 256-bit hexadecimal salt.")
+    for member in members:
+        if not (member.isfile() or member.isdir()):
+            raise SealError(f"{archive_name}: member {member.name!r} is not a regular file; nothing extracted.")
+        # The data filter would strip a leading "/" and extract the member anyway; a sealed archive
+        # never holds such a name, nor an empty one, so one that does was not written by `gwmock seal`.
+        path = PurePosixPath(member.name)
+        if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in member.name:
+            raise SealError(f"{archive_name}: member {member.name!r} is not a relative path; nothing extracted.")
+        try:
+            tarfile.data_filter(member, str(output_dir.resolve()))
+        except tarfile.FilterError as exc:
+            raise SealError(f"{archive_name}: member {member.name!r} is refused: {exc}; nothing extracted.") from exc
     return salt
 
 
