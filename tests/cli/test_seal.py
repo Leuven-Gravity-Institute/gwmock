@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 
 from gwmock.cli.main import app
 from gwmock.cli.seal import (
+    DEFAULT_SUMS_NAME,
     SALT_MEMBER,
     SealError,
     bookkeeping_reason,
@@ -426,10 +427,10 @@ class TestCommands:
         assert "signal_index.yaml" in result.output
 
 
-def _assert_nothing_written(layout: dict[str, Path]) -> None:
-    """A refused seal leaves no archive, no checksum file and no temporary file behind."""
-    assert not (layout["tmp"] / "withheld.tar").exists()
-    assert not (layout["release"] / "SHA256SUMS").exists()
+def _assert_nothing_written(layout: dict[str, Path], archive_name: str = "withheld.tar") -> None:
+    """A refused seal leaves no archive, no checksum file anywhere in the release, and no temporary file."""
+    assert not (layout["tmp"] / archive_name).exists()
+    assert not list(layout["release"].rglob(f"*{DEFAULT_SUMS_NAME}*"))
     assert not list(layout["tmp"].rglob("*.tmp"))
 
 
@@ -470,8 +471,9 @@ class TestWithheldPathRefusals:
 
     def test_a_checksum_file_name_with_a_directory_is_refused(self, layout):
         with pytest.raises(SealError, match="plain file name"):
-            _seal(layout, sums_name="sub/SHA256SUMS")
+            _seal(layout, sums_name=f"sub/{DEFAULT_SUMS_NAME}")
         _assert_nothing_written(layout)
+        assert not (layout["release"] / "sub").exists()
 
     def test_a_public_file_name_with_a_backslash_is_refused(self, layout):
         (layout["release"] / "odd\\name.gwf").write_bytes(b"frame")
