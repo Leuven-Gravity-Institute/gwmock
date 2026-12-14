@@ -20,7 +20,6 @@ import functools
 import hashlib
 import io
 import os
-import re
 import secrets
 import tarfile
 import tempfile
@@ -200,7 +199,7 @@ def _looks_like_gwmock_config(path: Path) -> bool:
     # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
     # mapping with an ``orchestration`` section. A NUL byte marks a binary data file, skipped unparsed.
     if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
-        return _large_text_names_orchestration(path)
+        return False  # refused by `unchecked_text_reason` unless explicitly allowed
     data = path.read_bytes()
     if b"\x00" in data:
         return False
@@ -213,19 +212,26 @@ def _looks_like_gwmock_config(path: Path) -> bool:
     return isinstance(document, dict) and "orchestration" in document
 
 
-#: A top-level ``orchestration`` key in YAML or JSON text, as a line of a file too large to parse whole.
-_ORCHESTRATION_KEY = re.compile(rb"""^\s*["']?orchestration["']?\s*:""")
+def unchecked_text_reason(path: Path) -> str | None:
+    """Say why a text file too large to check for a configuration must not be published unasked, or return None.
 
+    A configuration is recognised by parsing it, which a file over the scan limit is not; and padded with
+    comments, or written as one line of JSON, a configuration can be that large. Such a file is refused
+    unless the producer passes ``--allow-large-text``. A NUL byte in its first block marks binary data, which
+    a configuration never is, and only that block is read.
 
-def _large_text_names_orchestration(path: Path) -> bool:
-    # Too large to parse, yet a configuration padded with comments can be this large: a text file that holds
-    # an ``orchestration`` key at the start of a line is treated as one. A NUL byte in its first block marks
-    # binary data, which is not scanned.
+    Args:
+        path: A file proposed for publication.
+
+    Returns:
+        A short reason, or None.
+    """
+    if path.stat().st_size <= _CONFIG_SCAN_LIMIT_BYTES:
+        return None
     with path.open("rb") as handle:
         if b"\x00" in handle.read(_READ_CHUNK):
-            return False
-        handle.seek(0)
-        return any(_ORCHESTRATION_KEY.match(line) for line in handle)
+            return None
+    return f"a text file over {_CONFIG_SCAN_LIMIT_BYTES // (1024 * 1024)} MiB, too large to check for a gwmock configuration"
 
 
 def bookkeeping_reason(path: Path) -> str | None:
@@ -337,7 +343,12 @@ def _check_locations(
 
 
 def _refuse_leaks(
-    public: Sequence[Path], names: Sequence[str], *, allow_bookkeeping: bool, allow_embedded_record: bool
+    public: Sequence[Path],
+    names: Sequence[str],
+    *,
+    allow_bookkeeping: bool,
+    allow_embedded_record: bool,
+    allow_large_text: bool,
 ) -> None:
     """Refuse public files that would tell participants what the data holds."""
     leaks: list[str] = []
@@ -346,11 +357,13 @@ def _refuse_leaks(
             leaks.append(f"{name}: {reason}")
         if not allow_embedded_record and (reason := embedded_record_reason(path)):
             leaks.append(f"{name}: {reason}")
+        if not allow_large_text and (reason := unchecked_text_reason(path)):
+            leaks.append(f"{name}: {reason}")
     if leaks:
         raise SealError(
             "These files would tell participants what the data holds; move them out of the release "
-            "directory (and withhold them), or override with --allow-bookkeeping / "
-            "--allow-embedded-record if they are meant to be published:\n  " + "\n  ".join(leaks)
+            "directory (and withhold them), or override with --allow-bookkeeping, --allow-embedded-record or "
+            "--allow-large-text if they are meant to be published:\n  " + "\n  ".join(leaks)
         )
 
 
@@ -375,6 +388,7 @@ def seal_release(
     overwrite: bool = False,
     allow_bookkeeping: bool = False,
     allow_embedded_record: bool = False,
+    allow_large_text: bool = False,
     include_private: bool = False,
 ) -> SealResult:
     """Seal a blind release: pack the withheld files with a salt and write the published checksums.
@@ -388,6 +402,7 @@ def seal_release(
         overwrite: Replace an existing archive or checksum file.
         allow_bookkeeping: Publish gwmock bookkeeping files and configurations found in ``release_dir``.
         allow_embedded_record: Publish HDF5 files that carry their run's record.
+        allow_large_text: Publish text files too large to check for a configuration.
         include_private: Pack the private details files (``*.private.*``: author, host name, absolute
             paths) found among the withheld files. Left out by default, since the archive is published
             at the reveal.
@@ -415,13 +430,19 @@ def seal_release(
     for name in names:
         _check_listable_name(name)
     _check_listable_name(archive.name)
-    if archive.name in names or archive.name == sums_name or (release_dir / archive.name).exists():
+    if archive.name in names or archive.name in (sums_name, DEFAULT_SUMS_NAME) or (release_dir / archive.name).exists():
         raise SealError(
             f"{archive.name}: the archive would take the name of a published file, directory or checksum file "
             "when it is published beside the data at the reveal."
         )
 
-    _refuse_leaks(public, names, allow_bookkeeping=allow_bookkeeping, allow_embedded_record=allow_embedded_record)
+    _refuse_leaks(
+        public,
+        names,
+        allow_bookkeeping=allow_bookkeeping,
+        allow_embedded_record=allow_embedded_record,
+        allow_large_text=allow_large_text,
+    )
 
     salt = secrets.token_hex(SALT_BYTES)
     _write_archive(archive, members, salt)
@@ -531,6 +552,13 @@ def _check_members(tar: tarfile.TarFile, archive_name: str, output_dir: Path) ->
             raise SealError(f"{archive_name}: member {member.name!r} is refused: {exc}; nothing extracted.") from exc
     # The same name rules `gwmock seal` applies: nothing under SALT, no file where another member needs a
     # directory. Checked here so such an archive is refused before extraction leaves a partial output.
+    kinds: dict[str, bool] = {}
+    for member in members:
+        name = PurePosixPath(member.name).as_posix()
+        if kinds.setdefault(name, member.isdir()) != member.isdir():
+            raise SealError(
+                f"{archive_name}: {member.name!r} is both a directory and a file member; nothing extracted."
+            )
     try:
         _check_member_names([member.name for member in members[1:] if member.isfile()], archive_name)
     except SealError as exc:
@@ -564,6 +592,13 @@ def seal_command(
     allow_embedded_record: Annotated[
         bool,
         typer.Option("--allow-embedded-record", help="Publish HDF5 files that carry their run's record."),
+    ] = False,
+    allow_large_text: Annotated[
+        bool,
+        typer.Option(
+            "--allow-large-text",
+            help="Publish text files over 16 MiB, too large to check for a gwmock configuration.",
+        ),
     ] = False,
     include_private: Annotated[
         bool,
@@ -599,6 +634,7 @@ def seal_command(
             overwrite=overwrite,
             allow_bookkeeping=allow_bookkeeping,
             allow_embedded_record=allow_embedded_record,
+            allow_large_text=allow_large_text,
             include_private=include_private,
         )
     except SealError as error:

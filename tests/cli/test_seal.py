@@ -605,19 +605,60 @@ class TestUnsealRefusesNamesSealWouldNot:
         assert not out.exists()
 
 
-class TestLargeConfigurations:
-    def test_a_configuration_padded_past_the_scan_limit_is_refused(self, layout, monkeypatch):
+class TestLargeTextFiles:
+    """A text file too large to parse for a configuration is published only when the producer says so."""
+
+    @pytest.fixture(autouse=True)
+    def _small_limit(self, monkeypatch):
         import gwmock.cli.seal as seal_module
 
         monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
-        padded = layout["release"] / "challenge.yaml"
-        padded.write_text("# padding\n" * 20 + layout["config"].read_text())
-        with pytest.raises(SealError, match="configuration"):
+
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            ("challenge.yaml", "# padding\n" * 20 + "globals: {}\norchestration:\n  population:\n    seed: 7\n"),
+            ("notes", json.dumps({"globals": {"pad": "x" * 200}, "orchestration": {"population": {"seed": 7}}})),
+            ("events.csv", "time,value\n" + "1,2\n" * 100),
+        ],
+    )
+    def test_a_text_file_over_the_limit_is_refused_whatever_it_holds(self, layout, name, text):
+        # A padded configuration, a configuration written as one line of JSON, and plain data alike.
+        (layout["release"] / name).write_text(text)
+        before = _tree(layout["tmp"])
+        with pytest.raises(SealError, match="too large to check for a gwmock configuration"):
             _seal(layout)
+        assert _tree(layout["tmp"]) == before
 
-    def test_a_large_text_data_file_without_an_orchestration_key_is_published(self, layout, monkeypatch):
-        import gwmock.cli.seal as seal_module
+    def test_the_override_publishes_a_large_text_file(self, layout):
+        (layout["release"] / "events.csv").write_text("time,value\n" + "1,2\n" * 100)
+        assert "events.csv" in _seal(layout, allow_large_text=True).public_files
 
-        monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
-        (layout["release"] / "events.csv").write_text("time,orchestration_note\n" + "1,2\n" * 100)
-        assert "events.csv" in _seal(layout).public_files
+    def test_a_large_binary_file_is_published_without_the_override(self, layout):
+        (layout["release"] / "frames.bin").write_bytes(b"\x00binary" * 100)
+        assert "frames.bin" in _seal(layout).public_files
+
+
+class TestMoreArchiveNames:
+    def test_an_archive_named_like_a_checksum_file_is_refused_under_another_sums_name(self, layout):
+        with pytest.raises(SealError, match="when it is published beside the data"):
+            _seal(layout, archive_name=DEFAULT_SUMS_NAME, sums_name="SUMS")
+
+    def test_unseal_refuses_a_directory_and_a_file_member_of_one_name(self, layout):
+        archive = layout["tmp"] / "clash.tar"
+        with tarfile.open(archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            salt = tarfile.TarInfo(SALT_MEMBER)
+            salt.size = 65
+            tar.addfile(salt, io.BytesIO(b"a" * 64 + b"\n"))
+            directory = tarfile.TarInfo("d")
+            directory.type = tarfile.DIRTYPE
+            tar.addfile(directory)
+            clash = tarfile.TarInfo("d")
+            clash.size = 1
+            tar.addfile(clash, io.BytesIO(b"x"))
+        sums = layout["tmp"] / "SHA256SUMS"
+        sums.write_text(f"{_sha256(archive)}  clash.tar\n")
+        out = layout["tmp"] / "revealed"
+        with pytest.raises(SealError, match="both a directory and a file member"):
+            unseal_archive(archive, sums, out)
+        assert not out.exists()

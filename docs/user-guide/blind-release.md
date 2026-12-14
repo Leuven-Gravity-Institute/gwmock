@@ -71,6 +71,7 @@ writes nothing when it does:
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | gwmock metadata records, private files, saved generator state (`*_state_*.npy`), truth and output indexes, checkpoints, lock files or the resource-usage summary in the release directory | `--allow-bookkeeping`     |
 | a gwmock configuration in the release directory, whatever its name                                                                                                                        | `--allow-bookkeeping`     |
+| a text file in the release directory over 16 MiB, too large to check for a configuration                                                                                                  | `--allow-large-text`      |
 | an HDF5 file in the release directory that carries its run's record                                                                                                                       | `--allow-embedded-record` |
 | a withheld path that overlaps the release directory, or an archive written inside it                                                                                                      | --                        |
 | an empty release directory or nothing to withhold                                                                                                                                         | --                        |
