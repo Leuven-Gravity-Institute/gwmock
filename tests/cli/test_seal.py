@@ -426,21 +426,31 @@ class TestCommands:
         assert "signal_index.yaml" in result.output
 
 
+def _assert_nothing_written(layout: dict[str, Path]) -> None:
+    """A refused seal leaves no archive, no checksum file and no temporary file behind."""
+    assert not (layout["tmp"] / "withheld.tar").exists()
+    assert not (layout["release"] / "SHA256SUMS").exists()
+    assert not list(layout["tmp"].rglob("*.tmp"))
+
+
 class TestWithheldPathRefusals:
     def test_a_missing_withheld_path_is_refused(self, layout):
         with pytest.raises(SealError, match="no such file or directory"):
             seal_release(layout["release"], [layout["tmp"] / "absent"], layout["tmp"] / "withheld.tar")
+        _assert_nothing_written(layout)
 
     def test_a_withheld_symbolic_link_is_refused(self, layout):
         link = layout["tmp"] / "config-link.yaml"
         link.symlink_to(layout["config"])
         with pytest.raises(SealError, match="withheld path is a symbolic link"):
             seal_release(layout["release"], [link], layout["tmp"] / "withheld.tar")
+        _assert_nothing_written(layout)
 
     def test_a_symbolic_link_inside_a_withheld_directory_is_refused(self, layout):
         (layout["metadata"] / "link.json").symlink_to(layout["config"])
         with pytest.raises(SealError, match="withheld directory holds a symbolic link"):
             _seal(layout)
+        _assert_nothing_written(layout)
 
     def test_a_withheld_file_named_like_the_salt_is_refused(self, layout):
         salt_named = layout["tmp"] / "other" / SALT_MEMBER
@@ -448,6 +458,7 @@ class TestWithheldPathRefusals:
         salt_named.write_text("not a salt\n")
         with pytest.raises(SealError, match="the archive's salt member"):
             seal_release(layout["release"], [salt_named], layout["tmp"] / "withheld.tar")
+        _assert_nothing_written(layout)
 
     def test_two_withheld_files_that_would_share_a_name_are_refused(self, layout):
         twin = layout["tmp"] / "elsewhere" / layout["config"].name
@@ -455,15 +466,18 @@ class TestWithheldPathRefusals:
         twin.write_text("orchestration: {}\n")
         with pytest.raises(SealError, match="would both be packed"):
             seal_release(layout["release"], [layout["config"], twin], layout["tmp"] / "withheld.tar")
+        _assert_nothing_written(layout)
 
     def test_a_checksum_file_name_with_a_directory_is_refused(self, layout):
         with pytest.raises(SealError, match="plain file name"):
             _seal(layout, sums_name="sub/SHA256SUMS")
+        _assert_nothing_written(layout)
 
     def test_a_public_file_name_with_a_backslash_is_refused(self, layout):
         (layout["release"] / "odd\\name.gwf").write_bytes(b"frame")
         with pytest.raises(SealError, match="cannot be listed in a checksum file"):
             _seal(layout)
+        _assert_nothing_written(layout)
 
 
 class TestReadSums:
@@ -485,6 +499,7 @@ class TestUnsealSalt:
         sums.write_text(f"{_sha256(archive)}  badsalt.tar\n")
         with pytest.raises(SealError, match="not a 256-bit hexadecimal salt"):
             unseal_archive(archive, sums, layout["tmp"] / "revealed")
+        assert not (layout["tmp"] / "revealed").exists()
 
 
 class TestCommandMessages:
