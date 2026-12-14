@@ -73,6 +73,11 @@ logger = logging.getLogger("gwmock")
 # A full git commit SHA (SHA-1): the only revision form that immutably pins a
 # downloaded dataset. Branches, tags, and None can all move upstream.
 _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+#: The metadata directory's index of batch records.
+METADATA_INDEX_FILE_NAME = "index.yaml"
+#: Suffix of the sidecar lock file an index is updated under.
+INDEX_LOCK_SUFFIX = ".lock"
 logger.setLevel(logging.DEBUG)
 
 
@@ -819,7 +824,7 @@ def update_metadata_index(
         metadata_file_name: Name of the metadata file (e.g., "signal-0.metadata.yaml")
         encoding: File encoding for reading/writing the index file
     """
-    index_file = metadata_directory / "index.yaml"
+    index_file = metadata_directory / METADATA_INDEX_FILE_NAME
     with _exclusive_index_lock(index_file):
         # Load existing index or create new
         if index_file.exists():
@@ -932,7 +937,7 @@ def _exclusive_index_lock(index_file: Path) -> Iterator[None]:
         yield
         return
 
-    lock_file = index_file.with_name(index_file.name + ".lock")
+    lock_file = index_file.with_name(index_file.name + INDEX_LOCK_SUFFIX)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     try:
         handle = lock_file.open("a+")

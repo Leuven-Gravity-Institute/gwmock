@@ -5,6 +5,8 @@ Validation functions for CLI commands.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from pathlib import Path
 from typing import Annotated
 
@@ -138,6 +140,19 @@ def validate_command(
 
     # Build validation plan: output_file -> metadata_file
     output_to_metadata = {}
+    # A file given explicitly stands for the recorded output of the same name that is not where the record
+    # says, as in a published release: the data files are copied out of the run's output directories, and
+    # the records revealed later still name those directories. Only a name that one recorded output alone
+    # bears: where several share it, one file cannot stand for all of them, and each is reported where it is.
+    explicit_names = {path.name for path in output_files}
+    recorded_names: Counter[str] = Counter()
+    for metadata_file in metadata_files:
+        try:
+            recorded = load_metadata_with_external_state(metadata_file)
+        except Exception:  # pylint: disable=broad-exception-caught
+            continue  # reported when the record is read for the plan below
+        paths = [output["path"] for output in recorded.get("outputs", [])] or recorded.get("output_files", [])
+        recorded_names.update(Path(path).name for path in paths)
 
     # First, extract output files from provided metadata files
     for metadata_file in metadata_files:
@@ -171,6 +186,9 @@ def validate_command(
                 continue
 
             output_file = _same_file_key(_locate_output(output_dir / filename, filename, metadata_file, globals_config))
+            name = Path(filename).name
+            if not output_file.exists() and name in explicit_names and recorded_names[name] == 1:
+                continue
             if output_file not in output_to_metadata:
                 output_to_metadata[output_file] = metadata_file
 

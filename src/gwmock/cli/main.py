@@ -101,6 +101,7 @@ def register_commands() -> None:
     from gwmock.cli.merge import merge_command
     from gwmock.cli.reindex import reindex_command
     from gwmock.cli.repository.main import repository_app
+    from gwmock.cli.seal import seal_command, unseal_command
     from gwmock.cli.simulate import simulate_command
     from gwmock.cli.validate import validate_command
 
@@ -112,6 +113,8 @@ def register_commands() -> None:
     app.command("find-signal")(find_signal_command)
     app.command("find-glitch")(find_glitch_command)
     app.command("reindex")(reindex_command)
+    app.command("seal")(seal_command)
+    app.command("unseal")(unseal_command)
 
     app.add_typer(repository_app, name="repository", help="Manage Zenodo repositories")
 

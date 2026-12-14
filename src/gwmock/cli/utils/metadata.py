@@ -91,6 +91,9 @@ _logger = logging.getLogger("gwmock")
 #: files, recorded by the batch that wrote them). A record written by an older gwmock has no
 #: ``duty_cycle`` key, which is not the same fact as a run without a duty cycle.
 SCHEMA_VERSION = "1.10.0"
+
+#: Infix of a saved random-number state file beside its record: ``<record stem>_state_<key>.npy``.
+STATE_FILE_INFIX = "_state_"
 _SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 #: The key the source parameters of the injected signals are recorded under. Removed from an embedded
@@ -346,7 +349,7 @@ def _extract_external_state(metadata: dict[str, Any], metadata_file: Path, metad
 
     for key, value in raw_state.items():
         if type(value) is np.ndarray:  # pylint: disable=unidiomatic-typecheck
-            state_file = f"{metadata_file.stem}_state_{key}.npy"
+            state_file = f"{metadata_file.stem}{STATE_FILE_INFIX}{key}.npy"
             np.save(metadata_dir / state_file, value)
             external_state[key] = {
                 "_external_file": True,

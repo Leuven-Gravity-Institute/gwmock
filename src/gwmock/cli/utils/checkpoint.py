@@ -18,6 +18,9 @@ from gwmock.data.time_series.spilled import SPILLED_TYPE, MissingSpilledTailErro
 
 logger = logging.getLogger("gwmock")
 
+#: The checkpoint file; its temporary and backup copies add ``.tmp`` and ``.bak``.
+CHECKPOINT_FILE_NAME = "simulation.checkpoint.json"
+
 
 def spilled_tail_files(simulator_tails: Mapping[str, Any]) -> set[Path]:
     """The files the spilled tails in *simulator_tails* read their samples from.
@@ -568,9 +571,9 @@ class CheckpointManager:
         """
         self.checkpoint_directory = Path(checkpoint_directory)
         self.checkpoint_directory.mkdir(parents=True, exist_ok=True)
-        self.checkpoint_file = self.checkpoint_directory / "simulation.checkpoint.json"
-        self.checkpoint_tmp = self.checkpoint_directory / "simulation.checkpoint.json.tmp"
-        self.checkpoint_backup = self.checkpoint_directory / "simulation.checkpoint.json.bak"
+        self.checkpoint_file = self.checkpoint_directory / CHECKPOINT_FILE_NAME
+        self.checkpoint_tmp = self.checkpoint_directory / f"{CHECKPOINT_FILE_NAME}.tmp"
+        self.checkpoint_backup = self.checkpoint_directory / f"{CHECKPOINT_FILE_NAME}.bak"
 
     def load_checkpoint(self) -> dict[str, Any] | None:
         """Load checkpoint from file if it exists.
