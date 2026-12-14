@@ -83,7 +83,12 @@ class _AnalyticAdapter:
         return chunk
 
 
-def _orchestrator(working_directory: Path, adapter: _AnalyticAdapter, events: list[dict[str, Any]]):
+def _orchestrator(
+    working_directory: Path,
+    adapter: _AnalyticAdapter,
+    events: list[dict[str, Any]],
+    segment_duration: float = _SEGMENT_DURATION,
+):
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 
     working_directory.mkdir(parents=True, exist_ok=True)
@@ -92,8 +97,8 @@ def _orchestrator(working_directory: Path, adapter: _AnalyticAdapter, events: li
             "globals": {
                 "simulator-arguments": {
                     "sampling-frequency": _SAMPLING_FREQUENCY,
-                    "duration": _SEGMENT_DURATION,
-                    "total-duration": _N_SEGMENTS * _SEGMENT_DURATION,
+                    "duration": segment_duration,
+                    "total-duration": _N_SEGMENTS * segment_duration,
                     "start-time": _START,
                     "seed": 20261212,
                 },
@@ -245,3 +250,21 @@ def test_a_window_one_sample_too_long_is_trimmed_to_its_segment(tmp_path):
     np.testing.assert_allclose(
         np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
     )
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_is_trimmed_to_a_segment_that_is_not_a_whole_number_of_samples(tmp_path):
+    # 16.9 s at 64 Hz is 1081.6 samples: the segment holds int() of that, 1081, while the window's rounded GPS
+    # interval is 1082. Trimmed to the latter, one sample would be carried into the next segment.
+    duration = 16.9
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [_LONG], segment_duration=duration)
+    for _ in range(3):
+        segment = orchestrator.simulate()
+        data = np.asarray(segment.signal_segment[0].value)
+        start = float(getattr(orchestrator.start_time, "value", orchestrator.start_time))
+        times = start + np.arange(data.size) / _SAMPLING_FREQUENCY
+        assert data.size == int(duration * _SAMPLING_FREQUENCY)
+        np.testing.assert_allclose(data, _strain(_LONG, times), rtol=0.0, atol=1e-12)
+        assert not orchestrator.cached_data_chunks
+        orchestrator.update_state()

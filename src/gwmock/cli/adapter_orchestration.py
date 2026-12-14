@@ -1191,8 +1191,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         # The producer counts the window's samples from GPS times, and at a GPS epoch near 1e9 an end that
         # float64 cannot hold exactly can round up by one sample (start + 0.2 s at 4000 Hz gives 801). Trimmed
         # by index to the segment's own count, so that sample is never carried into the next segment beside
-        # the window that holds it.
-        n_samples = round((end - start) * float(self.sampling_frequency.value))
+        # the window that holds it. The count is the segment buffer's own (`TimeSeriesMixin.simulate`), which
+        # for a duration that is not a whole number of samples is not the rounded GPS interval.
+        n_samples = int(self.duration.value * self.sampling_frequency.value)
         if strain.shape[1] > n_samples:
             trimmed = TimeSeries(
                 np.stack([np.asarray(channel.data)[:n_samples] for channel in strain]),
