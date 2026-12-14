@@ -44,10 +44,11 @@ class _AnalyticAdapter:
 
     detector_names = ("E1",)
 
-    def __init__(self, refuse: bool = False) -> None:
+    def __init__(self, refuse: bool = False, extra_sample: bool = False) -> None:
         self.windows: list[tuple[float, float, float]] = []
         self.whole: list[float] = []
         self._refuse = refuse
+        self._extra_sample = extra_sample
 
     def pre_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
         return parameters["lead"]
@@ -71,7 +72,8 @@ class _AnalyticAdapter:
             n = int(np.ceil((parameters["lead"] + parameters["tail"]) * sampling_frequency)) + 2
         else:
             self.windows.append((parameters["coa_time"], *window))
-            start, n = window[0], round((window[1] - window[0]) * sampling_frequency)
+            # One sample too many when asked, as the real producer returns for an end it rounds up.
+            start, n = window[0], round((window[1] - window[0]) * sampling_frequency) + int(self._extra_sample)
         times = start + np.arange(n) / sampling_frequency
         chunk = TimeSeries(
             data=_strain(parameters, times)[np.newaxis, :], start_time=start, sampling_frequency=sampling_frequency
@@ -231,3 +233,15 @@ def test_a_restored_windowed_event_that_has_already_ended_is_dropped(tmp_path):
     _run(orchestrator, 1)
     assert adapter.windows == []
     assert orchestrator.windowed_event_ids == []
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_one_sample_too_long_is_trimmed_to_its_segment(tmp_path):
+    # A producer that rounds the window's end up returns one sample past the segment. Kept, it would be
+    # carried into the next segment and added beside that segment's own first sample.
+    adapter = _AnalyticAdapter(extra_sample=True)
+    segments = _run(_orchestrator(tmp_path, adapter, [_LONG]))
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
+    )
