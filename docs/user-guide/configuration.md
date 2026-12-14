@@ -746,8 +746,20 @@ through a run:
   to a day. A run of any total length is unaffected — each segment re-anchors —
   so the fix is shorter segments. Note this check is the segment, not the whole
   condition: a compact binary's waveform buffer starts well before its
-  coalescence and can be longer than the segment it lands in, and that case is
-  still reported by gwmock-signal at generation time.
+  coalescence and can be longer than the segment it lands in. An event whose
+  whole waveform exceeds the projection's span is generated one segment at a
+  time instead (below).
+
+**Events longer than a day.** A light binary from a low cutoff lasts days: a
+2.46 + 0.45 $M_\odot$ binary from 2.5 Hz has a $1.05 \times 10^6$ s waveform.
+When the signal backend reports that an event needs windows (gwmock-signal's
+`needs_window`), the per-event loop does not generate it whole and carry its
+tail. It generates each segment's window of it, on the segment's lattice, in
+every segment the waveform reaches. The checkpoint keeps the list of such events
+(`windowed_event_ids`), so a resumed run continues them. Each frame's injection
+records name the event, as they do for a tail. In a run with `segment-gap`, the
+part of such an event inside a gap is not generated. Every other event is
+generated whole, as before.
 
 One more is refused a moment later, when the signal backend is built: a backend
 whose constructor does not **name** a `projection_backend` parameter. That

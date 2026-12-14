@@ -1,0 +1,270 @@
+"""Events too long to generate whole are generated one segment at a time.
+
+A light binary from a low cutoff lasts days, longer than the signal backend projects in one piece. The
+signal adapter says so (``needs_window``), and the per-event loop then generates each segment's window of
+the event instead of the whole waveform and its tail. These tests stand a stub adapter in for the
+backend: its strain is an analytic function of GPS time over each event's span, so the segments the run
+builds can be compared with the function sample by sample.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from gwmock_data.multichannel_series import ON_GRID_EPOCH_METADATA_KEY, ON_GRID_METADATA_KEY
+
+from gwmock.cli.utils.config import Config
+from gwmock.data.time_series.time_series import TimeSeries
+from gwmock.utils.errors import DeterministicRefusalError
+
+_START = 1577491296.0
+_SAMPLING_FREQUENCY = 64.0
+_SEGMENT_DURATION = 16.0
+_N_SEGMENTS = 4
+_POPULATION_CSV = Path(__file__).resolve().parents[2] / "examples" / "signal" / "bbh_population.csv"
+
+#: Coalescing in segment 3, its waveform starting before the run: generated in windows.
+_LONG = {"coa_time": _START + 40.0, "lead": 100.0, "tail": 2.0, "frequency": 0.73, "windowed": True}
+#: Inside segment 1: generated whole.
+_SHORT = {"coa_time": _START + 20.0, "lead": 3.0, "tail": 1.0, "frequency": 2.1, "windowed": False}
+
+
+def _strain(event: Mapping[str, Any], times: np.ndarray) -> np.ndarray:
+    inside = (times >= event["coa_time"] - event["lead"]) & (times <= event["coa_time"] + event["tail"])
+    return np.where(inside, np.sin(2 * np.pi * event["frequency"] * (times - _START)), 0.0)
+
+
+class _AnalyticAdapter:
+    """A signal adapter whose strain is :func:`_strain`, generated whole or over a window."""
+
+    detector_names = ("E1",)
+
+    def __init__(self, refuse: bool = False, extra_sample: bool = False) -> None:
+        self.windows: list[tuple[float, float, float]] = []
+        self.whole: list[float] = []
+        self._refuse = refuse
+        self._extra_sample = extra_sample
+
+    def pre_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
+        return parameters["lead"]
+
+    def post_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
+        return parameters["tail"]
+
+    def needs_window(self, parameters: Mapping[str, Any], **_: Any) -> bool:
+        if self._refuse and parameters["windowed"]:
+            raise ValueError("cannot be generated in time windows")
+        return bool(parameters["windowed"])
+
+    def simulate(self, parameters, *, sampling_frequency, output_grid, window=None, **_: Any) -> TimeSeries:
+        if window is None:
+            self.whole.append(parameters["coa_time"])
+            start = (
+                output_grid.epoch
+                + np.floor((parameters["coa_time"] - parameters["lead"] - output_grid.epoch) * sampling_frequency)
+                / sampling_frequency
+            )
+            n = int(np.ceil((parameters["lead"] + parameters["tail"]) * sampling_frequency)) + 2
+        else:
+            self.windows.append((parameters["coa_time"], *window))
+            # One sample too many when asked, as the real producer returns for an end it rounds up.
+            start, n = window[0], round((window[1] - window[0]) * sampling_frequency) + int(self._extra_sample)
+        times = start + np.arange(n) / sampling_frequency
+        chunk = TimeSeries(
+            data=_strain(parameters, times)[np.newaxis, :], start_time=start, sampling_frequency=sampling_frequency
+        )
+        chunk.metadata[ON_GRID_METADATA_KEY] = True
+        chunk.metadata[ON_GRID_EPOCH_METADATA_KEY] = float(output_grid.epoch)
+        return chunk
+
+
+def _orchestrator(
+    working_directory: Path,
+    adapter: _AnalyticAdapter,
+    events: list[dict[str, Any]],
+    segment_duration: float = _SEGMENT_DURATION,
+):
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+
+    working_directory.mkdir(parents=True, exist_ok=True)
+    config = Config.model_validate(
+        {
+            "globals": {
+                "simulator-arguments": {
+                    "sampling-frequency": _SAMPLING_FREQUENCY,
+                    "duration": segment_duration,
+                    "total-duration": _N_SEGMENTS * segment_duration,
+                    "start-time": _START,
+                    "seed": 20261212,
+                },
+                "working-directory": str(working_directory),
+                "output-directory": "output",
+                "metadata-directory": "metadata",
+            },
+            "orchestration": {
+                "population": {
+                    "backend": "FilePopulationLoader",
+                    "source-type": "bbh",
+                    "n-samples": 1,
+                    "arguments": {"path": str(_POPULATION_CSV)},
+                },
+                "signal": {
+                    "source-type": "bbh",
+                    "waveform-model": "IMRPhenomD",
+                    "minimum-frequency": 30,
+                    "detectors": ["ET-Triangle-Sardinia"],
+                    "output": {
+                        "output_directory": "signal",
+                        "file_name": "sig-{{ detectors }}.gwf",
+                        "arguments": {"channel": "{{ detectors }}:STRAIN"},
+                    },
+                },
+            },
+        }
+    )
+    orchestrator = AdapterOrchestrator.from_config(
+        config.orchestration, global_simulator_arguments=dict(config.globals.simulator_arguments)
+    )
+    orchestrator.signal_adapter = adapter
+    orchestrator.detectors = ["E1"]
+    orchestrator.num_of_channels = 1
+    orchestrator._population_events = tuple(events)
+    orchestrator._placement_order_cache = None
+    return orchestrator
+
+
+def _run(orchestrator, n_segments: int = _N_SEGMENTS) -> list[tuple[np.ndarray, list[int]]]:
+    segments = []
+    for _ in range(n_segments):
+        segment = orchestrator.simulate()
+        ids = sorted({int(record["event_id"]) for record in orchestrator._segment_injections()})
+        segments.append((np.asarray(segment.signal_segment[0].value), ids))
+        orchestrator.update_state()
+    return segments
+
+
+@pytest.mark.requires_lalsuite
+def test_a_long_event_is_generated_segment_by_segment_and_a_short_one_whole(tmp_path):
+    adapter = _AnalyticAdapter()
+    events = [_SHORT, _LONG]
+    segments = _run(_orchestrator(tmp_path, adapter, events))
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    expected = _strain(_SHORT, times) + _strain(_LONG, times)
+    np.testing.assert_allclose(np.concatenate([data for data, _ in segments]), expected, rtol=0.0, atol=1e-12)
+    # One window per segment the long event reaches (it ends at 42 s, in segment 2), each the whole segment.
+    assert adapter.windows == [
+        (_LONG["coa_time"], _START + k * _SEGMENT_DURATION, _START + (k + 1) * _SEGMENT_DURATION) for k in range(3)
+    ]
+    assert adapter.whole == [_SHORT["coa_time"]]
+    # Provenance: each frame names the events in it; the long event is position 1, the short one 0.
+    assert [ids for _, ids in segments] == [[1], [0, 1], [1], []]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_long_event_continues_after_a_resume(tmp_path):
+    adapter = _AnalyticAdapter()
+    first = _orchestrator(tmp_path / "a", adapter, [_LONG])
+    _run(first, 1)
+    assert first.windowed_event_ids == [0]
+    resumed = _orchestrator(tmp_path / "b", adapter, [_LONG])
+    resumed.state = yaml.safe_load(yaml.safe_dump(first.state))  # as a checkpoint carries it
+    data, ids = _run(resumed, 1)[0]
+    times = _START + _SEGMENT_DURATION + np.arange(round(_SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(data, _strain(_LONG, times), rtol=0.0, atol=1e-12)
+    assert ids == [0]
+
+
+@pytest.mark.requires_lalsuite
+def test_an_event_the_adapter_cannot_window_fails_the_batch(tmp_path):
+    orchestrator = _orchestrator(tmp_path, _AnalyticAdapter(refuse=True), [_LONG])
+    with pytest.raises(DeterministicRefusalError, match="cannot be generated in time windows"):
+        orchestrator.simulate()
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_a_long_event_is_generated_whole(tmp_path):
+    from gwmock_signal.projection.effects import ProjectionEffects
+
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [_LONG])
+    orchestrator.effects = ProjectionEffects(earth_rotation=False)
+    segments = _run(orchestrator)
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
+    )
+    assert adapter.windows == []
+    assert adapter.whole == [_LONG["coa_time"]]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_batched_resume_refuses_events_still_generated_in_windows(tmp_path, monkeypatch):
+    adapter = _AnalyticAdapter()
+    first = _orchestrator(tmp_path / "a", adapter, [_LONG])
+    _run(first, 1)
+    assert first.windowed_event_ids == [0]
+    resumed = _orchestrator(tmp_path / "b", adapter, [_LONG])
+    resumed.state = yaml.safe_load(yaml.safe_dump(first.state))
+    monkeypatch.setattr(resumed, "_execution_mode", lambda: "batched")
+    with pytest.raises(DeterministicRefusalError, match="only the per-event execution continues"):
+        resumed.simulate()
+
+
+@pytest.mark.requires_lalsuite
+def test_a_windowed_event_ending_in_its_first_segment_is_not_continued(tmp_path):
+    # Starts before the run and ends inside the first segment: one window, and nothing left to continue.
+    event = {**_LONG, "coa_time": _START + 5.0}
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [event])
+    segments = _run(orchestrator, 2)
+    assert adapter.windows == [(event["coa_time"], _START, _START + _SEGMENT_DURATION)]
+    assert orchestrator.windowed_event_ids == []
+    assert [ids for _, ids in segments] == [[0], []]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_restored_windowed_event_that_has_already_ended_is_dropped(tmp_path):
+    # A checkpoint can name an event that ends before the segment it resumes at (a run with gaps does):
+    # it is generated no more and leaves the list.
+    ended = {**_LONG, "coa_time": _START - 10.0}
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [ended])
+    orchestrator.windowed_event_ids = [0]
+    _run(orchestrator, 1)
+    assert adapter.windows == []
+    assert orchestrator.windowed_event_ids == []
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_one_sample_too_long_is_trimmed_to_its_segment(tmp_path):
+    # A producer that rounds the window's end up returns one sample past the segment. Kept, it would be
+    # carried into the next segment and added beside that segment's own first sample.
+    adapter = _AnalyticAdapter(extra_sample=True)
+    segments = _run(_orchestrator(tmp_path, adapter, [_LONG]))
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
+    )
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_is_trimmed_to_a_segment_that_is_not_a_whole_number_of_samples(tmp_path):
+    # 16.9 s at 64 Hz is 1081.6 samples: the segment holds int() of that, 1081, while the window's rounded GPS
+    # interval is 1082. Trimmed to the latter, one sample would be carried into the next segment.
+    duration = 16.9
+    adapter = _AnalyticAdapter()
+    orchestrator = _orchestrator(tmp_path, adapter, [_LONG], segment_duration=duration)
+    for _ in range(3):
+        segment = orchestrator.simulate()
+        data = np.asarray(segment.signal_segment[0].value)
+        start = float(getattr(orchestrator.start_time, "value", orchestrator.start_time))
+        times = start + np.arange(data.size) / _SAMPLING_FREQUENCY
+        assert data.size == int(duration * _SAMPLING_FREQUENCY)
+        np.testing.assert_allclose(data, _strain(_LONG, times), rtol=0.0, atol=1e-12)
+        assert not orchestrator.cached_data_chunks
+        orchestrator.update_state()
