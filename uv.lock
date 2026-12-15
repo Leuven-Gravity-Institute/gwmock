@@ -892,7 +892,7 @@ provides-extras = ["cuda", "deepextractor", "gwpy", "hdf5", "jax", "pycbc", "sgw
 [package.metadata.requires-dev]
 build = [{ name = "hatch", specifier = ">=1.18.2" }]
 dev = [
-    { name = "gwpy", marker = "python_full_version < '3.15'", specifier = ">=4.1.0" },
+    { name = "gwpy", marker = "python_full_version < '3.15'", specifier = ">=4.2.0" },
     { name = "h5py", marker = "python_full_version < '3.15'", specifier = ">=3.16.0" },
     { name = "mutmut", specifier = ">=3.10.0" },
     { name = "prek", specifier = ">=0.6.1" },
