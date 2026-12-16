@@ -10,19 +10,19 @@ authors:
     - name: Isaac C. F. Wong
       orcid: 0000-0003-2166-0027
       corresponding: true
-      affiliation: [1, 3]
+      affiliation: '1, 3'
     - name: Francesco Cireddu
       orcid: 0009-0002-7074-4278
-      affiliation: [2, 3]
+      affiliation: '2, 3'
     - name: Robin Chan
       orcid: 0009-0004-1594-7501
-      affiliation: [4, 5]
+      affiliation: '4, 5'
     - name: Hanna Stróżyk
       orcid: 0009-0006-5803-1119
-      affiliation: [6]
+      affiliation: '6'
     - name: Justin Janquart
       orcid: 0000-0003-2888-7152
-      affiliation: [4, 7]
+      affiliation: '4, 7'
 affiliations:
     - index: 1
       name: KU Leuven, Department of Electrical Engineering (ESAT), STADIUS Center for Dynamical Systems, Signal Processing and Data Analytics, B-3001 Leuven, Belgium
