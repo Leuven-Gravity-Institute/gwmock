@@ -1832,7 +1832,8 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     whose id lookup is not, and this is what repairs it.
 
     Rebuilding also re-baselines the sidecar's digest, so the recovery previously written out as
-    "delete ``signal_index.yaml.lock`` by hand" is now a command that leaves the directory in a
+    "delete the index's sidecar by hand" (the index's name plus :data:`INDEX_LOCK_SUFFIX`, see
+    :func:`_index_lock_file`) is now a command that leaves the directory in a
     state the staleness guard accepts. Hand-editing the index and hand-deleting the sidecar remain
     possible and remain a way to get it wrong.
 
