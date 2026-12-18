@@ -639,6 +639,52 @@ class TestLargeTextFiles:
         assert "frames.bin" in _seal(layout).public_files
 
 
+class TestLargeFilesAtTheRealLimits:
+    """The text-or-binary decision for a file over the 16 MiB scan limit, at the real limit and block size."""
+
+    @staticmethod
+    def _fits_like(header_bytes: int, payload: bytes) -> bytes:
+        # A FITS-shaped file: 80-character ASCII header cards in 2880-byte blocks, then binary data.
+        card = b"COMMENT " + b"x" * 72
+        header = card * (header_bytes // 80) + b"END".ljust(80)
+        header += b" " * (-len(header) % 2880)
+        return header + payload
+
+    def test_a_binary_file_behind_a_long_ascii_header_is_published_without_the_override(self, layout):
+        # No NUL anywhere, and the first 1 MiB is ASCII: only its later bytes show it is binary.
+        rng = np.random.default_rng(1676)
+        payload = rng.integers(1, 256, size=16 * 1024 * 1024, dtype=np.uint8).tobytes()
+        data = self._fits_like(3 * 1024 * 1024 // 2, payload)
+        assert b"\x00" not in data
+        assert len(data) > 16 * 1024 * 1024
+        data[: 1 << 20].decode("ascii")  # the first block alone reads as text
+        (layout["release"] / "image.fits").write_bytes(data)
+        assert "image.fits" in _seal(layout).public_files
+
+    def test_a_binary_file_whose_first_nul_comes_after_the_first_block_is_published(self, layout):
+        data = self._fits_like(3 * 1024 * 1024 // 2, np.zeros(4 * 1024 * 1024, dtype=">f4").tobytes())
+        assert len(data) > 16 * 1024 * 1024
+        assert b"\x00" not in data[: 1 << 20]
+        (layout["release"] / "zeros.fits").write_bytes(data)
+        assert "zeros.fits" in _seal(layout).public_files
+
+    @pytest.mark.parametrize(
+        ("name", "tail"),
+        [("events.csv", "1,2\n"), ("notes.txt", "naïve résumé ✓\n")],  # ASCII, and multi-byte UTF-8
+    )
+    def test_a_utf8_text_file_over_the_limit_is_still_refused(self, layout, name, tail):
+        text = "time,value\n" + tail * (17 * 1024 * 1024 // len(tail.encode()) + 1)
+        (layout["release"] / name).write_text(text, encoding="utf-8")
+        with pytest.raises(SealError, match="too large to check for a gwmock configuration"):
+            _seal(layout)
+
+    def test_a_text_file_that_ends_inside_a_multibyte_character_is_not_text(self, layout):
+        # Valid UTF-8 up to a final cut character: what a UTF-8 parser would refuse, so it cannot be a configuration.
+        data = ("a" * (17 * 1024 * 1024)).encode() + "✓".encode()[:2]
+        (layout["release"] / "cut.txt").write_bytes(data)
+        assert "cut.txt" in _seal(layout).public_files
+
+
 class TestMoreArchiveNames:
     def test_an_archive_named_like_a_checksum_file_is_refused_under_another_sums_name(self, layout):
         with pytest.raises(SealError, match="when it is published beside the data"):

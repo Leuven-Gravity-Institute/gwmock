@@ -15,6 +15,7 @@ archive. ``gwmock unseal`` checks a revealed archive against the published diges
 
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import functools
 import hashlib
@@ -217,8 +218,11 @@ def unchecked_text_reason(path: Path) -> str | None:
 
     A configuration is recognised by parsing it, which a file over the scan limit is not; and padded with
     comments, or written as one line of JSON, a configuration can be that large. Such a file is refused
-    unless the producer passes ``--allow-large-text``. A NUL byte in its first block marks binary data, which
-    a configuration never is, and only that block is read.
+    unless the producer passes ``--allow-large-text``. A large file counts as text by the rule that decides
+    what a small file could be (:func:`_looks_like_gwmock_config`): no NUL byte and valid UTF-8, here over
+    the whole file. So a binary file whose first block happens to be text (a FITS image behind a long
+    ASCII header) is not refused; its first byte that is NUL or not UTF-8 ends the read, so a binary file
+    is rarely read far, and a text file is read once.
 
     Args:
         path: A file proposed for publication.
@@ -228,9 +232,19 @@ def unchecked_text_reason(path: Path) -> str | None:
     """
     if path.stat().st_size <= _CONFIG_SCAN_LIMIT_BYTES:
         return None
+    decoder = codecs.getincrementaldecoder("utf-8")()
     with path.open("rb") as handle:
-        if b"\x00" in handle.read(_READ_CHUNK):
-            return None
+        while block := handle.read(_READ_CHUNK):
+            if b"\x00" in block:
+                return None
+            try:
+                decoder.decode(block)
+            except UnicodeDecodeError:
+                return None
+    try:
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return None  # ends inside a multi-byte sequence
     return f"a text file over {_CONFIG_SCAN_LIMIT_BYTES // (1024 * 1024)} MiB, too large to check for a gwmock configuration"
 
 
