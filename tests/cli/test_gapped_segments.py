@@ -18,7 +18,8 @@ written frames.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +27,11 @@ import numpy as np
 import pytest
 from astropy.units.quantity import Quantity
 
+from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.utils.config import Config
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.noise.adapter import NoiseAdapter
+from tests.cli.test_cli_orchestration import _fake_orchestration_config
 
 _POPULATION_CSV = Path(__file__).resolve().parents[2] / "examples" / "signal" / "bbh_population.csv"
 _START = 1577491296.0
@@ -593,3 +596,154 @@ class TestTheNoiseStreamCrossesTheGap:
         line_bin = int(np.argmin(np.abs(frequencies - line_frequency)))
         off_line = np.median(spectrum[(frequencies > 100.0) & (frequencies < 200.0)])
         assert spectrum[line_bin] > 10.0 * off_line
+
+
+class _CountingSimulator:
+    """A noise simulator whose every sample is its own index in the stream.
+
+    A chunk's first value is then exactly how many samples the stream had drawn before it, gaps
+    included, so a test reads the stream's clock off the chunk instead of inferring it. Like every
+    gwmock-noise backend, it counts ``round(duration * sampling_frequency)`` samples per draw.
+    """
+
+    def __init__(self) -> None:
+        self.duration = 0.0
+        self.sampling_frequency = 0.0
+        self.detectors: list[str] = []
+        self.seed: int | None = None
+        self.position = 0
+
+    def generate(
+        self, duration: float, sampling_frequency: float, detectors: list[str], seed: int | None = None
+    ) -> dict[str, np.ndarray]:
+        count = round(duration * sampling_frequency)
+        samples = np.arange(self.position, self.position + count, dtype=float)
+        self.position += count
+        return {detector: samples.copy() for detector in detectors}
+
+    def generate_stream(
+        self, chunk_duration: float, sampling_frequency: float, detectors: list[str], seed: int | None = None
+    ) -> Iterator[dict[str, np.ndarray]]:
+        while True:
+            yield self.generate(chunk_duration, sampling_frequency, detectors, seed)
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return {}
+
+
+def _whole_samples_in_offset(index: int, duration: str, gap: str, sampling_frequency: int) -> int:
+    """Whole samples in segment *index*'s GPS offset, in exact decimal arithmetic.
+
+    The reference the stream is judged against: ``Fraction`` of the decimal strings is exact, so
+    this owes nothing to the floating-point arithmetic the code under test uses.
+    """
+    return int(index * (Fraction(duration) + Fraction(gap)) * sampling_frequency)
+
+
+class TestTheGapDrawsFollowTheGpsLayout:
+    """Each gap's discarded draw keeps the stream's clock on the whole samples of the GPS layout.
+
+    Segment ``k`` starts ``k * (duration + gap)`` seconds into the run. Rounding every gap on its
+    own (0.03 s at 64 Hz is 1.92 samples, so 2) would move the stream 0.08 sample away from GPS at
+    each gap; here the stream at chunk ``k`` has drawn exactly the whole samples of that offset.
+    """
+
+    @pytest.mark.parametrize(
+        ("duration", "gap", "sampling_frequency"),
+        [
+            ("16.9", "0.03", 64),  # neither the segment nor the gap is a whole number of samples
+            ("4", "0.03", 64),  # whole-sample segments, a fractional gap
+            ("16.9", "1", 64),  # a whole-sample gap after fractional segments
+            ("2", "0.3", 10),  # whole numbers of samples whose float products are not exact
+            ("4", "1", 256),  # both whole: every gap draws gap * rate, as before this rule
+        ],
+    )
+    def test_the_stream_reaches_each_chunk_at_the_whole_samples_of_its_gps_offset(
+        self, monkeypatch, duration, gap, sampling_frequency
+    ):
+        simulator = _CountingSimulator()
+        monkeypatch.setattr(NoiseAdapter, "_resolve_stream_backend", lambda self, **_kwargs: simulator)
+        segment_samples = int(Fraction(duration) * sampling_frequency)
+        stream = NoiseAdapter.from_backend().open_stream(
+            # What the orchestrator asks for: the segment's truncated count of samples per chunk.
+            chunk_duration=segment_samples / sampling_frequency,
+            segment_duration=float(duration),
+            gap_duration=float(gap),
+            sampling_frequency=float(sampling_frequency),
+            detectors=["H1"],
+        )
+
+        chunks = [next(stream)["H1"] for _ in range(40)]
+
+        assert [int(chunk[0]) for chunk in chunks] == [
+            _whole_samples_in_offset(index, duration, gap, sampling_frequency) for index in range(40)
+        ]
+        assert {chunk.size for chunk in chunks} == {segment_samples}
+
+    @pytest.mark.parametrize(("gap", "sampling_frequency"), [(1.0, 256.0), (0.3, 10.0)])
+    def test_whole_sample_gaps_call_the_backend_as_before(self, monkeypatch, gap, sampling_frequency):
+        """With a whole-sample segment and gap, every gap is drawn with the configured duration itself."""
+        simulator = _CountingSimulator()
+        draws: list[float] = []
+        generate = simulator.generate
+
+        def recording_generate(duration, *args, **kwargs):
+            draws.append(duration)
+            return generate(duration, *args, **kwargs)
+
+        simulator.generate = recording_generate
+        monkeypatch.setattr(NoiseAdapter, "_resolve_stream_backend", lambda self, **_kwargs: simulator)
+        stream = NoiseAdapter.from_backend().open_stream(
+            chunk_duration=4.0, gap_duration=gap, sampling_frequency=sampling_frequency, detectors=["H1"]
+        )
+
+        starts = [int(next(stream)["H1"][0]) for _ in range(5)]
+
+        assert np.diff(starts).tolist() == [round((4.0 + gap) * sampling_frequency)] * 4
+        # The chunks come from generate_stream's own calls; the gaps are the calls made between them.
+        assert [draw for draw in draws if draw != 4.0] == [gap] * 4
+
+    def test_a_non_positive_segment_duration_is_refused(self):
+        with pytest.raises(ValueError, match="segment_duration must be a finite, positive"):
+            NoiseAdapter.from_backend().open_stream(
+                chunk_duration=4.0,
+                segment_duration=0.0,
+                gap_duration=1.0,
+                sampling_frequency=256.0,
+                detectors=["H1"],
+            )
+
+    def _gapped_orchestrator(self, tmp_path: Path) -> AdapterOrchestrator:
+        """A run of 16.9 s segments with 0.03 s gaps at 64 Hz: 1081.6-sample segments, 1.92-sample gaps."""
+        config = _fake_orchestration_config(tmp_path, source_type="bbh")
+        config.globals.simulator_arguments.update({"sampling-frequency": 64, "duration": 16.9, "segment-gap": 0.03})
+        config.orchestration.noise.backend = "default"
+        config.orchestration.noise.arguments = {"seed": 7, "detectors": ["H1"]}
+        return AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+
+    def test_a_gapped_run_draws_its_gaps_on_the_gps_layout(self, tmp_path, monkeypatch):
+        """Through the orchestrator: chunk ``k`` starts at the whole samples of segment ``k``'s GPS offset."""
+        simulator = _CountingSimulator()
+        monkeypatch.setattr(NoiseAdapter, "_resolve_stream_backend", lambda self, **_kwargs: simulator)
+        orchestrator = self._gapped_orchestrator(tmp_path)
+        layout = orchestrator.segment_layout
+
+        starts = []
+        for _ in range(4):
+            starts.append(int(orchestrator._next_noise_chunk()["H1"][0]))
+            orchestrator.update_state()
+
+        assert starts == [_whole_samples_in_offset(index, "16.9", "0.03", 64) for index in range(4)]
+        assert starts == [int((layout.epoch(index) - layout.start_time) * 64) for index in range(4)]
+
+    def test_a_gapped_run_keeps_the_segment_sample_count_with_the_default_backend(self, tmp_path):
+        orchestrator = self._gapped_orchestrator(tmp_path)
+        assert orchestrator.segment_sample_count == 1081
+
+        lengths = []
+        for _ in range(3):
+            lengths.append(orchestrator._next_noise_chunk()["H1"].shape[0])
+            orchestrator.update_state()
+
+        assert lengths == [1081, 1081, 1081]

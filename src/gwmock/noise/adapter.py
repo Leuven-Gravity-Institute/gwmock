@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -448,6 +449,7 @@ class NoiseAdapter:
         sampling_frequency: float,
         detectors: Sequence[str],
         gap_duration: float = 0.0,
+        segment_duration: float | None = None,
         seed: int | None = None,
         psd_file: str | Path | None = None,
         psd_schedule: list[tuple[float, str | Path]] | None = None,
@@ -473,6 +475,17 @@ class NoiseAdapter:
                 *after the first*, since a stream abandoned after its last chunk never pays for a
                 trailing gap; the alternative would silently reinterpret every ``psd_schedule``
                 offset as a livetime offset as soon as a run configured a gap.
+
+                Each gap's discarded draw is sized so the stream's sample count at the start of
+                chunk ``k`` is the number of whole samples in the GPS offset
+                ``k * (segment_duration + gap_duration)``. A gap or segment that is not a whole
+                number of samples therefore draws a varying count, and the stream stays within one
+                sample of GPS instead of drifting by the rounding error of every gap. When both are
+                whole numbers of samples every gap draws ``gap_duration * sampling_frequency``.
+            segment_duration: Seconds of GPS time each emitted chunk's segment spans, used only to
+                place the gaps. Defaults to ``chunk_duration``; a caller that asks for a
+                ``chunk_duration`` other than its segment's duration (to get a different sample
+                count) passes the segment's own duration here.
             seed: The seed.
             psd_file: The PSD file.
             psd_schedule: The PSD schedule.
@@ -488,7 +501,8 @@ class NoiseAdapter:
             leave this iterator.
 
         Raises:
-            ValueError: If ``gap_duration`` is not a finite, non-negative number of seconds.
+            ValueError: If ``gap_duration`` is not a finite, non-negative number of seconds, or
+                ``segment_duration`` is not a finite, positive number of seconds.
         """
         # Finiteness first: `nan < 0` is False, so a NaN passes a bare range check, opens the
         # stream, and fails only on the *second* pull -- as "cannot convert float NaN to integer"
@@ -496,6 +510,10 @@ class NoiseAdapter:
         # Infinity takes the same deferred path with an OverflowError.
         if not np.isfinite(gap_duration) or gap_duration < 0:
             raise ValueError(f"gap_duration must be a finite, non-negative number of seconds; got {gap_duration}.")
+        if segment_duration is None:
+            segment_duration = chunk_duration
+        elif not np.isfinite(segment_duration) or segment_duration <= 0:
+            raise ValueError(f"segment_duration must be a finite, positive number of seconds; got {segment_duration}.")
         simulator = self._resolve_stream_backend(
             chunk_duration=chunk_duration,
             sampling_frequency=sampling_frequency,
@@ -523,6 +541,8 @@ class NoiseAdapter:
             simulator,
             stream,
             gap_duration=gap_duration,
+            segment_duration=segment_duration,
+            chunk_samples=round(chunk_duration * sampling_frequency),
             sampling_frequency=sampling_frequency,
             detectors=list(detectors),
         )
@@ -1018,11 +1038,27 @@ class NoiseAdapter:
         return {key: value for key, value in catalogue.items() if key != "events"}
 
 
+def _whole_samples(seconds: float, sampling_frequency: float) -> int:
+    """Return the number of whole samples in *seconds*.
+
+    A product that is a whole number up to floating-point error (0.3 s at 10 Hz evaluates to
+    2.9999999999999996) counts as that whole number, so a gap or segment that is a whole number of
+    samples is never shortened by one.
+    """
+    exact = seconds * sampling_frequency
+    nearest = round(exact)
+    if math.isclose(exact, nearest, rel_tol=1e-12, abs_tol=1e-9):
+        return nearest
+    return math.floor(exact)
+
+
 def _gapped_stream(
     simulator: NoiseSimulator,
     stream: Iterator[dict[str, np.ndarray]],
     *,
     gap_duration: float,
+    segment_duration: float,
+    chunk_samples: int,
     sampling_frequency: float,
     detectors: Sequence[str],
 ) -> Iterator[dict[str, np.ndarray]]:
@@ -1040,10 +1076,18 @@ def _gapped_stream(
     the glitch rows gwmock reads off the injector, for instance -- still describes that chunk
     rather than a gap drawn behind the caller's back.
 
+    The gap before chunk ``k`` draws however many samples bring the stream's count to the whole
+    samples in chunk ``k``'s GPS offset, ``k * (segment_duration + gap_duration)``. Rounding each
+    gap on its own would instead add every gap's rounding error to the stream's clock: at 64 Hz a
+    0.03 s gap is 1.92 samples, and drawing 2 per gap puts the stream 0.08 sample further from GPS
+    at every gap.
+
     Args:
         simulator: The upstream simulator backing *stream*, asked directly for the gaps.
         stream: The upstream chunk stream, opened on that simulator.
-        gap_duration: Seconds generated and discarded between consecutive emitted chunks.
+        gap_duration: Seconds of GPS time between consecutive emitted chunks.
+        segment_duration: Seconds of GPS time each emitted chunk's segment spans.
+        chunk_samples: Samples in each chunk *stream* yields.
         sampling_frequency: The sampling frequency.
         detectors: The detectors to generate.
 
@@ -1051,12 +1095,21 @@ def _gapped_stream(
         One chunk per analysed segment, one array per detector.
     """
     runtime_detectors = list(detectors)
-    first = True
+    stride = segment_duration + gap_duration
+    index = 0
+    drawn = 0
     while True:
-        if not first:
-            # Generated for its side effect on the stream's state, and dropped: the run writes no
-            # frame covering these seconds.
-            simulator.generate(gap_duration, sampling_frequency, runtime_detectors, None)
+        if index:
+            gap_samples = _whole_samples(index * stride, sampling_frequency) - drawn
+            # Not positive only when chunks longer than their segments already reach past this gap;
+            # the next gap then draws the difference.
+            if gap_samples > 0:
+                # Generated for its side effect on the stream's state, and dropped: the run writes
+                # no frame covering these seconds. A backend counts round(duration * rate) samples,
+                # and round((n / rate) * rate) == n. For a whole-sample gap, n / rate is the
+                # configured gap duration itself, so such runs call the backend as before.
+                simulator.generate(gap_samples / sampling_frequency, sampling_frequency, runtime_detectors, None)
+                drawn += gap_samples
         try:
             chunk = next(stream)
         except StopIteration:
@@ -1064,7 +1117,8 @@ def _gapped_stream(
             # this function nor the exhausted stream, so it is caught and ended cleanly here.
             return
         yield chunk
-        first = False
+        drawn += chunk_samples
+        index += 1
 
 
 class _ChunkNoiseSimulator:
