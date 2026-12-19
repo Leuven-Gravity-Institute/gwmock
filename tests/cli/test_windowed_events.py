@@ -10,6 +10,7 @@ the real backend's windows with its whole generation.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -45,10 +46,11 @@ class _AnalyticAdapter:
 
     detector_names = ("E1",)
 
-    def __init__(self, refuse: bool = False, extra_sample: bool = False) -> None:
+    def __init__(self, refuse: bool = False, extra_sample: bool = False, error: type[Exception] = ValueError) -> None:
         self.windows: list[tuple[float, float, float]] = []
         self.whole: list[float] = []
         self._refuse = refuse
+        self._error = error
         self._extra_sample = extra_sample
 
     def pre_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
@@ -59,7 +61,7 @@ class _AnalyticAdapter:
 
     def needs_window(self, parameters: Mapping[str, Any], **_: Any) -> bool:
         if self._refuse and parameters["windowed"]:
-            raise ValueError("cannot be generated in time windows")
+            raise self._error("cannot be generated in time windows")
         return bool(parameters["windowed"])
 
     def simulate(self, parameters, *, sampling_frequency, output_grid, window=None, **_: Any) -> TimeSeries:
@@ -187,20 +189,150 @@ def test_an_event_the_adapter_cannot_window_fails_the_batch(tmp_path):
         orchestrator.simulate()
 
 
-@pytest.mark.requires_lalsuite
-def test_without_earth_rotation_a_long_event_is_generated_whole(tmp_path):
+def _without_earth_rotation(orchestrator):
     from gwmock_signal.projection.effects import ProjectionEffects
 
-    adapter = _AnalyticAdapter()
-    orchestrator = _orchestrator(tmp_path, adapter, [_LONG])
     orchestrator.effects = ProjectionEffects(earth_rotation=False)
-    segments = _run(orchestrator)
+    return orchestrator
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_a_long_event_is_generated_whole_and_reported(tmp_path, caplog):
+    adapter = _AnalyticAdapter()
+    orchestrator = _without_earth_rotation(_orchestrator(tmp_path, adapter, [_SHORT, _LONG]))
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        segments = _run(orchestrator)
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]),
+        _strain(_SHORT, times) + _strain(_LONG, times),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    assert adapter.windows == []
+    assert adapter.whole == [_LONG["coa_time"], _SHORT["coa_time"]]
+    # Reported once, for the long event only (position 1), with its buffer's length: 100 s before coalescence
+    # and 2 s after, 6528 samples at 64 Hz, and the setting that would window it.
+    reports = [record.getMessage() for record in caplog.records if "projects in one piece" in record.getMessage()]
+    assert len(reports) == 1
+    assert reports[0].startswith("Event 1 ")
+    assert "102 s long (6.53e+03 samples per polarization at 64 Hz)" in reports[0]
+    assert "effects.earth-rotation: true" in reports[0]
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_the_report_changes_nothing_in_the_output(tmp_path, caplog):
+    # The same run with the report silenced writes the same strain, sample for sample.
+    reported = _run(_without_earth_rotation(_orchestrator(tmp_path / "a", _AnalyticAdapter(), [_SHORT, _LONG])))
+    silent = _without_earth_rotation(_orchestrator(tmp_path / "b", _AnalyticAdapter(), [_SHORT, _LONG]))
+    silent._warn_whole_long_event = lambda *_: None
+    for (data, ids), (other, other_ids) in zip(reported, _run(silent), strict=True):
+        np.testing.assert_array_equal(data, other)
+        assert ids == other_ids
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_an_event_that_fits_is_not_reported(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        _run(_without_earth_rotation(_orchestrator(tmp_path, _AnalyticAdapter(), [_SHORT])))
+    assert not [record for record in caplog.records if "projects in one piece" in record.getMessage()]
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+def test_without_earth_rotation_an_adapter_refusing_a_window_generates_the_event_whole_and_reports_it(
+    tmp_path, caplog, error
+):
+    # A backend says an event is too long to generate whole, of a model it cannot window, by raising. Without
+    # Earth rotation no window is asked for, so the event is generated whole as before, and reported with the
+    # backend's reason and its buffer's length.
+    adapter = _AnalyticAdapter(refuse=True, error=error)
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        segments = _run(_without_earth_rotation(_orchestrator(tmp_path, adapter, [_LONG])))
     times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
     np.testing.assert_allclose(
         np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
     )
-    assert adapter.windows == []
     assert adapter.whole == [_LONG["coa_time"]]
+    reports = [record.getMessage() for record in caplog.records if "did not say whether" in record.getMessage()]
+    assert len(reports) == 1
+    assert reports[0].startswith("Event 0 ")
+    assert f"({error.__name__}: cannot be generated in time windows)" in reports[0]
+    assert "102 s long (6.53e+03 samples per polarization at 64 Hz)" in reports[0]
+    assert "effects.earth-rotation: true" in reports[0]
+
+
+@pytest.mark.requires_lalsuite
+def test_with_earth_rotation_an_adapter_raising_another_error_still_fails_the_run(tmp_path):
+    orchestrator = _orchestrator(tmp_path, _AnalyticAdapter(refuse=True, error=RuntimeError), [_LONG])
+    with pytest.raises(RuntimeError, match="cannot be generated in time windows"):
+        orchestrator.simulate()
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_the_lal_backend_refusing_a_day_long_event_is_reported(tmp_path, caplog):
+    # The user guide's light binary, 2.46 + 0.45 Msun from 2.5 Hz, lasts about 1.05e6 s. IMRPhenomXPHM with its
+    # default multibanding cannot be windowed, so the LAL backend raises when asked; only the query runs here,
+    # never the day-long generation.
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+
+    config = Config.model_validate(
+        {
+            "globals": {
+                "simulator-arguments": {
+                    "sampling-frequency": _SAMPLING_FREQUENCY,
+                    "duration": _SEGMENT_DURATION,
+                    "total-duration": _N_SEGMENTS * _SEGMENT_DURATION,
+                    "start-time": _START,
+                    "seed": 20261219,
+                },
+                "working-directory": str(tmp_path),
+                "output-directory": "output",
+                "metadata-directory": "metadata",
+            },
+            "orchestration": {
+                "population": {
+                    "backend": "FilePopulationLoader",
+                    "source-type": "bbh",
+                    "n-samples": 1,
+                    "arguments": {"path": str(_POPULATION_CSV)},
+                },
+                "signal": {
+                    "source-type": "bbh",
+                    "waveform-model": "IMRPhenomXPHM",
+                    "minimum-frequency": 2.5,
+                    "detectors": ["ET-Triangle-Sardinia"],
+                    "effects": {"earth-rotation": False},
+                    "output": {
+                        "output_directory": "signal",
+                        "file_name": "sig-{{ detectors }}.gwf",
+                        "arguments": {"channel": "{{ detectors }}:STRAIN"},
+                    },
+                },
+            },
+        }
+    )
+    orchestrator = AdapterOrchestrator.from_config(
+        config.orchestration, global_simulator_arguments=dict(config.globals.simulator_arguments)
+    )
+    event = {
+        "detector_frame_mass_1": 2.46,
+        "detector_frame_mass_2": 0.45,
+        "coa_time": _START + 40.0,
+        "distance": 400.0,
+        "declination": 0.3,
+        "right_ascension": 1.1,
+        "polarization_angle": 0.2,
+        "inclination": 0.5,
+    }
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        assert orchestrator._needs_window(7, event) is False
+    reports = [record.getMessage() for record in caplog.records if "did not say whether" in record.getMessage()]
+    assert len(reports) == 1
+    assert reports[0].startswith("Event 7 ")
+    assert "must be generated in time windows" in reports[0]
+    assert "1.04858e+06 s long" in reports[0]
+    assert "effects.earth-rotation: true" in reports[0]
 
 
 @pytest.mark.requires_lalsuite
