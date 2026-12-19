@@ -23,8 +23,9 @@ _TOTAL_DURATION = 32.0
 #: that peak: windowed against whole generation, and two windowed segmentations against each other.
 _WHOLE_TOLERANCE = 2e-5
 _SEGMENTATION_TOLERANCE = 4e-6
-#: A 15 + 12 Msun binary from 10 Hz lasts about 20 s: it starts in the first 16 s segment and merges in the
-#: second (the fourth of 8 s), so each windowed run generates it in several windows, one through the merger.
+#: A 15 + 12 Msun binary from 10 Hz, merging 25 s into the run: its waveform starts before the run and is loud
+#: in every segment of both segmentations, so each windowed run generates it in several windows, one through
+#: the merger.
 _EVENT = {
     "detector_frame_mass_1": 15.0,
     "detector_frame_mass_2": 12.0,
