@@ -1101,7 +1101,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 continue
             if not self._event_starts_before_segment_end(parameters):
                 break
-            if self._needs_window(parameters):
+            if self._needs_window(event_id, parameters):
                 # Too long to generate whole: this segment's window now, and every later segment it reaches
                 # its own, from `windowed_event_ids` above.
                 strain = self._windowed_chunk(event_id, parameters, grid)
@@ -1133,8 +1133,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             if strain.start_time >= self.end_time:
                 break
 
-    def _needs_window(self, parameters: Mapping[str, Any]) -> bool:
+    def _needs_window(self, event_id: int, parameters: Mapping[str, Any]) -> bool:
         """Return whether the signal adapter generates this event one segment at a time (see ``windowed_event_ids``).
+
+        Without Earth rotation an event is always generated whole: the antenna pattern is fixed, so a buffer of
+        any length is projected in one call, and a window is projected with Earth rotation only. An event the
+        adapter would window is then reported (:meth:`_warn_whole_long_event`), since its whole buffer may be
+        too large to generate.
 
         Raises:
             DeterministicRefusalError: If the adapter refuses the event: one too long to generate whole, of a
@@ -1143,12 +1148,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         query = getattr(self.signal_adapter, "needs_window", None)
         if query is None:
             return False
-        if not self.effects.earth_rotation:
-            # Without Earth rotation the antenna pattern is fixed, and a buffer of any length is projected in one
-            # call; a window is projected with Earth rotation only, so such an event stays whole.
-            return False
         try:
-            return bool(
+            needs_window = bool(
                 query(
                     parameters,
                     sampling_frequency=float(self.sampling_frequency.value),
@@ -1158,7 +1159,38 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 )
             )
         except (ValueError, TypeError) as exc:
+            if not self.effects.earth_rotation:
+                # Generated whole whatever the adapter says, so its refusal to window the event does not apply.
+                return False
             raise DeterministicRefusalError(f"{type(exc).__name__}: {exc}") from exc
+        if needs_window and not self.effects.earth_rotation:
+            self._warn_whole_long_event(event_id, parameters)
+            return False
+        return needs_window
+
+    def _warn_whole_long_event(self, event_id: int, parameters: Mapping[str, Any]) -> None:
+        """Warn that an event too long to project in one piece is generated whole, because Earth rotation is off.
+
+        Its buffer is generated and projected in one call, which for an event lasting days is billions of samples
+        per polarization. The event is still generated: one modestly over the limit fits in memory, and the
+        warning changes nothing in the output.
+        """
+        lead = self._pre_coalescence_duration(parameters)
+        tail = self._post_coalescence_duration(parameters)
+        sampling_frequency = float(self.sampling_frequency.value)
+        if lead is None or tail is None:
+            length = "of unknown length"
+        else:
+            duration = float(lead) + float(tail)
+            length = f"{duration:.6g} s long ({duration * sampling_frequency:.3g} samples per polarization at {sampling_frequency:g} Hz)"
+        logger.warning(
+            "Event %d (coa_time %s) is longer than the signal backend projects in one piece: its waveform buffer "
+            "is %s. With effects: earth-rotation off it is generated whole, in one projection, which may not fit "
+            "in memory. Set orchestration.signal.effects.earth-rotation: true to generate it one segment at a time.",
+            event_id,
+            parameters.get("coa_time"),
+            length,
+        )
 
     def _event_continues_past_segment_end(self, parameters: Mapping[str, Any]) -> bool:
         """Return whether this event's waveform has samples after the current segment ends.

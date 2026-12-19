@@ -761,6 +761,12 @@ records name the event, as they do for a tail. In a run with `segment-gap`, the
 part of such an event inside a gap is not generated. Every other event is
 generated whole, as before.
 
+A window is projected with Earth rotation only. With `effects: earth-rotation`
+off, an event that needs windows is generated whole, in one projection, and the
+run warns, naming the event and its buffer's length and sample count: a buffer
+lasting days may not fit in memory. Turn `earth-rotation` back on to generate it
+one segment at a time.
+
 One more is refused a moment later, when the signal backend is built: a backend
 whose constructor does not **name** a `projection_backend` parameter. That
 covers a gwmock-signal older than the release which added it, and it covers a

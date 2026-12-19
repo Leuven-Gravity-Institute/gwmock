@@ -9,6 +9,7 @@ builds can be compared with the function sample by sample.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -186,19 +187,64 @@ def test_an_event_the_adapter_cannot_window_fails_the_batch(tmp_path):
         orchestrator.simulate()
 
 
-@pytest.mark.requires_lalsuite
-def test_without_earth_rotation_a_long_event_is_generated_whole(tmp_path):
+def _without_earth_rotation(orchestrator):
     from gwmock_signal.projection.effects import ProjectionEffects
 
-    adapter = _AnalyticAdapter()
-    orchestrator = _orchestrator(tmp_path, adapter, [_LONG])
     orchestrator.effects = ProjectionEffects(earth_rotation=False)
-    segments = _run(orchestrator)
+    return orchestrator
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_a_long_event_is_generated_whole_and_reported(tmp_path, caplog):
+    adapter = _AnalyticAdapter()
+    orchestrator = _without_earth_rotation(_orchestrator(tmp_path, adapter, [_SHORT, _LONG]))
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        segments = _run(orchestrator)
+    times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
+    np.testing.assert_allclose(
+        np.concatenate([data for data, _ in segments]),
+        _strain(_SHORT, times) + _strain(_LONG, times),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    assert adapter.windows == []
+    assert adapter.whole == [_LONG["coa_time"], _SHORT["coa_time"]]
+    # Reported once, for the long event only (position 1), with its buffer's length: 100 s before coalescence
+    # and 2 s after, 6528 samples at 64 Hz, and the setting that would window it.
+    reports = [record.getMessage() for record in caplog.records if "projects in one piece" in record.getMessage()]
+    assert len(reports) == 1
+    assert reports[0].startswith("Event 1 ")
+    assert "102 s long (6.53e+03 samples per polarization at 64 Hz)" in reports[0]
+    assert "effects.earth-rotation: true" in reports[0]
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_the_report_changes_nothing_in_the_output(tmp_path, caplog):
+    # The same run with the report silenced writes the same strain, sample for sample.
+    reported = _run(_without_earth_rotation(_orchestrator(tmp_path / "a", _AnalyticAdapter(), [_SHORT, _LONG])))
+    silent = _without_earth_rotation(_orchestrator(tmp_path / "b", _AnalyticAdapter(), [_SHORT, _LONG]))
+    silent._warn_whole_long_event = lambda *_: None
+    for (data, ids), (other, other_ids) in zip(reported, _run(silent), strict=True):
+        np.testing.assert_array_equal(data, other)
+        assert ids == other_ids
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_an_event_that_fits_is_not_reported(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="gwmock"):
+        _run(_without_earth_rotation(_orchestrator(tmp_path, _AnalyticAdapter(), [_SHORT])))
+    assert not [record for record in caplog.records if "projects in one piece" in record.getMessage()]
+
+
+@pytest.mark.requires_lalsuite
+def test_without_earth_rotation_an_adapter_refusing_a_window_still_generates_the_event_whole(tmp_path):
+    # The refusal is about windows, which a run without Earth rotation never asks for.
+    adapter = _AnalyticAdapter(refuse=True)
+    segments = _run(_without_earth_rotation(_orchestrator(tmp_path, adapter, [_LONG])))
     times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
     np.testing.assert_allclose(
         np.concatenate([data for data, _ in segments]), _strain(_LONG, times), rtol=0.0, atol=1e-12
     )
-    assert adapter.windows == []
     assert adapter.whole == [_LONG["coa_time"]]
 
 
