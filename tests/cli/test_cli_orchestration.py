@@ -590,6 +590,40 @@ def test_orchestrator_restores_noise_stream_from_committed_cursor(tmp_path: Path
     assert chunk["H1"][0] == 1.0
 
 
+def _fractional_sample_noise_orchestrator(tmp_path: Path, backend: str) -> AdapterOrchestrator:
+    """An orchestrator whose 16.9 s segments at 64 Hz are not a whole number of samples (1081.6)."""
+    config = _fake_orchestration_config(tmp_path, source_type="bbh")
+    config.globals.simulator_arguments.update({"sampling-frequency": 64, "duration": 16.9})
+    config.orchestration.noise.backend = backend
+    if backend != FAKE_NOISE_BACKEND:
+        config.orchestration.noise.arguments = {"seed": 7, "detectors": ["H1"]}
+    return AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+
+
+@pytest.mark.parametrize("backend", [FAKE_NOISE_BACKEND, "default"])
+def test_noise_chunks_have_the_segment_sample_count_at_a_fractional_sample_duration(tmp_path: Path, backend: str):
+    """Every noise chunk holds the segment's truncated sample count; the backends' rounding would give 1082."""
+    orchestrator = _fractional_sample_noise_orchestrator(tmp_path, backend)
+    assert orchestrator.segment_sample_count == 1081
+
+    first = orchestrator._next_noise_chunk()
+    orchestrator.update_state()
+    second = orchestrator._next_noise_chunk()
+
+    assert [first["H1"].shape[0], second["H1"].shape[0]] == [1081, 1081]
+
+
+def test_a_written_noise_segment_has_the_segment_sample_count_at_a_fractional_sample_duration(tmp_path: Path):
+    """The noise file written for a 16.9 s segment at 64 Hz holds as many samples as the segment buffer."""
+    orchestrator = _fractional_sample_noise_orchestrator(tmp_path, "default")
+    orchestrator._active_noise_output_directory = tmp_path / "noise"
+    orchestrator._active_overwrite = True
+
+    orchestrator._run_noise_batch()
+
+    assert np.load(tmp_path / "noise" / "noise-0.npy").shape == (orchestrator.segment_sample_count,)
+
+
 def test_orchestrator_records_preset_network_resolution(tmp_path: Path):
     """Named detector presets should be resolved once and reflected into metadata."""
     config = _fake_orchestration_config(tmp_path, source_type="bbh")
