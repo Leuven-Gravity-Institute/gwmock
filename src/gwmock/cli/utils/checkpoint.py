@@ -77,7 +77,9 @@ def run_fingerprint(
     Every batch's config hash goes in, not the first: a plan assembled from several metadata records
     can mix configurations, and taking one of them would let the rest through unchecked.
 
-    **Two things it does not cover, both verified in review rather than assumed.**
+    **Two things it does not cover, both verified in review rather than assumed.** (Neither does it
+    cover the code that wrote the run: the package versions are recorded and compared apart from it,
+    by :func:`require_matching_versions`, so a refusal can name them.)
 
     *Cosmetic edits refuse a valid resume.* The hash is over config bytes, so adding a comment or
     reindenting changes it and a legitimate resume is turned away. Annoying, and the safe direction;
