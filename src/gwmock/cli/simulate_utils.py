@@ -37,8 +37,11 @@ from tqdm import tqdm
 from gwmock.cli.adapter_orchestration import AdapterOrchestrationResult, AdapterOrchestrator
 from gwmock.cli.utils.checkpoint import (
     CheckpointManager,
+    ForeignCheckpointError,
+    package_versions,
     report_unverified_inputs,
     require_matching_config,
+    require_matching_versions,
     resume_tail,
     run_fingerprint,
     spilled_tail_files,
@@ -2899,6 +2902,28 @@ def reconcile_completed_batches(
     return valid
 
 
+def _check_resume_versions(
+    saved_versions: dict[str, str | None] | None,
+    current_versions: dict[str, str | None],
+    checkpoint_file: Path,
+    *,
+    resuming: bool,
+    allow_version_change: bool,
+) -> None:
+    """Refuse a resume under other package versions, or warn and go on when the user allowed it.
+
+    Only a resume is checked: a checkpoint recording no completed batch keeps nothing to mix with.
+    """
+    if not resuming:
+        return
+    try:
+        require_matching_versions(saved_versions, current_versions, checkpoint_file)
+    except ForeignCheckpointError as error:
+        if not allow_version_change:
+            raise
+        logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
+
+
 def execute_plan(  # noqa: PLR0915
     plan: SimulationPlan,
     output_directory: Path,
@@ -2909,6 +2934,7 @@ def execute_plan(  # noqa: PLR0915
     # checkpoint, which is the failure this whole change exists to prevent.
     *,
     ignore_checkpoint: bool = False,
+    allow_version_change: bool = False,
     max_retries: int = 3,
 ) -> None:
     """Execute a complete simulation plan.
@@ -2942,6 +2968,9 @@ def execute_plan(  # noqa: PLR0915
         overwrite: Whether to overwrite existing files
         ignore_checkpoint: Discard any checkpoint in the directory and start fresh. The way past
             a refused resume for a caller that cannot delete the file by hand.
+        allow_version_change: Resume from a checkpoint written under other package versions instead
+            of refusing (:func:`require_matching_versions`), with a warning naming them. For a
+            version change known not to alter what the run writes.
         max_retries: Maximum retries per batch
     """
     logger.info("Executing simulation plan: %d batches", plan.total_batches)
@@ -2989,6 +3018,14 @@ def execute_plan(  # noqa: PLR0915
     # sends every resume down the "outputs are missing" branch.
     loaded_batch_indices = set(checkpoint.get("completed_batch_indices") or [])
     resuming = bool(loaded_batch_indices)
+    current_versions = package_versions()
+    _check_resume_versions(
+        checkpoint.get("package_versions"),
+        current_versions,
+        checkpoint_manager.checkpoint_file,
+        resuming=resuming,
+        allow_version_change=allow_version_change,
+    )
     # Said on a resume, because that is when an unverifiable population can silently mix two catalogues:
     # the fingerprints match whatever the bytes were, so this check is the only signal the operator gets.
     report_unverified_inputs(referenced_populations, resuming)
@@ -3199,6 +3236,7 @@ def execute_plan(  # noqa: PLR0915
                         last_simulator_spillover=spillover_snapshot,
                         config_sha256=plan_sha256,
                         simulator_tails=simulator_tails,
+                        package_versions=current_versions,
                     )
                     # The checkpoint just written and its backup -- the one before -- keep their tails.
                     # The tails this run holds are named as well, so that keeping them does not rest on

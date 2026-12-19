@@ -8,6 +8,7 @@ import json
 import logging
 import shutil
 from collections.abc import Iterable, Mapping
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import IO, Any
 from urllib.parse import urlparse
@@ -411,6 +412,80 @@ def require_matching_config(saved_sha256: str | None, plan_sha256: str | None, c
     )
 
 
+#: The packages whose versions decide what a run writes. A checkpoint records them, and a resume under
+#: different ones is refused: the batches it records as complete were written by one version and the
+#: rest would be written by another, which can draw different samples from the same seed.
+RUN_PACKAGES = ("gwmock", "gwmock-noise", "gwmock-signal", "gwmock-pop")
+
+
+def package_versions() -> dict[str, str | None]:
+    """Return the installed version of each package in :data:`RUN_PACKAGES`, ``None`` where absent."""
+
+    versions: dict[str, str | None] = {}
+    for package in RUN_PACKAGES:
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            versions[package] = None
+    return versions
+
+
+def require_matching_versions(
+    saved_versions: Mapping[str, str | None] | None,
+    current_versions: Mapping[str, str | None],
+    checkpoint_file: Path | str,
+) -> None:
+    """Refuse a resume whose checkpoint was written under different package versions.
+
+    The run fingerprint says which configuration a checkpoint belongs to, not which code wrote it. A
+    run interrupted on one release and resumed on another keeps the batches the first wrote and
+    generates the rest with the second, so when the two draw differently from the same seed -- one
+    release sizing noise chunks, or placing the draws between gapped segments, differently from the
+    other -- the run holds two streams with nothing to show where one ends. The resume replays the
+    saved chunk count under the running version's rules, so it cannot reproduce the first version's
+    state either.
+
+    A checkpoint that records no versions was written by a gwmock that did not record them, which is
+    a different version from this one, and is refused for the same reason.
+
+    Args:
+        saved_versions: The ``package_versions`` the checkpoint recorded, or ``None``.
+        current_versions: The versions installed now, as :func:`package_versions` returns them.
+        checkpoint_file: Path named in the error.
+
+    Raises:
+        ForeignCheckpointError: If the checkpoint records no versions, or any of them differ.
+    """
+    remedy = (
+        "Resume with the versions that wrote it, start the run fresh with --ignore-checkpoint (or in a "
+        "new directory), or pass --allow-version-change to resume anyway if you know the change does "
+        "not alter what the run writes."
+    )
+    if not saved_versions:
+        raise ForeignCheckpointError(
+            f"The checkpoint at {checkpoint_file} records no package versions, so it was written by a "
+            f"gwmock older than this one ({_describe_versions(current_versions)}). Resuming would keep "
+            f"the batches that version wrote and write the rest with this one. {remedy}"
+        )
+    differing = {
+        package: (saved_versions.get(package), current_versions.get(package))
+        for package in RUN_PACKAGES
+        if saved_versions.get(package) != current_versions.get(package)
+    }
+    if not differing:
+        return
+    changes = ", ".join(f"{package} {old} -> {new}" for package, (old, new) in differing.items())
+    raise ForeignCheckpointError(
+        f"The checkpoint at {checkpoint_file} was written under different package versions ({changes}). "
+        f"Resuming would keep the batches the old versions wrote and write the rest with the new ones. "
+        f"{remedy}"
+    )
+
+
+def _describe_versions(versions: Mapping[str, str | None]) -> str:
+    return ", ".join(f"{package} {versions.get(package)}" for package in RUN_PACKAGES)
+
+
 def spillover_applies(
     saved_simulator_name: str | None,
     saved_batch_index: int | None,
@@ -544,7 +619,8 @@ class CheckpointManager:
                 "spillover": ...       # chunks continuing into the next segment, or null
             }
         },
-        "config_sha256": "..."  # which configuration produced this run; a resume refuses a null
+        "config_sha256": "...",  # which configuration produced this run; a resume refuses a null
+        "package_versions": {...}  # which releases wrote it; a resume under others is refused
     }
 
     **One tail per simulator, not one per checkpoint.** A plan can execute several simulators, and a
@@ -637,6 +713,7 @@ class CheckpointManager:
         last_simulator_spillover: Any = None,
         config_sha256: str | None = None,
         simulator_tails: Mapping[str, Any] | None = None,
+        package_versions: Mapping[str, str | None] | None = None,
     ) -> None:
         """Save checkpoint after completing a batch.
 
@@ -674,6 +751,9 @@ class CheckpointManager:
                 and unlike a *misapplied* tail, which scoping refuses, nothing can recover one that
                 was never written.
 
+            package_versions: The versions of the packages that wrote the run, so a resume under
+                other versions can be refused (:func:`require_matching_versions`).
+
         Raises:
             OSError: If checkpoint cannot be written
         """
@@ -697,6 +777,7 @@ class CheckpointManager:
             "last_completed_batch_index": last_completed_batch_index,
             "simulator_tails": tails,
             "config_sha256": config_sha256,
+            "package_versions": dict(package_versions) if package_versions is not None else None,
         }
 
         # Write to temp file first (atomic write pattern)

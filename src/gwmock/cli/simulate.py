@@ -62,6 +62,7 @@ def _maybe_isolate(
     output_dir: str | None,
     overwrite: bool,
     ignore_checkpoint: bool = False,
+    allow_version_change: bool = False,
     author: str | None,
     email: str | None,
     dry_run: bool = False,
@@ -109,6 +110,8 @@ def _maybe_isolate(
         child_args.append("--overwrite")
     if ignore_checkpoint:
         child_args.append("--ignore-checkpoint")
+    if allow_version_change:
+        child_args.append("--allow-version-change")
     if author:
         child_args += ["--author", author]
     if email:
@@ -132,6 +135,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     metadata_dir: str | None = None,
     overwrite: bool = False,
     ignore_checkpoint: bool = False,
+    allow_version_change: bool = False,
     metadata: bool = True,
     author: str | None = None,
     email: str | None = None,
@@ -214,6 +218,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                 output_dir=output_dir,
                 overwrite=overwrite,
                 ignore_checkpoint=ignore_checkpoint,
+                allow_version_change=allow_version_change,
                 author=author,
                 email=email,
                 dry_run=dry_run,
@@ -298,6 +303,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                 metadata_directory=final_metadata_dir or Path("metadata"),
                 overwrite=overwrite,
                 ignore_checkpoint=ignore_checkpoint,
+                allow_version_change=allow_version_change,
                 max_retries=3,
             )
 
@@ -336,6 +342,17 @@ def simulate_command(
             help=(
                 "Start fresh, ignoring any checkpoint in the directory. Use when a resume is refused "
                 "because the checkpoint belongs to a different run and you know it is stale."
+            ),
+        ),
+    ] = False,
+    allow_version_change: Annotated[
+        bool,
+        typer.Option(
+            "--allow-version-change",
+            help=(
+                "Resume from a checkpoint written by other gwmock, gwmock-noise, gwmock-signal or "
+                "gwmock-pop versions instead of refusing. Use only when the change does not alter "
+                "what the run writes; otherwise start fresh."
             ),
         ),
     ] = False,
@@ -392,6 +409,7 @@ def simulate_command(
         metadata_dir=metadata_dir,
         overwrite=overwrite,
         ignore_checkpoint=ignore_checkpoint,
+        allow_version_change=allow_version_change,
         metadata=metadata,
         author=author,
         email=email,
