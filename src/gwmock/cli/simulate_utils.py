@@ -937,7 +937,7 @@ def _exclusive_index_lock(index_file: Path) -> Iterator[None]:
         yield
         return
 
-    lock_file = index_file.with_name(index_file.name + INDEX_LOCK_SUFFIX)
+    lock_file = _index_lock_file(index_file)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     try:
         handle = lock_file.open("a+")
@@ -971,6 +971,22 @@ def _exclusive_index_lock(index_file: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _index_lock_file(index_file: Path) -> Path:
+    """Return the sidecar *index_file* is locked through and its digest is recorded in.
+
+    The one place the sidecar is named: the lock taker and every writer that records a digest call
+    this, so the file they lock and the file they record into cannot drift apart, and seal's refusal
+    pattern (built from :data:`INDEX_LOCK_SUFFIX`) names the file they write.
+
+    Args:
+        index_file: The index the sidecar sits beside.
+
+    Returns:
+        ``index_file`` with :data:`INDEX_LOCK_SUFFIX` appended to its name.
+    """
+    return index_file.with_name(index_file.name + INDEX_LOCK_SUFFIX)
 
 
 def _align_lock_mode(lock_file: Path, index_file: Path) -> None:
@@ -1620,7 +1636,7 @@ def _update_index(
     """
     injections = spec.events(metadata) or []
     index_file = metadata_directory / spec.index_file_name
-    lock_file = index_file.with_name(index_file.name + ".lock")
+    lock_file = _index_lock_file(index_file)
     with _exclusive_index_lock(index_file):
         # Taking the lock for a batch that turns out to have nothing to do is deliberate: the
         # decision below cannot be made without a trustworthy read, and only the lock provides
@@ -1816,7 +1832,8 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     whose id lookup is not, and this is what repairs it.
 
     Rebuilding also re-baselines the sidecar's digest, so the recovery previously written out as
-    "delete ``signal_index.yaml.lock`` by hand" is now a command that leaves the directory in a
+    "delete the index's sidecar by hand" (the index's name plus :data:`INDEX_LOCK_SUFFIX`, see
+    :func:`_index_lock_file`) is now a command that leaves the directory in a
     state the staleness guard accepts. Hand-editing the index and hand-deleting the sidecar remain
     possible and remain a way to get it wrong.
 
@@ -1868,7 +1885,7 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     _require_batch_metadata(metadata_directory)
 
     index_file = metadata_directory / spec.index_file_name
-    lock_file = index_file.with_name(index_file.name + ".lock")
+    lock_file = _index_lock_file(index_file)
     with _exclusive_index_lock(index_file):
         index, contributing = _index_from_batch_metadata(spec, metadata_directory, encoding)
         committed = _atomically_write_index(index_file, index)
