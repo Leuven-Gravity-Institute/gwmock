@@ -4,7 +4,8 @@ A light binary from a low cutoff lasts days, longer than the signal backend proj
 signal adapter says so (``needs_window``), and the per-event loop then generates each segment's window of
 the event instead of the whole waveform and its tail. These tests stand a stub adapter in for the
 backend: its strain is an analytic function of GPS time over each event's span, so the segments the run
-builds can be compared with the function sample by sample.
+builds can be compared with the function sample by sample. ``test_windowed_events_real_backend.py`` compares
+the real backend's windows with its whole generation.
 """
 
 from __future__ import annotations
