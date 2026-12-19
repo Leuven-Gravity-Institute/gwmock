@@ -794,3 +794,42 @@ class TestTheGapDrawsFollowTheGpsLayout:
             orchestrator.update_state()
 
         assert lengths == [1081, 1081, 1081]
+
+
+class TestGlitchTimesInGappedRuns:
+    """The truth catalogue of each gapped segment is timed inside that segment."""
+
+    def test_each_batch_records_its_glitches_inside_its_own_segment(self, tmp_path):
+        """Through the orchestrator: no segment's rows are a gap late.
+
+        The orchestrator names each chunk's epoch before pulling it; the gap drawn before that
+        chunk used to move the injector on by the gap after it, so every segment after the first
+        recorded its glitches up to one gap late.
+        """
+        config = _fake_orchestration_config(tmp_path, source_type="bbh")
+        config.globals.simulator_arguments.update({"sampling-frequency": 256, "duration": 4, "segment-gap": 2})
+        # The default stream backend, which is the one that takes glitches.
+        config.orchestration.noise.backend = None
+        config.orchestration.noise.arguments = {
+            "seed": 11,
+            "detectors": ["H1"],
+            "glitches": [
+                {
+                    "kind": "blip",
+                    "rate": 5.0,
+                    "amplitude_distribution": {"distribution": "lognormal", "mean": 1e-21, "std": 0.0},
+                    "width": 0.01,
+                }
+            ],
+        }
+        orchestrator = AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+        layout = orchestrator.segment_layout
+
+        for index in range(4):
+            epoch = layout.epoch(index)
+            orchestrator._next_noise_chunk(gps_start=epoch)
+            offsets = [row["gps_start_time"] - epoch for row in orchestrator._batch_glitches]
+            assert offsets, f"segment {index} drew no glitches, so it tests nothing"
+            assert min(offsets) >= 0.0, (index, min(offsets))
+            assert max(offsets) < 4.0, (index, max(offsets))
+            orchestrator.update_state()
