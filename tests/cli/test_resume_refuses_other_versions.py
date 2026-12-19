@@ -145,6 +145,23 @@ def test_a_checkpoint_recording_no_versions_is_refused(interrupted_run):
         _resume(interrupted_run)
 
 
+def test_a_checkpoint_whose_batches_are_all_gone_is_regenerated_under_another_version(interrupted_run, monkeypatch):
+    """With every checkpointed output and metadata file gone, nothing the old version wrote is kept.
+
+    Reconciliation regenerates every batch, so the run is wholly this version's and is not refused.
+    """
+    for directory in (interrupted_run["output"], interrupted_run["metadata"]):
+        for path in directory.iterdir():
+            path.unlink()
+    _newer_noise(monkeypatch)
+    _resume(interrupted_run)
+    assert sorted(path.name for path in interrupted_run["output"].iterdir()) == [
+        "batch_0.json",
+        "batch_1.json",
+        "batch_2.json",
+    ]
+
+
 def test_ignore_checkpoint_still_starts_fresh_under_another_version(interrupted_run, monkeypatch):
     _newer_noise(monkeypatch)
     _resume(interrupted_run, ignore_checkpoint=True)

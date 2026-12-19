@@ -341,7 +341,8 @@ def simulate_command(
             "--ignore-checkpoint",
             help=(
                 "Start fresh, ignoring any checkpoint in the directory. Use when a resume is refused "
-                "because the checkpoint belongs to a different run and you know it is stale."
+                "because the checkpoint belongs to a different run or was written by other package "
+                "versions, and you want the run regenerated from the start."
             ),
         ),
     ] = False,
