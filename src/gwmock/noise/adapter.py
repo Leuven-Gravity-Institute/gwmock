@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -478,7 +479,8 @@ class NoiseAdapter:
 
                 Each gap's discarded draw is sized so the stream's sample count at the start of
                 chunk ``k`` is the number of whole samples in the GPS offset
-                ``k * (segment_duration + gap_duration)``. A gap or segment that is not a whole
+                ``k * (segment_duration + gap_duration)``, counted in exact decimal arithmetic
+                (16.9 s is 169/10 s), so the lock holds however long the run. A gap or segment that is not a whole
                 number of samples therefore draws a varying count, and the stream stays within one
                 sample of GPS instead of drifting by the rounding error of every gap. When both are
                 whole numbers of samples every gap draws ``gap_duration * sampling_frequency``.
@@ -501,8 +503,9 @@ class NoiseAdapter:
             leave this iterator.
 
         Raises:
-            ValueError: If ``gap_duration`` is not a finite, non-negative number of seconds, or
-                ``segment_duration`` is not a finite, positive number of seconds.
+            ValueError: If ``gap_duration`` is not a finite, non-negative number of seconds,
+                ``segment_duration`` is not a finite, positive number of seconds, or a gapped
+                stream's chunk holds more samples than one ``segment_duration + gap_duration``.
         """
         # Finiteness first: `nan < 0` is False, so a NaN passes a bare range check, opens the
         # stream, and fails only on the *second* pull -- as "cannot convert float NaN to integer"
@@ -514,6 +517,15 @@ class NoiseAdapter:
             segment_duration = chunk_duration
         elif not np.isfinite(segment_duration) or segment_duration <= 0:
             raise ValueError(f"segment_duration must be a finite, positive number of seconds; got {segment_duration}.")
+        if gap_duration and round(chunk_duration * sampling_frequency) > math.floor(
+            (_decimal(segment_duration) + _decimal(gap_duration)) * _decimal(sampling_frequency)
+        ):
+            # Each chunk would overrun the next segment's start, so no gap draw could bring the
+            # stream back to the GPS layout.
+            raise ValueError(
+                f"chunk_duration {chunk_duration} s is longer than segment_duration + gap_duration "
+                f"({segment_duration} s + {gap_duration} s) at {sampling_frequency} Hz."
+            )
         simulator = self._resolve_stream_backend(
             chunk_duration=chunk_duration,
             sampling_frequency=sampling_frequency,
@@ -1038,18 +1050,14 @@ class NoiseAdapter:
         return {key: value for key, value in catalogue.items() if key != "events"}
 
 
-def _whole_samples(seconds: float, sampling_frequency: float) -> int:
-    """Return the number of whole samples in *seconds*.
+def _decimal(value: float) -> Fraction:
+    """Return *value* as the exact rational of its shortest decimal form: 16.9 is 169/10.
 
-    A product that is a whole number up to floating-point error (0.3 s at 10 Hz evaluates to
-    2.9999999999999996) counts as that whole number, so a gap or segment that is a whole number of
-    samples is never shortened by one.
+    A configured duration is a decimal; its float differs from it in the last bit, and that
+    difference, multiplied up by a long run, can move a sample count across an integer. The
+    shortest decimal that reads back as the same float is the number the configuration wrote.
     """
-    exact = seconds * sampling_frequency
-    nearest = round(exact)
-    if math.isclose(exact, nearest, rel_tol=1e-12, abs_tol=1e-9):
-        return nearest
-    return math.floor(exact)
+    return Fraction(repr(float(value)))
 
 
 def _gapped_stream(
@@ -1077,7 +1085,8 @@ def _gapped_stream(
     rather than a gap drawn behind the caller's back.
 
     The gap before chunk ``k`` draws however many samples bring the stream's count to the whole
-    samples in chunk ``k``'s GPS offset, ``k * (segment_duration + gap_duration)``. Rounding each
+    samples in chunk ``k``'s GPS offset, ``k * (segment_duration + gap_duration)``, counted in
+    exact decimal arithmetic. Rounding each
     gap on its own would instead add every gap's rounding error to the stream's clock: at 64 Hz a
     0.03 s gap is 1.92 samples, and drawing 2 per gap puts the stream 0.08 sample further from GPS
     at every gap.
@@ -1095,15 +1104,18 @@ def _gapped_stream(
         One chunk per analysed segment, one array per detector.
     """
     runtime_detectors = list(detectors)
-    stride = segment_duration + gap_duration
+    # Samples per stride, exact: index * stride_samples is then floored without any float error,
+    # however long the run (a float product drifts by about one part in 1e16, which near 1e11
+    # samples is enough to cross an integer).
+    stride_samples = (_decimal(segment_duration) + _decimal(gap_duration)) * _decimal(sampling_frequency)
     index = 0
     drawn = 0
     while True:
         if index:
-            gap_samples = _whole_samples(index * stride, sampling_frequency) - drawn
-            # Not positive only when chunks longer than their segments already reach past this gap;
-            # the next gap then draws the difference.
-            if gap_samples > 0:
+            # Never negative: `open_stream` refuses a chunk longer than the stride, and the whole
+            # samples of consecutive offsets differ by at least floor(stride_samples).
+            gap_samples = math.floor(index * stride_samples) - drawn
+            if gap_samples:
                 # Generated for its side effect on the stream's state, and dropped: the run writes
                 # no frame covering these seconds. A backend counts round(duration * rate) samples,
                 # and round((n / rate) * rate) == n. For a whole-sample gap, n / rate is the

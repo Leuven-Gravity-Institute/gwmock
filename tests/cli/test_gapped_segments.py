@@ -606,7 +606,10 @@ class _CountingSimulator:
     gwmock-noise backend, it counts ``round(duration * sampling_frequency)`` samples per draw.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, materialize: bool = True) -> None:
+        # With materialize False a draw returns only its first index, so a run of 1e11 samples
+        # costs nothing; the stream still advances by the full count.
+        self.materialize = materialize
         self.duration = 0.0
         self.sampling_frequency = 0.0
         self.detectors: list[str] = []
@@ -617,7 +620,7 @@ class _CountingSimulator:
         self, duration: float, sampling_frequency: float, detectors: list[str], seed: int | None = None
     ) -> dict[str, np.ndarray]:
         count = round(duration * sampling_frequency)
-        samples = np.arange(self.position, self.position + count, dtype=float)
+        samples = np.arange(self.position, self.position + (count if self.materialize else 1), dtype=np.int64)
         self.position += count
         return {detector: samples.copy() for detector in detectors}
 
@@ -680,6 +683,50 @@ class TestTheGapDrawsFollowTheGpsLayout:
             _whole_samples_in_offset(index, duration, gap, sampling_frequency) for index in range(40)
         ]
         assert {chunk.size for chunk in chunks} == {segment_samples}
+
+    def test_the_lock_holds_on_a_month_long_run(self, monkeypatch):
+        """4096 s segments, 0.03 s gaps, 16384 Hz: chunk 598 starts 28 days in, near 4e10 samples.
+
+        A float product carries about one part in 1e16 of error, which at that size moves the
+        count by up to 4e-6 sample, and a tolerance relative to the count (1e-12 is 0.04 sample
+        there) counted the fractional offset 40131394600.96 as 40131394601.
+        """
+        simulator = _CountingSimulator(materialize=False)
+        monkeypatch.setattr(NoiseAdapter, "_resolve_stream_backend", lambda self, **_kwargs: simulator)
+        stream = NoiseAdapter.from_backend().open_stream(
+            chunk_duration=4096.0,
+            gap_duration=0.03,
+            sampling_frequency=16384.0,
+            detectors=["H1"],
+        )
+
+        starts = [int(next(stream)["H1"][0]) for _ in range(700)]
+
+        assert starts[598] == 40131394600
+        assert starts == [_whole_samples_in_offset(index, "4096", "0.03", 16384) for index in range(700)]
+
+    def test_a_chunk_longer_than_its_segment_but_within_the_stride_stays_on_the_layout(self, monkeypatch):
+        """A direct caller's 16.9 s chunk rounds to 1082 samples, past its 1081.6-sample segment."""
+        simulator = _CountingSimulator()
+        monkeypatch.setattr(NoiseAdapter, "_resolve_stream_backend", lambda self, **_kwargs: simulator)
+        stream = NoiseAdapter.from_backend().open_stream(
+            chunk_duration=16.9, gap_duration=0.03, sampling_frequency=64.0, detectors=["H1"]
+        )
+
+        starts = [int(next(stream)["H1"][0]) for _ in range(40)]
+
+        assert starts == [_whole_samples_in_offset(index, "16.9", "0.03", 64) for index in range(40)]
+
+    def test_a_chunk_longer_than_the_stride_is_refused(self):
+        """No gap draw could bring such a stream back to the layout, so it is refused at open."""
+        with pytest.raises(ValueError, match="longer than segment_duration \\+ gap_duration"):
+            NoiseAdapter.from_backend().open_stream(
+                chunk_duration=4.0,
+                segment_duration=2.0,
+                gap_duration=1.0,
+                sampling_frequency=256.0,
+                detectors=["H1"],
+            )
 
     @pytest.mark.parametrize(("gap", "sampling_frequency"), [(1.0, 256.0), (0.3, 10.0)])
     def test_whole_sample_gaps_call_the_backend_as_before(self, monkeypatch, gap, sampling_frequency):
