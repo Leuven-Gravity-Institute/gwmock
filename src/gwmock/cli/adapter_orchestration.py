@@ -2500,14 +2500,22 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
     def _open_noise_stream(self) -> Any:
         """Open the noise adapter's stream for this run's noise arguments."""
+        # A noise backend counts a chunk's samples as round(duration * sampling_frequency), while the segment holds
+        # `segment_sample_count` (truncated). For a duration that is not a whole number of samples (16.9 s at 64 Hz)
+        # the two differ by one, so the stream is asked for the segment's own count of samples instead; any
+        # duration that is a whole number of samples is passed through unchanged.
+        duration = float(self.duration.value)
+        sampling_frequency = float(self.sampling_frequency.value)
+        if duration * sampling_frequency != self.segment_sample_count:
+            duration = self.segment_sample_count / sampling_frequency
         return self.noise_adapter.open_stream(
-            chunk_duration=float(self.duration.value),
+            chunk_duration=duration,
             # The stream advances through the gaps as well, drawing their samples and discarding
             # them, so the PSD schedule's time axis stays locked to GPS and the noise after a gap
             # continues a detector that never stopped. See `TimeSeriesMixin.segment_gap`, which
             # states the choice and what the alternative would have cost.
             gap_duration=float(self.segment_gap.value),
-            sampling_frequency=float(self.sampling_frequency.value),
+            sampling_frequency=sampling_frequency,
             detectors=list(self.noise_arguments["detectors"]),
             seed=self._noise_stream_seed(),
             psd_file=self.noise_arguments.get("psd_file"),

@@ -500,10 +500,10 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
     def segment_sample_count(self) -> int:
         """Number of samples in one segment: ``duration * sampling_frequency``, truncated.
 
-        The segment buffer and the signal buffers built for it (the windowed trim, the stationary and
-        continuous-wave backgrounds) take their length from here, so that a duration which is not a whole number
-        of samples (16.9 s at 64 Hz) gives them one count; a buffer one sample longer than the segment would carry
-        that sample into the next segment.
+        The segment buffer, the signal buffers built for it (the windowed trim, the stationary and
+        continuous-wave backgrounds) and the orchestrator's noise chunks take their length from here, so that a
+        duration which is not a whole number of samples (16.9 s at 64 Hz) gives them one count; a buffer one sample
+        longer than the segment would carry that sample into the next segment.
 
         Returns:
             The segment's sample count.
