@@ -1191,9 +1191,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         # The producer counts the window's samples from GPS times, and at a GPS epoch near 1e9 an end that
         # float64 cannot hold exactly can round up by one sample (start + 0.2 s at 4000 Hz gives 801). Trimmed
         # by index to the segment's own count, so that sample is never carried into the next segment beside
-        # the window that holds it. The count is the segment buffer's own (`TimeSeriesMixin.simulate`), which
-        # for a duration that is not a whole number of samples is not the rounded GPS interval.
-        n_samples = int(self.duration.value * self.sampling_frequency.value)
+        # the window that holds it. The count is the segment buffer's own (`segment_sample_count`), which for a
+        # duration that is not a whole number of samples is not the rounded GPS interval.
+        n_samples = self.segment_sample_count
         if strain.shape[1] > n_samples:
             trimmed = TimeSeries(
                 np.stack([np.asarray(channel.data)[:n_samples] for channel in strain]),
@@ -1994,7 +1994,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if self.signal_adapter is None or not self._population_events:
             return TimeSeriesList()
 
-        n_samples = round(float(self.duration.value) * float(self.sampling_frequency.value))
+        n_samples = self.segment_sample_count
         epoch = float(self.start_time.value)
         sampling_frequency = float(self.sampling_frequency.value)
         total = {
@@ -2051,7 +2051,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._batch_injections = []
         segment_seed = self._signal_segment_seed()
         self.signal_adapter.set_seed(segment_seed)
-        n_samples = round(float(self.duration.value) * float(self.sampling_frequency.value))
+        n_samples = self.segment_sample_count
         background = {
             detector: ChannelSeries(
                 np.zeros(n_samples, dtype=float),
