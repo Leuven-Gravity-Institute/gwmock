@@ -2515,6 +2515,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             # continues a detector that never stopped. See `TimeSeriesMixin.segment_gap`, which
             # states the choice and what the alternative would have cost.
             gap_duration=float(self.segment_gap.value),
+            # The gaps are placed on the GPS layout, so they need the segment's own duration.
+            segment_duration=float(self.duration.value),
             sampling_frequency=sampling_frequency,
             detectors=list(self.noise_arguments["detectors"]),
             seed=self._noise_stream_seed(),
