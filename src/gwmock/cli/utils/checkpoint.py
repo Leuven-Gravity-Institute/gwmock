@@ -432,6 +432,11 @@ def package_versions() -> dict[str, str | None]:
     return versions
 
 
+# Under another name for ``CheckpointManager.save_checkpoint``, whose ``package_versions`` argument
+# shadows the function.
+_installed_versions = package_versions
+
+
 def require_matching_versions(
     saved_versions: Mapping[str, str | None] | None,
     current_versions: Mapping[str, str | None],
@@ -754,7 +759,8 @@ class CheckpointManager:
                 was never written.
 
             package_versions: The versions of the packages that wrote the run, so a resume under
-                other versions can be refused (:func:`require_matching_versions`).
+                other versions can be refused (:func:`require_matching_versions`). Defaults to the
+                versions installed now, which are the ones writing this checkpoint.
 
         Raises:
             OSError: If checkpoint cannot be written
@@ -779,7 +785,7 @@ class CheckpointManager:
             "last_completed_batch_index": last_completed_batch_index,
             "simulator_tails": tails,
             "config_sha256": config_sha256,
-            "package_versions": dict(package_versions) if package_versions is not None else None,
+            "package_versions": dict(package_versions if package_versions is not None else _installed_versions()),
         }
 
         # Write to temp file first (atomic write pattern)
