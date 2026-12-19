@@ -1014,6 +1014,10 @@ class NoiseAdapter:
         a glitch's recorded time and the frame it was written into describing the same
         instant, including for a resumed run whose batches are not generated in order.
 
+        In a gapped stream the epoch is held and handed over after the gap before the chunk has
+        been drawn: the gap draw runs through the injector too, and would otherwise move it on by
+        the gap.
+
         A no-op when the active stream has no glitches, and when the installed
         ``gwmock-noise`` predates the truth catalogue: the epoch is only consumed by the
         catalogue, so there is nothing to set and nothing to warn about here.
