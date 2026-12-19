@@ -497,6 +497,20 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
         return cast(Quantity, self.start_time + self.duration)
 
     @property
+    def segment_sample_count(self) -> int:
+        """Number of samples in one segment: ``duration * sampling_frequency``, truncated.
+
+        The segment buffer and the signal buffers built for it (the windowed trim, the stationary and
+        continuous-wave backgrounds) take their length from here, so that a duration which is not a whole number
+        of samples (16.9 s at 64 Hz) gives them one count; a buffer one sample longer than the segment would carry
+        that sample into the next segment.
+
+        Returns:
+            The segment's sample count.
+        """
+        return int(self.duration.value * self.sampling_frequency.value)
+
+    @property
     def final_end_time(self) -> Quantity:
         """GPS time at which the entire simulation's data ends.
 
@@ -532,9 +546,7 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
         """
         # First create a new segment
         segment = TimeSeries(
-            data=np.zeros(
-                (self.num_of_channels, int(self.duration.value * self.sampling_frequency.value)), dtype=self.dtype
-            ),
+            data=np.zeros((self.num_of_channels, self.segment_sample_count), dtype=self.dtype),
             start_time=self.start_time,
             sampling_frequency=self.sampling_frequency,
         )

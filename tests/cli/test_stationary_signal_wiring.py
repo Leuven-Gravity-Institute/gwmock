@@ -23,6 +23,7 @@ from gwmock_signal import DetectorStrainStack
 
 from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.utils.config import Config
+from gwmock.mixin.time_series import TimeSeriesMixin
 from gwmock.simulator.seeds import derive_seed
 
 pytestmark = pytest.mark.unit
@@ -176,11 +177,21 @@ class TestTheBackgroundHandedToTheBackend:
         call = _first_call(_orchestrator(tmp_path, duration=8, fs=8))
         assert call["background"]["H1"]["samples"].size == 64
 
-    def test_a_fractional_sample_count_is_rounded(self, tmp_path):
-        """A duration that is not a whole number of samples still has to produce an integer length
-        rather than a truncated one."""
-        call = _first_call(_orchestrator(tmp_path, duration=1.1, fs=9))
-        assert call["background"]["H1"]["samples"].size == 10
+    def test_a_fractional_sample_count_is_truncated_as_the_segment_is(self, tmp_path):
+        """A duration that is not a whole number of samples (1.1 s at 9 Hz, 9.9 samples) gives the
+        segment buffer's own count, truncated: a background one sample longer would carry that sample
+        into the next segment."""
+        orchestrator = _orchestrator(tmp_path, duration=1.1, fs=9)
+        call = _first_call(orchestrator)
+        assert call["background"]["H1"]["samples"].size == 9 == orchestrator.segment_sample_count
+
+    def test_a_fractional_segment_carries_nothing_into_the_next(self, tmp_path):
+        """16.9 s at 64 Hz is 1081.6 samples: the segment holds 1081 and nothing is left over."""
+        orchestrator = _orchestrator(tmp_path, duration=16.9, fs=64)
+        segment = TimeSeriesMixin.simulate(orchestrator)
+        assert np.asarray(segment[0]).size == 1081
+        assert FakeStationaryBackend.calls[0]["background"]["H1"]["samples"].size == 1081
+        assert len(orchestrator.cached_data_chunks) == 0
 
     def test_it_starts_at_the_segment_epoch(self, tmp_path):
         """The epoch travels with the background: an unset one puts the whole segment at t=0."""

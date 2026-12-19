@@ -29,6 +29,7 @@ from gwmock_signal import DetectorStrainStack
 
 from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.utils.config import Config
+from gwmock.mixin.time_series import TimeSeriesMixin
 
 FAKE_CW_SIGNAL_BACKEND = "tests.cli.test_continuous_wave_wiring:FakeContinuousWaveBackend"
 
@@ -74,6 +75,7 @@ class FakeContinuousWaveBackend:
                 "reference_time_ssb": self.reference_time_ssb,
                 "effects": effects,
                 "background_peak": None if background is None else float(np.max(np.abs(background[names[0]].value))),
+                "background_size": None if background is None else np.asarray(background[names[0]].value).size,
             }
         )
         if background is None:
@@ -166,6 +168,17 @@ class TestTheBranchIsTaken:
         samples = np.asarray(chunks[0][0], dtype=float)
         assert samples.size == round(8 * _FS)
         assert float(chunks[0].start_time.value) == _EPOCH
+
+    def test_a_fractional_segment_carries_nothing_into_the_next(self, tmp_path):
+        """A duration that is not a whole number of samples (8.9 s at 4 Hz, 35.6 samples) gives the
+        segment buffer's own count, truncated: a chunk one sample longer would carry that sample into
+        the next segment."""
+        orchestrator = _orchestrator(tmp_path, duration=8.9, total=8.9)
+        segment = TimeSeriesMixin.simulate(orchestrator)
+        assert orchestrator.segment_sample_count == 35
+        assert np.asarray(segment[0]).size == 35
+        assert [call["background_size"] for call in FakeContinuousWaveBackend.calls] == [35, 35]
+        assert len(orchestrator.cached_data_chunks) == 0
 
     def test_the_chunk_records_how_many_sources_went_into_it(self, tmp_path):
         """A summed chunk hides its source count unless it is written down."""
