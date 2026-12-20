@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
@@ -334,6 +334,12 @@ class NoiseAdapter:
         # (and one pinned revision) instead of re-resolving every batch. Reset
         # whenever the stream is (re)configured.
         self._resolved_config_cache: dict[str, Any] | None = None
+        # Whether the active stream draws a gap before each chunk after the first, and the epoch
+        # :meth:`set_segment_gps_start` named for the next chunk of such a stream. The epoch is held
+        # here until the gap is drawn: applied at once, the gap draw would run through the injector
+        # after it and move it on by the gap, so the chunk's glitches would be timed a gap late.
+        self._stream_is_gapped = False
+        self._next_chunk_gps_start: float | None = None
 
     @classmethod
     def from_backend(cls, backend: BaseNoiseSimulator | NoiseSimulator | Any | None = None) -> NoiseAdapter:
@@ -540,13 +546,25 @@ class NoiseAdapter:
             spectral_lines=spectral_lines,
             glitches=glitches,
         )
+        chunk_samples = round(chunk_duration * sampling_frequency)
+        # The backend draws round(duration * rate) samples, but a stateful one -- the glitch
+        # injector -- moves its clock on by the duration it was asked for. For a chunk that is not
+        # a whole number of samples the two differ at every chunk, so such a chunk is asked for as
+        # the samples it will hold. A whole-sample chunk is passed exactly as configured.
+        upstream_chunk_duration = (
+            chunk_duration
+            if chunk_duration * sampling_frequency == chunk_samples
+            else chunk_samples / sampling_frequency
+        )
         stream = upstream_open_stream(
             simulator,
-            chunk_duration=chunk_duration,
+            chunk_duration=upstream_chunk_duration,
             sampling_frequency=sampling_frequency,
             detectors=list(detectors),
             seed=seed,
         )
+        self._stream_is_gapped = bool(gap_duration)
+        self._next_chunk_gps_start = None
         if not gap_duration:
             return stream
         return _gapped_stream(
@@ -554,9 +572,10 @@ class NoiseAdapter:
             stream,
             gap_duration=gap_duration,
             segment_duration=segment_duration,
-            chunk_samples=round(chunk_duration * sampling_frequency),
+            chunk_samples=chunk_samples,
             sampling_frequency=sampling_frequency,
             detectors=list(detectors),
+            before_chunk=self._apply_next_chunk_gps_start,
         )
 
     def build_config(  # noqa: PLR0913
@@ -899,6 +918,9 @@ class NoiseAdapter:
         # stream that has no glitches.
         self._glitch_models = None
         self._glitch_injector = None
+        # A pending epoch belongs to the injector just cleared: drop it with it, so a previous
+        # gapped stream pulled after a reopen that fails never applies it to a missing injector.
+        self._next_chunk_gps_start = None
         self._resolved_config_cache = None
 
         normalized_psd_files = _coerce_path_mapping(psd_files)
@@ -995,6 +1017,10 @@ class NoiseAdapter:
         a glitch's recorded time and the frame it was written into describing the same
         instant, including for a resumed run whose batches are not generated in order.
 
+        In a gapped stream the epoch is held and handed over after the gap before the chunk has
+        been drawn: the gap draw runs through the injector too, and would otherwise move it on by
+        the gap.
+
         A no-op when the active stream has no glitches, and when the installed
         ``gwmock-noise`` predates the truth catalogue: the epoch is only consumed by the
         catalogue, so there is nothing to set and nothing to warn about here.
@@ -1002,10 +1028,25 @@ class NoiseAdapter:
         Args:
             gps_start: GPS time of the first sample of the chunk generated next.
         """
-        if self._glitch_injector is None:
+        if self._glitch_injector is None or not hasattr(self._glitch_injector, "gps_start"):
             return
-        if hasattr(self._glitch_injector, "gps_start"):
-            self._glitch_injector.gps_start = float(gps_start)
+        if self._stream_is_gapped:
+            # Applied by the stream once the gap before the chunk has been drawn.
+            self._next_chunk_gps_start = float(gps_start)
+            return
+        self._glitch_injector.gps_start = float(gps_start)
+
+    def _apply_next_chunk_gps_start(self) -> None:
+        """Hand the injector the epoch named for the chunk about to be drawn, if one was named.
+
+        Called by a gapped stream after it has drawn the gap before a chunk and before it draws the
+        chunk. The epoch is used once: a caller that names none for a later chunk leaves the
+        injector to continue from where its own draws, gaps included, have taken it.
+        """
+        if self._next_chunk_gps_start is None:
+            return
+        self._glitch_injector.gps_start = self._next_chunk_gps_start
+        self._next_chunk_gps_start = None
 
     def segment_glitch_events(self) -> list[dict[str, Any]]:
         """Return the glitches the most recently generated chunk injected.
@@ -1069,6 +1110,7 @@ def _gapped_stream(
     chunk_samples: int,
     sampling_frequency: float,
     detectors: Sequence[str],
+    before_chunk: Callable[[], None],
 ) -> Iterator[dict[str, np.ndarray]]:
     """Yield the upstream stream's chunks, generating and discarding each gap in between.
 
@@ -1099,6 +1141,9 @@ def _gapped_stream(
         chunk_samples: Samples in each chunk *stream* yields.
         sampling_frequency: The sampling frequency.
         detectors: The detectors to generate.
+        before_chunk: Called after the gap before each chunk is drawn and before the chunk is,
+            so an epoch the caller named for that chunk is applied after the gap draw has moved
+            the simulator's clock rather than before it.
 
     Yields:
         One chunk per analysed segment, one array per detector.
@@ -1122,6 +1167,7 @@ def _gapped_stream(
                 # configured gap duration itself, so such runs call the backend as before.
                 simulator.generate(gap_samples / sampling_frequency, sampling_frequency, runtime_detectors, None)
                 drawn += gap_samples
+        before_chunk()
         try:
             chunk = next(stream)
         except StopIteration:

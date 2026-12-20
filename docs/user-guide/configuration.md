@@ -1204,13 +1204,24 @@ configuration run from the same working directory resumes from the first's
 checkpoint and skips the batches it recorded, so the outputs those batches would
 have produced are never written and the run still exits successfully.
 
-Both refusals name the checkpoint file, so it can be moved or deleted to start
+The checkpoint also records the versions of `gwmock`, `gwmock-noise`,
+`gwmock-signal` and `gwmock-pop` that wrote it, and a resume under other
+versions is refused with a message naming each one that changed. A release can
+change what a seeded run draws, and a resume across one would keep the batches
+the old release wrote and write the rest with the new one. A checkpoint written
+before the versions were recorded is refused the same way.
+
+The refusals name the checkpoint file, so it can be moved or deleted to start
 fresh. To start fresh without touching it — for an automated run that cannot
 answer a prompt — pass `--ignore-checkpoint`:
 
 ```bash
 gwmock simulate config.yaml --ignore-checkpoint
 ```
+
+When a version change is known not to alter what the run writes, pass
+`--allow-version-change` to resume anyway; the run logs the versions that
+changed.
 
 ### Signal tails on disk
 
