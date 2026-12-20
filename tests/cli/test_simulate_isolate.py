@@ -137,6 +137,34 @@ def test_maybe_isolate_propagates_dry_run_to_child(tmp_path: Path, monkeypatch: 
     assert "--dry-run" in captured["argv"]
 
 
+def test_maybe_isolate_propagates_allow_version_change_to_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reproduction allowed to resume across versions keeps that permission in the isolated child."""
+    monkeypatch.delenv("GWMOCK_ISOLATED", raising=False)
+    _write_metadata(tmp_path, "orchestration-0.metadata.json", {"python": "3.12.5", "packages": {"numpy": "2.0.0"}})
+    monkeypatch.setattr(
+        "gwmock.cli.utils.environment.capture_environment",
+        lambda: {"python": "3.12.5", "packages": {"numpy": "1.26.0"}},
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "gwmock.cli.utils.environment.reproduce_in_isolated_environment",
+        lambda snapshot, argv, cache_root=None: captured.setdefault("argv", argv) or 0,
+    )
+    with pytest.raises(typer.Exit):
+        _maybe_isolate(
+            [str(tmp_path)],
+            isolate=True,
+            output_dir=None,
+            overwrite=False,
+            author=None,
+            email=None,
+            allow_version_change=True,
+        )
+    assert captured["argv"] == ["simulate", str(tmp_path), "--allow-version-change"]
+
+
 def test_maybe_isolate_reads_module_symbols_live(monkeypatch: pytest.MonkeyPatch) -> None:
     """Guard: _maybe_isolate imports environment lazily, so monkeypatching works."""
     assert hasattr(simulate_mod, "_maybe_isolate")

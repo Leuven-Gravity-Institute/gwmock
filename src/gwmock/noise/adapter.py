@@ -1025,14 +1025,13 @@ class NoiseAdapter:
         Args:
             gps_start: GPS time of the first sample of the chunk generated next.
         """
-        if self._glitch_injector is None:
+        if self._glitch_injector is None or not hasattr(self._glitch_injector, "gps_start"):
             return
         if self._stream_is_gapped:
             # Applied by the stream once the gap before the chunk has been drawn.
             self._next_chunk_gps_start = float(gps_start)
             return
-        if hasattr(self._glitch_injector, "gps_start"):
-            self._glitch_injector.gps_start = float(gps_start)
+        self._glitch_injector.gps_start = float(gps_start)
 
     def _apply_next_chunk_gps_start(self) -> None:
         """Hand the injector the epoch named for the chunk about to be drawn, if one was named.
@@ -1043,8 +1042,7 @@ class NoiseAdapter:
         """
         if self._next_chunk_gps_start is None:
             return
-        if self._glitch_injector is not None and hasattr(self._glitch_injector, "gps_start"):
-            self._glitch_injector.gps_start = self._next_chunk_gps_start
+        self._glitch_injector.gps_start = self._next_chunk_gps_start
         self._next_chunk_gps_start = None
 
     def segment_glitch_events(self) -> list[dict[str, Any]]:
@@ -1109,7 +1107,7 @@ def _gapped_stream(
     chunk_samples: int,
     sampling_frequency: float,
     detectors: Sequence[str],
-    before_chunk: Callable[[], None] | None = None,
+    before_chunk: Callable[[], None],
 ) -> Iterator[dict[str, np.ndarray]]:
     """Yield the upstream stream's chunks, generating and discarding each gap in between.
 
@@ -1166,8 +1164,7 @@ def _gapped_stream(
                 # configured gap duration itself, so such runs call the backend as before.
                 simulator.generate(gap_samples / sampling_frequency, sampling_frequency, runtime_detectors, None)
                 drawn += gap_samples
-        if before_chunk is not None:
-            before_chunk()
+        before_chunk()
         try:
             chunk = next(stream)
         except StopIteration:

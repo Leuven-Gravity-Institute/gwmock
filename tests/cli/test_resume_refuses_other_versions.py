@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import json
 import logging
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
 
 from gwmock.cli import simulate_utils
 from gwmock.cli.simulate_utils import execute_plan
+from gwmock.cli.utils import checkpoint
 from gwmock.cli.utils.checkpoint import (
     RUN_PACKAGES,
     ForeignCheckpointError,
@@ -166,6 +168,16 @@ def test_ignore_checkpoint_still_starts_fresh_under_another_version(interrupted_
     _newer_noise(monkeypatch)
     _resume(interrupted_run, ignore_checkpoint=True)
     assert (interrupted_run["output"] / "batch_2.json").exists()
+
+
+def test_a_package_that_is_not_installed_is_recorded_as_none(monkeypatch):
+    def fake_version(package: str) -> str:
+        if package == "gwmock-pop":
+            raise PackageNotFoundError(package)
+        return "1.0.0"
+
+    monkeypatch.setattr(checkpoint, "version", fake_version)
+    assert package_versions() == {**dict.fromkeys(RUN_PACKAGES, "1.0.0"), "gwmock-pop": None}
 
 
 class TestRequireMatchingVersions:
