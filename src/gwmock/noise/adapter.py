@@ -1034,7 +1034,7 @@ class NoiseAdapter:
             # Applied by the stream once the gap before the chunk has been drawn.
             self._next_chunk_gps_start = float(gps_start)
             return
-        self._glitch_injector.gps_start = float(gps_start)
+        self._label_next_chunk(float(gps_start))
 
     def _apply_next_chunk_gps_start(self) -> None:
         """Hand the injector the epoch named for the chunk about to be drawn, if one was named.
@@ -1045,8 +1045,21 @@ class NoiseAdapter:
         """
         if self._next_chunk_gps_start is None:
             return
-        self._glitch_injector.gps_start = self._next_chunk_gps_start
+        self._label_next_chunk(self._next_chunk_gps_start)
         self._next_chunk_gps_start = None
+
+    def _label_next_chunk(self, gps_start: float) -> None:
+        """Label the injector's next chunk with ``gps_start``, as data continuing the last chunk.
+
+        Every chunk a stream yields continues the samples drawn before it, gaps and the replay of
+        a resumed run included, so the label never marks a discontinuity. An epoch merely assigned
+        to the injector is read as one when it lies half a sample or more from the injector's own
+        clock, and the waveform tails still running there are dropped: a gap that is not a whole
+        number of samples moves the label up to one sample off the sample grid, and a resumed run
+        replays its earlier chunks unlabelled, from the injector's constructor epoch. Both lost
+        tails an uninterrupted, labelled stream keeps. ``relabel_gps_start`` keeps them.
+        """
+        self._glitch_injector.relabel_gps_start(gps_start)
 
     def segment_glitch_events(self) -> list[dict[str, Any]]:
         """Return the glitches the most recently generated chunk injected.

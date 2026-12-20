@@ -62,6 +62,10 @@ class _CataloguingInjector:
         self._ordinals: dict[str, int] = {}
         self.epochs_seen: list[float] = []
 
+    def relabel_gps_start(self, gps_start: float) -> None:
+        # What gwmock calls to name a contiguous chunk's epoch; this stub keeps no tails to drop.
+        self.gps_start = float(gps_start)
+
     def generate(self, duration, sampling_frequency, detectors, seed=None):
         self.duration = duration
         self.sampling_frequency = sampling_frequency
