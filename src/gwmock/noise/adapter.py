@@ -1021,13 +1021,14 @@ class NoiseAdapter:
         been drawn: the gap draw runs through the injector too, and would otherwise move it on by
         the gap.
 
-        A no-op when the active stream has no glitches: the epoch is only consumed by the
-        glitch catalogue, so there is nothing to set and nothing to warn about here.
+        A no-op when the active stream has no glitches, and when the installed
+        ``gwmock-noise`` predates the truth catalogue: the epoch is only consumed by the
+        catalogue, so there is nothing to set and nothing to warn about here.
 
         Args:
             gps_start: GPS time of the first sample of the chunk generated next.
         """
-        if self._glitch_injector is None:
+        if self._glitch_injector is None or not hasattr(self._glitch_injector, "gps_start"):
             return
         if self._stream_is_gapped:
             # Applied by the stream once the gap before the chunk has been drawn.
