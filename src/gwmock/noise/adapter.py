@@ -918,6 +918,9 @@ class NoiseAdapter:
         # stream that has no glitches.
         self._glitch_models = None
         self._glitch_injector = None
+        # A pending epoch belongs to the injector just cleared: drop it with it, so a previous
+        # gapped stream pulled after a reopen that fails never applies it to a missing injector.
+        self._next_chunk_gps_start = None
         self._resolved_config_cache = None
 
         normalized_psd_files = _coerce_path_mapping(psd_files)

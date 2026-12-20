@@ -134,3 +134,16 @@ def test_a_whole_sample_chunk_is_requested_upstream_as_configured(monkeypatch):
     assert seen["chunk_duration"] == 0.3
     NoiseAdapter.from_backend().open_stream(chunk_duration=16.9, sampling_frequency=64.0, detectors=["H1"], seed=1)
     assert seen["chunk_duration"] == 1082 / 64.0
+
+
+def test_a_failed_reopen_leaves_the_previous_gapped_stream_drawable():
+    """An open_stream that raises after clearing the injector must not strand a pending epoch."""
+    adapter = NoiseAdapter.from_backend()
+    stream = adapter.open_stream(
+        chunk_duration=4.0, gap_duration=2.0, sampling_frequency=256.0, detectors=["H1"], seed=11, glitches=_blips()
+    )
+    next(stream)
+    adapter.set_segment_gps_start(_layout_epoch(1, 4.0, 2.0))
+    with pytest.raises(ValueError, match="at least one glitch model"):
+        adapter.open_stream(chunk_duration=4.0, sampling_frequency=256.0, detectors=["H1"], seed=11, glitches=[])
+    assert next(stream)["H1"].shape == (1024,)
