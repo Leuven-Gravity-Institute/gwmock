@@ -198,18 +198,3 @@ def test_a_fractional_sample_gap_keeps_the_glitch_tails_of_a_labelled_stream():
     unlabelled, labelled = chunks(False), chunks(True)
     for index, (expected, actual) in enumerate(zip(unlabelled, labelled, strict=True)):
         assert np.array_equal(actual, expected), f"chunk {index} lost samples a label should not change"
-
-
-class _InjectorWithoutRelabel:
-    """An injector from a ``gwmock-noise`` that predates ``relabel_gps_start``."""
-
-    gps_start = 0.0
-
-
-def test_an_injector_without_relabel_is_assigned_the_epoch():
-    """An older ``gwmock-noise`` keeps working: the epoch is assigned as before."""
-    adapter = NoiseAdapter.from_backend()
-    adapter._glitch_injector = _InjectorWithoutRelabel()
-    adapter._stream_is_gapped = False
-    adapter.set_segment_gps_start(T0 + 8.0)
-    assert adapter._glitch_injector.gps_start == T0 + 8.0

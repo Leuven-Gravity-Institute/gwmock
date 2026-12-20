@@ -1021,14 +1021,13 @@ class NoiseAdapter:
         been drawn: the gap draw runs through the injector too, and would otherwise move it on by
         the gap.
 
-        A no-op when the active stream has no glitches, and when the installed
-        ``gwmock-noise`` predates the truth catalogue: the epoch is only consumed by the
-        catalogue, so there is nothing to set and nothing to warn about here.
+        A no-op when the active stream has no glitches: the epoch is only consumed by the
+        glitch catalogue, so there is nothing to set and nothing to warn about here.
 
         Args:
             gps_start: GPS time of the first sample of the chunk generated next.
         """
-        if self._glitch_injector is None or not hasattr(self._glitch_injector, "gps_start"):
+        if self._glitch_injector is None:
             return
         if self._stream_is_gapped:
             # Applied by the stream once the gap before the chunk has been drawn.
@@ -1057,14 +1056,9 @@ class NoiseAdapter:
         clock, and the waveform tails still running there are dropped: a gap that is not a whole
         number of samples moves the label up to one sample off the sample grid, and a resumed run
         replays its earlier chunks unlabelled, from the injector's constructor epoch. Both lost
-        tails an uninterrupted, labelled stream keeps. ``relabel_gps_start`` keeps them; a
-        ``gwmock-noise`` without it is assigned the epoch as before.
+        tails an uninterrupted, labelled stream keeps. ``relabel_gps_start`` keeps them.
         """
-        relabel = getattr(self._glitch_injector, "relabel_gps_start", None)
-        if relabel is None:
-            self._glitch_injector.gps_start = gps_start
-            return
-        relabel(gps_start)
+        self._glitch_injector.relabel_gps_start(gps_start)
 
     def segment_glitch_events(self) -> list[dict[str, Any]]:
         """Return the glitches the most recently generated chunk injected.

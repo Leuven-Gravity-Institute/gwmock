@@ -860,9 +860,9 @@ requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
     { name = "filelock", specifier = ">=3.17.0" },
     { name = "gwmock-data", specifier = ">=0.4.7" },
-    { name = "gwmock-noise", specifier = ">=0.23.1" },
-    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.23.1" },
-    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.23.1" },
+    { name = "gwmock-noise", specifier = ">=0.24.0" },
+    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.24.0" },
+    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.24.0" },
     { name = "gwmock-pop", specifier = ">=0.21.1" },
     { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.21.1" },
     { name = "gwmock-signal", specifier = ">=0.25.0" },
@@ -925,7 +925,7 @@ wheels = [
 
 [[package]]
 name = "gwmock-noise"
-version = "0.23.1"
+version = "0.24.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -935,9 +935,9 @@ dependencies = [
     { name = "scipy" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/8c/ea03719e8e455e38dc290e1ffb7fcc8a4ec15340e3877cc20d30a23151c7/gwmock_noise-0.23.1.tar.gz", hash = "sha256:f488e83c0452aef8c9e3418ab16ba551717da67919314a838b5b59ca4e1be042", size = 1956651, upload-time = "2026-12-08T09:38:53.08Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/06/cd/0186c04d2318ba8bc23511758287cf70a57510f718fa0b13f0d7b917cb2c/gwmock_noise-0.24.0.tar.gz", hash = "sha256:e6bbc866699025b0e5b678f7d31feb3144c5bb5d8201278ec245a58529275ef9", size = 1958688, upload-time = "2026-12-20T04:58:49.712Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/14/0a/20028d3b803b1727306751845a61dbfe5324150bb4f5349b4ea4627af218/gwmock_noise-0.23.1-py3-none-any.whl", hash = "sha256:5b29181d588ba2cd67ad777a3364ab88a680167a0e9029438f914361d308d027", size = 1485426, upload-time = "2026-12-08T09:38:51.431Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/20/525d9c8bf874c56947973d1a5f421776e0fa5baab2db7b5dd0196992d98e/gwmock_noise-0.24.0-py3-none-any.whl", hash = "sha256:1e211c09369a4da76beaf3178dc8bfcdcb7bda01718fcb72a36404fb73cefd81", size = 1485834, upload-time = "2026-12-20T04:58:48.117Z" },
 ]
 
 [package.optional-dependencies]
