@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+import numpy as np
 import pytest
 
 from gwmock.noise.adapter import NoiseAdapter
@@ -147,3 +148,68 @@ def test_a_failed_reopen_leaves_the_previous_gapped_stream_drawable():
     with pytest.raises(ValueError, match="at least one glitch model"):
         adapter.open_stream(chunk_duration=4.0, sampling_frequency=256.0, detectors=["H1"], seed=11, glitches=[])
     assert next(stream)["H1"].shape == (1024,)
+
+
+def _scattered_light() -> list[dict[str, object]]:
+    return [
+        {
+            "kind": "scattered_light",
+            "rate": 3.0,
+            "amplitude_distribution": {"distribution": "lognormal", "mean": 1e-21, "std": 0.0},
+            "duration": 1.0,
+            "peak_frequency": 10.0,
+        }
+    ]
+
+
+def test_a_fractional_sample_gap_keeps_the_glitch_tails_of_a_labelled_stream():
+    """Labelling each chunk with its exact epoch keeps the tails an unlabelled stream carries.
+
+    A 0.03 s gap at 64 Hz is 1.92 samples, drawn on the floored sample grid, so a chunk's exact
+    epoch lies up to one sample from where the injector's clock has reached. An epoch merely
+    assigned to the injector half a sample or more from its clock read as a gap and dropped the
+    waveform tails running into the chunk, though the drawn samples run on unbroken. The labelled
+    stream must therefore yield exactly the unlabelled stream's samples.
+    """
+    duration, gap, fs, n_chunks = 4.0, 0.03, 64.0, 8
+    stride = Fraction(403, 100) * 64  # (duration + gap) * fs = 257.92 samples, exactly
+
+    def chunks(labelled: bool):
+        adapter = NoiseAdapter.from_backend()
+        stream = adapter.open_stream(
+            chunk_duration=duration,
+            gap_duration=gap,
+            sampling_frequency=fs,
+            detectors=["H1"],
+            seed=11,
+            glitches=_scattered_light(),
+        )
+        drawn = []
+        for index in range(n_chunks):
+            if labelled:
+                adapter.set_segment_gps_start(_layout_epoch(index, duration, gap))
+            drawn.append(next(stream)["H1"])
+        return drawn
+
+    # Vacuity guard: some boundary must move the label half a sample or more off the clock.
+    fractions = [index * stride - (index * stride).__floor__() for index in range(n_chunks)]
+    assert any(abs(fractions[k - 1] - fractions[k]) >= Fraction(1, 2) for k in range(1, n_chunks))
+
+    unlabelled, labelled = chunks(False), chunks(True)
+    for index, (expected, actual) in enumerate(zip(unlabelled, labelled, strict=True)):
+        assert np.array_equal(actual, expected), f"chunk {index} lost samples a label should not change"
+
+
+class _InjectorWithoutRelabel:
+    """An injector from a ``gwmock-noise`` that predates ``relabel_gps_start``."""
+
+    gps_start = 0.0
+
+
+def test_an_injector_without_relabel_is_assigned_the_epoch():
+    """An older ``gwmock-noise`` keeps working: the epoch is assigned as before."""
+    adapter = NoiseAdapter.from_backend()
+    adapter._glitch_injector = _InjectorWithoutRelabel()
+    adapter._stream_is_gapped = False
+    adapter.set_segment_gps_start(T0 + 8.0)
+    assert adapter._glitch_injector.gps_start == T0 + 8.0
