@@ -1232,6 +1232,11 @@ told apart by a literal tag such as `NOISE` or `BBH`. Directories are compared
 after resolving `..`, `.` and symbolic links, so two spellings of one directory
 count as the same.
 
+Every template variable in a stream must be one gwmock can fill in, such as
+`{{ detectors }}`, `{{ start_time }}` or `{{ duration }}`. A mistyped name is
+refused when the file is loaded, naming its stream, so it cannot stop the run
+after the streams before it have finished.
+
 `--no-metadata` is refused for a multi-stream file: gwmock writes each run's
 metadata records regardless, and the flag would send every stream's to one
 directory, where they would overwrite each other.

@@ -28,7 +28,11 @@ the stream's ``batch`` or else the shared one. A stream therefore runs exactly a
 
 from __future__ import annotations
 
+import ast
+import functools
+import inspect
 import re
+import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -171,11 +175,63 @@ def _section_detectors(config: Config) -> dict[str, list[str]]:
     detectors = {"signal": list(resolved)} if config.orchestration.signal is not None else {}
     if config.orchestration.noise is not None:
         detectors["noise"] = list(noise_arguments.get("detectors", []))
-    # A duty cycle covers the noise's interferometers, or else the signal's.
-    duty_cycle = detectors.get("noise", detectors.get("signal"))
-    if duty_cycle is not None:
-        detectors["duty_cycle"] = duty_cycle
+    detectors["duty_cycle"] = AdapterOrchestrator.duty_cycle_detectors_of(
+        config.orchestration, noise_arguments, resolved
+    )
     return detectors
+
+
+@functools.cache
+def _template_variable_names() -> frozenset[str]:
+    """The names a template placeholder can take: every attribute a running orchestrator has.
+
+    gwmock fills ``{{ name }}`` with the orchestrator's attribute of that name (``expand_template_variables``),
+    so the names are the class's attributes plus every ``self.<name>`` the classes it is built from assign.
+    """
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # noqa: PLC0415  # heavy; needed only here
+
+    names = set(dir(AdapterOrchestrator))
+    for cls in AdapterOrchestrator.__mro__:
+        try:
+            source = textwrap.dedent(inspect.getsource(cls))
+        except (OSError, TypeError):  # a built-in base has no source and assigns nothing on self
+            continue
+        names.update(
+            node.attr
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Store)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+        )
+    return frozenset(names)
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string inside a configuration value, however deeply nested."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list | tuple):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+def _refuse_unknown_template_variables(name: str, config: Config) -> None:
+    """Refuse a placeholder gwmock cannot fill, before any stream runs.
+
+    The run fills every placeholder in a stream's configuration when it writes that stream's metadata, and
+    the file names when it writes frames; a name the orchestrator lacks fails there, after the streams
+    before it have run.
+    """
+    known = _template_variable_names()
+    for text in _strings(config.model_dump(by_alias=True, exclude_none=True)):
+        for label in _TEMPLATE_VARIABLE.findall(text):
+            if label not in known:
+                raise ValueError(
+                    f"Stream '{name}': the template variable '{label}' in {text!r} is not one gwmock can fill in."
+                )
 
 
 def _with_detector_tokens(file_name: str, tokens: list[str] | None) -> list[str]:
@@ -364,6 +420,8 @@ def expand_streams(raw: Mapping[str, Any]) -> dict[str, Config]:
             configs[name] = Config(**payload)
         except (ValueError, ValidationError) as error:
             raise ValueError(f"Stream '{name}': {error}") from error
+    for name, config in configs.items():
+        _refuse_unknown_template_variables(name, config)
     _refuse_shared_destinations(configs)
     return configs
 

@@ -294,9 +294,20 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
     def _duty_cycle_detectors(self) -> list[str]:
         """The interferometers a duty cycle covers: the noise's, or else the signal's."""
-        if self.orchestration_config.noise is not None:
-            return list(self.noise_arguments.get("detectors", []))
-        return list(self.detectors)
+        return self.duty_cycle_detectors_of(self.orchestration_config, self.noise_arguments, self.detectors)
+
+    @staticmethod
+    def duty_cycle_detectors_of(
+        orchestration_config: OrchestrationConfig, noise_arguments: dict[str, Any], detectors: Sequence[str]
+    ) -> list[str]:
+        """The interferometers a duty cycle covers, from resolved noise arguments and signal detectors.
+
+        The noise's when the configuration has a noise section, or else the signal's. The load-time
+        stream checks use it too, so they cannot drift from the run.
+        """
+        if orchestration_config.noise is not None:
+            return list(noise_arguments.get("detectors", []))
+        return list(detectors)
 
     def _build_duty_cycle(self) -> DutyCycle | None:
         """The run's duty cycle, over the whole span, or ``None`` when none is configured.

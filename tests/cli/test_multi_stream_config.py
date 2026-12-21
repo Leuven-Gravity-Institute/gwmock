@@ -602,3 +602,31 @@ def test_the_writers_expand_signal_list_entries_and_write_noise_and_duty_cycle_e
     assert as_given == [Path("d") / entry]
     expanded = _resolve_output_paths([entry], SimpleNamespace(detectors=["H1", "L1"]), Path("d"))
     assert expanded == [Path("d/E-H1.gwf"), Path("d/E-L1.gwf")]
+
+
+@pytest.mark.parametrize("field", ["file_name", "channel"])
+def test_a_template_variable_gwmock_cannot_fill_is_refused_at_load_naming_its_stream(field):
+    """A mistyped placeholder would fail the run after the streams before it had run."""
+    streams = copy.deepcopy(STREAMS)
+    output = streams["glitch"]["orchestration"]["noise"]["output"]
+    if field == "file_name":
+        output["file_name"] = "E-{{ detector_typo }}_GLITCH-{{ start_time }}.gwf"
+    else:
+        output.setdefault("arguments", {})["channel"] = "{{ detector_typo }}:STRAIN"
+    with pytest.raises(ValueError, match=r"Stream 'glitch': the template variable 'detector_typo'"):
+        expand_streams(_multi_stream(streams))
+
+
+def test_the_known_template_variables_cover_every_attribute_of_a_built_orchestrator(tmp_path, monkeypatch):
+    """The load-time list of names is derived from the class; a built orchestrator must not have more."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bbh.csv").write_text(_POPULATION)
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+    from gwmock.cli.utils.streams import _template_variable_names
+
+    for config in expand_streams(_multi_stream(STREAMS)).values():
+        orchestrator = AdapterOrchestrator.from_config(
+            orchestration_config=config.orchestration,
+            global_simulator_arguments=config.globals.simulator_arguments,
+        )
+        assert set(dir(orchestrator)) <= _template_variable_names()
