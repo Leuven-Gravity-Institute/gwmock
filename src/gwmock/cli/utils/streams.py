@@ -106,9 +106,9 @@ _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "d
 _DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
 
 #: What a template variable can render to, by name: times and counters are numbers, and a detector is
-#: one interferometer token (a network alias such as ``ET-Triangle-Sardinia`` is expanded to tokens such
-#: as ``ET1_SARD`` before any file is named). Any other variable may render to anything but a path
-#: separator.
+#: one interferometer token. A detector placeholder is replaced by the section's own tokens before names
+#: are compared (``_with_detector_tokens``); this class covers a section whose detectors could not be
+#: resolved. Any other variable may render to anything but a path separator.
 _WORD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
 _VARIABLE_CHARACTERS = {
     "start_time": "0123456789.",
@@ -133,6 +133,7 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
     globals_config = config.globals
     base = _resolved(globals_config.working_directory or ".", globals_config.output_directory or "output")
     targets = []
+    detectors = _section_detectors(config)
     for section_name, fallback in _WRITING_SECTIONS:
         section = getattr(config.orchestration, section_name, None)
         if section is None:
@@ -146,8 +147,47 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
         if section_name == "duty_cycle":
             names += [(name, True) for name in _DUTY_CYCLE_FIXED_NAMES]
         label = "duty-cycle" if section_name == "duty_cycle" else section_name
-        targets.extend((label, directory, name, template) for name, template in names)
+        tokens = detectors.get(section_name)
+        for name, template in names:
+            for rendered in _with_detector_tokens(name, tokens) if template else [name]:
+                targets.append((label, directory, rendered, template))
     return targets
+
+
+def _section_detectors(config: Config) -> dict[str, list[str]]:
+    """The interferometer tokens each writing section names its files after, resolved as gwmock does.
+
+    A network alias such as ``ET-Triangle-Sardinia`` becomes its tokens (``ET1_SARD``, ...). A section whose
+    detectors cannot be resolved here is left out, and its detector placeholders stay variables.
+    """
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # noqa: PLC0415  # heavy; needed only here
+
+    try:
+        noise_arguments, _, _, resolved = AdapterOrchestrator._resolve_detectors_and_noise_args(
+            config.orchestration, {}
+        )
+    except Exception:  # the run reports a detector error; the check only loses precision
+        return {}
+    detectors = {"signal": list(resolved)} if config.orchestration.signal is not None else {}
+    if config.orchestration.noise is not None:
+        detectors["noise"] = list(noise_arguments.get("detectors", []))
+    # A duty cycle covers the noise's interferometers, or else the signal's.
+    duty_cycle = detectors.get("noise", detectors.get("signal"))
+    if duty_cycle is not None:
+        detectors["duty_cycle"] = duty_cycle
+    return detectors
+
+
+def _with_detector_tokens(file_name: str, tokens: list[str] | None) -> list[str]:
+    """A template once per interferometer token, the token written where it names a detector.
+
+    Each file is named after one interferometer, so every detector placeholder in one name takes the
+    same token. Without tokens, or without a detector placeholder, the template is returned as it is.
+    """
+    placeholder = re.compile(r"\{\{\s*detectors?\s*\}\}")
+    if not tokens or not placeholder.search(file_name):
+        return [file_name]
+    return [placeholder.sub(token, file_name) for token in tokens]
 
 
 def _same_directory_key(directory: Path) -> Path:

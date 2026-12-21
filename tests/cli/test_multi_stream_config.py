@@ -304,13 +304,16 @@ def test_a_network_alias_collides_through_the_interferometer_tokens_it_expands_t
     """gwmock names files after the interferometer tokens of a network alias, never after the alias itself.
 
     So a literal holding a token such as ``ET1_SARD`` collides with the template, and one holding the
-    alias ``ET-Triangle-Sardinia``, which no run can write, does not.
+    alias ``ET-Triangle-Sardinia``, or an interferometer outside the network such as ``H1``, does not.
     """
     streams = copy.deepcopy(STREAMS)
     streams["noise"]["orchestration"]["noise"]["arguments"]["detectors"] = ["ET-Triangle-Sardinia"]
     output = _output("noise", "GLITCH")
     streams["glitch"]["orchestration"]["noise"]["output"] = output
     output["file_name"] = f"E-ET-Triangle-Sardinia_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+    # An interferometer outside the network cannot be named either.
+    output["file_name"] = f"E-H1_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
     assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
     output["file_name"] = f"E-ET1_SARD_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
     with pytest.raises(
@@ -585,3 +588,17 @@ def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp
         assert result.exit_code == 0, result.output
         assert "No metadata found" not in result.output
         assert f"{_SEGMENTS}/{_SEGMENTS} files passed validation" in result.output
+
+
+def test_the_writers_expand_signal_list_entries_and_write_noise_and_duty_cycle_entries_as_given():
+    """The collision check reads list entries as the writers do: this pins the writers' side of that."""
+    from types import SimpleNamespace
+
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+    from gwmock.cli.simulate_utils import _resolve_output_paths
+
+    entry = "E-{{ detectors }}.gwf"
+    as_given = AdapterOrchestrator._expand_per_detector_paths(None, [entry], ["H1"], Path("d"), "Noise")
+    assert as_given == [Path("d") / entry]
+    expanded = _resolve_output_paths([entry], SimpleNamespace(detectors=["H1", "L1"]), Path("d"))
+    assert expanded == [Path("d/E-H1.gwf"), Path("d/E-L1.gwf")]

@@ -1220,11 +1220,12 @@ the same file in one directory. That covers frames and the duty cycle's files,
 including its segment lists, which have fixed names. Two file names collide when
 they can name one file, whatever values their template variables take:
 `{{ start_time }}`, `{{ duration }}` and `{{ counter }}` render to numbers,
-`{{ detectors }}` to an interferometer token (a network alias is expanded to its
-tokens, such as `ET1_SARD`, before any file is named), and any other variable to
-any name. Only what gwmock expands counts as a variable: a placeholder holding
-anything but a name (such as `{{ detectors | lower }}`), and an entry of a noise
-or duty-cycle `file_name` list, are written as given and compared as text. So
+`{{ detectors }}` to each of the stream's own interferometer tokens (a network
+alias is expanded to its tokens, such as `ET1_SARD`, before any file is named),
+and any other variable to any name. Only what gwmock expands counts as a
+variable: a placeholder holding anything but a name (such as
+`{{ detectors | lower }}`), and an entry of a noise or duty-cycle `file_name`
+list, are written as given and compared as text. So
 `E-{{ detectors }}_STRAIN_NOISE-{{ start_time }}-{{ duration }}.gwf` collides
 with `E-H1_STRAIN_NOISE-1000000000-8.gwf`, and streams sharing a directory are
 told apart by a literal tag such as `NOISE` or `BBH`. Directories are compared
