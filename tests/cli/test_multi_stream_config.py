@@ -1,0 +1,423 @@
+"""One configuration file declaring several streams, each run exactly as its own file would run.
+
+A mock data challenge is several independent streams: noise, glitches and each source class. The
+multi-stream form names them in one file; each stream expands to the single-stream configuration it
+would have as a file of its own, and runs through the same path. These tests hold the expansion to
+that, refuse the files that cannot mean one thing, and compare the frames and metadata of each kind
+of stream with the same stream run from its own file.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+
+from gwmock.cli.simulate import _simulate_impl
+from gwmock.cli.utils.config import Config, load_config
+from gwmock.cli.utils.streams import expand_streams, load_streams, merge_globals, select_streams
+
+_START = 1_000_000_000
+_DURATION = 8
+_SEGMENTS = 3
+
+_SHARED_GLOBALS = {
+    "simulator-arguments": {
+        "sampling-frequency": 256,
+        "duration": _DURATION,
+        "total-duration": _SEGMENTS * _DURATION,
+        "start-time": _START,
+    },
+    "working-directory": ".",
+    "output-directory": "output",
+}
+
+
+def _output(directory: str, tag: str) -> dict[str, Any]:
+    return {
+        "output_directory": directory,
+        "file_name": f"E-{{{{ detectors }}}}_STRAIN_{tag}-{{{{ start_time }}}}-{{{{ duration }}}}.gwf",
+        "arguments": {"channel": "{{ detectors }}:STRAIN"},
+    }
+
+
+#: One stream of each kind: noise, noise with glitches, a population read from a file, and bursts.
+STREAMS: dict[str, dict[str, Any]] = {
+    "noise": {
+        "globals": {"metadata-directory": "metadata/noise"},
+        "orchestration": {
+            "noise": {
+                "arguments": {"seed": 11, "detectors": ["H1"], "psd_file": "ET_10_full_cryo_psd"},
+                "output": _output("noise", "NOISE"),
+            }
+        },
+    },
+    "glitch": {
+        "globals": {"metadata-directory": "metadata/glitch"},
+        "orchestration": {
+            "noise": {
+                "arguments": {
+                    "seed": 12,
+                    "detectors": ["H1"],
+                    "psd_file": "ET_10_full_cryo_psd",
+                    "glitches": [
+                        {
+                            "kind": "scattered_light",
+                            "rate": 1.0,
+                            "amplitude_distribution": {"distribution": "lognormal", "mean": 1e-21, "std": 0.0},
+                            "duration": 2.0,
+                            "peak_frequency": 10.0,
+                        }
+                    ],
+                },
+                "output": _output("glitch", "GLITCH"),
+            }
+        },
+    },
+    "bbh": {
+        "globals": {"metadata-directory": "metadata/bbh"},
+        "orchestration": {
+            "population": {"backend": "file", "source-type": "bbh", "arguments": {"path": "bbh.csv"}},
+            "signal": {
+                "waveform-model": "IMRPhenomD",
+                "waveform-backend": "lal",
+                "minimum-frequency": 20,
+                "detectors": ["ET-Triangle-Sardinia"],
+                "output": _output("signal-bbh", "BBH"),
+            },
+        },
+    },
+    "burst": {
+        "globals": {"metadata-directory": "metadata/burst"},
+        "orchestration": {
+            "population": {
+                # No `source-type`: gwmock reads it from the backend, which takes no such argument.
+                "backend": "gwmock_pop.simulators:StandardCandleBurstPopulation",
+                "arguments": {
+                    "start_time": _START,
+                    "end_time": _START + _SEGMENTS * _DURATION,
+                    "energy": 1.0e-6,
+                    "seed": 13,
+                    "components": [
+                        {
+                            "family": {"burst_model": "sine_gaussian", "frequency": 36.0, "quality_factor": 9.0},
+                            "rate_density": 1.0e13,
+                            "max_distance": 5.0,
+                        }
+                    ],
+                },
+            },
+            "signal": {
+                "backend": "burst",
+                "minimum-frequency": 10,
+                "detectors": ["ET-Triangle-Sardinia"],
+                "output": _output("signal-burst", "BURST"),
+            },
+        },
+    },
+}
+
+_POPULATION = (
+    "detector_frame_mass_1,detector_frame_mass_2,coa_time,distance,declination,right_ascension,"
+    "polarization_angle,inclination\n"
+    f"36.0,29.0,{_START + 5.0},400.0,0.3,1.1,0.2,0.5\n"
+    f"30.0,25.0,{_START + 17.5},600.0,-0.4,2.1,1.2,2.5\n"
+)
+
+
+def _multi_stream(streams: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {"globals": copy.deepcopy(_SHARED_GLOBALS), "streams": copy.deepcopy(streams or STREAMS)}
+
+
+def _single_stream(name: str) -> dict[str, Any]:
+    stream = STREAMS[name]
+    return {
+        "globals": merge_globals(_SHARED_GLOBALS, stream.get("globals", {})),
+        "orchestration": copy.deepcopy(stream["orchestration"]),
+    }
+
+
+# ---------------------------------------------------------------- expansion
+
+
+def test_each_stream_expands_to_the_configuration_of_its_own_file(tmp_path):
+    """The expanded stream and its single-stream file give the same configuration, field for field."""
+    configs = expand_streams(_multi_stream())
+    assert list(configs) == list(STREAMS)
+    for name, config in configs.items():
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(_single_stream(name), sort_keys=False))
+        own = load_config(path)
+        assert config.model_dump(by_alias=True, exclude_none=True) == own.model_dump(by_alias=True, exclude_none=True)
+
+
+def test_globals_merge_key_by_key_and_either_spelling_is_the_same_key():
+    """Nested mappings merge; other values are replaced; `-` and `_` name one key, the stream's spelling kept."""
+    merged = merge_globals(
+        {"simulator-arguments": {"duration": 8, "start-time": 1}, "output-directory": "a"},
+        {"simulator_arguments": {"start_time": 2}, "output_directory": "b"},
+    )
+    assert merged == {"simulator_arguments": {"duration": 8, "start_time": 2}, "output_directory": "b"}
+
+
+def test_a_stream_may_replace_the_shared_batch_section():
+    raw = _multi_stream()
+    raw["batch"] = {"resources": {"memory": "4GB"}}
+    raw["streams"]["bbh"]["batch"] = {"resources": {"memory": "16GB"}}
+    configs = expand_streams(raw)
+    assert configs["noise"].batch is not None
+    assert configs["bbh"].batch is not None
+    assert configs["noise"].batch.model_dump() != configs["bbh"].batch.model_dump()
+
+
+def test_streams_are_selected_by_name_in_the_file_s_order():
+    configs = expand_streams(_multi_stream())
+    assert list(select_streams(configs, ["burst", "noise"])) == ["noise", "burst"]
+    assert list(select_streams(configs, None)) == list(STREAMS)
+    with pytest.raises(ValueError, match=r"No stream named 'nope'; the file's streams are noise, glitch, bbh, burst"):
+        select_streams(configs, ["nope"])
+
+
+# ---------------------------------------------------------------- refusals
+
+
+def test_an_invalid_stream_is_refused_naming_the_stream():
+    raw = _multi_stream()
+    raw["streams"]["bbh"]["orchestration"]["signal"]["projection-backend"] = "fortran"
+    with pytest.raises(ValueError, match="Stream 'bbh':"):
+        expand_streams(raw)
+
+
+def test_a_stream_without_orchestration_or_with_unknown_keys_is_refused():
+    raw = _multi_stream()
+    raw["streams"]["noise"] = {"globals": {"metadata-directory": "m"}}
+    with pytest.raises(ValueError, match="Stream 'noise' has no 'orchestration' section"):
+        expand_streams(raw)
+    raw = _multi_stream()
+    raw["streams"]["noise"]["signal"] = {}
+    with pytest.raises(ValueError, match=r"Stream 'noise' has unrecognised key\(s\) signal"):
+        expand_streams(raw)
+
+
+def test_top_level_sections_other_than_the_shared_ones_are_refused():
+    raw = _multi_stream()
+    raw["orchestration"] = {}
+    with pytest.raises(ValueError, match="move 'orchestration' into the streams"):
+        expand_streams(raw)
+
+
+@pytest.mark.parametrize("name", ["", "has space", "../escape", "a/b", "-dash-first"])
+def test_a_stream_name_that_could_not_name_a_directory_is_refused(name):
+    raw = {"globals": {}, "streams": {name: STREAMS["noise"]}}
+    with pytest.raises(ValueError, match="is not allowed"):
+        expand_streams(raw)
+
+
+def test_streams_sharing_a_metadata_directory_are_refused():
+    """gwmock names metadata records by batch number, so a shared directory would mix two streams' records."""
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["globals"]["metadata-directory"] = "metadata/noise/"
+    with pytest.raises(ValueError, match="Streams 'noise' and 'glitch' share the metadata directory"):
+        expand_streams(_multi_stream(streams))
+
+
+def test_streams_writing_the_same_files_are_refused():
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["orchestration"]["noise"]["output"] = _output("noise", "NOISE")
+    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(noise\) both write"):
+        expand_streams(_multi_stream(streams))
+
+
+def test_an_ordinary_configuration_is_not_a_multi_stream_one_and_vice_versa(tmp_path):
+    single = tmp_path / "single.yaml"
+    single.write_text(yaml.safe_dump(_single_stream("noise")))
+    assert load_streams(single) is None
+    multi = tmp_path / "multi.yaml"
+    multi.write_text(yaml.safe_dump(_multi_stream()))
+    assert isinstance(load_streams(multi)["noise"], Config)
+    with pytest.raises(ValueError, match=r"declares several streams.*--stream NAME"):
+        load_config(multi)
+
+
+def test_stream_options_that_cannot_apply_are_refused(tmp_path, monkeypatch):
+    """--stream on an ordinary file or metadata, and a directory override shared by several streams."""
+    import typer
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "single.yaml").write_text(yaml.safe_dump(_single_stream("noise")))
+    (tmp_path / "multi.yaml").write_text(yaml.safe_dump(_multi_stream()))
+    (tmp_path / "bbh.csv").write_text(_POPULATION)
+    for arguments in (
+        {"config_file_names": "single.yaml", "streams": ["noise"]},
+        {"config_file_names": ["a.metadata.json", "b.metadata.json"], "streams": ["noise"]},
+        {"config_file_names": "multi.yaml", "streams": ["noise", "glitch"], "output_dir": "elsewhere"},
+        {"config_file_names": "multi.yaml", "streams": ["missing"]},
+    ):
+        with pytest.raises(typer.Exit):
+            _simulate_impl(**arguments, dry_run=True)
+    assert not (tmp_path / "output").exists()
+
+
+# ---------------------------------------------------------------- end to end
+
+#: Fields any two runs differ in, whatever their configuration: when and by whom (`timestamp`,
+#: `author`, `email`, `host`, `environment`); the frame files' digests, because a GWF file records the
+#: time it was written (`file_hashes`, each output's `sha256`); the private record's digest, because it
+#: holds the run's absolute paths; and `config_sha256`, the digest of the configuration *file*, which
+#: names the file a stream was read from.
+_VOLATILE = {"timestamp", "author", "email", "host", "environment", "file_hashes", "private_metadata", "config_sha256"}
+
+
+def _metadata(root: Path, name: str) -> dict[str, dict[str, Any]]:
+    """Every metadata record of a stream, without the fields that differ between any two runs."""
+    records = {}
+    for path in sorted((root / "metadata" / name).glob("*.metadata.json")):
+        record = {key: value for key, value in json.loads(path.read_text()).items() if key not in _VOLATILE}
+        record["outputs"] = [{k: v for k, v in output.items() if k != "sha256"} for output in record.get("outputs", [])]
+        records[path.name] = record
+    return records
+
+
+def _channels(path: Path) -> list[str]:
+    from gwpy.io.gwf import get_channel_names  # heavy import
+
+    return get_channel_names(str(path))
+
+
+def _frames_by_channel(root: Path) -> dict[str, np.ndarray]:
+    from gwpy.timeseries import TimeSeries  # heavy import
+
+    frames = {}
+    for path in sorted((root / "output").rglob("*.gwf")):
+        for channel in _channels(path):
+            frames[f"{path.relative_to(root)}:{channel}"] = np.asarray(
+                TimeSeries.read(str(path), channel=channel).value
+            )
+    return frames
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_every_stream_equals_the_same_stream_run_from_its_own_file(tmp_path, monkeypatch):
+    """Run the multi-stream file (one stream alone, then the rest) and each stream's own file; compare.
+
+    Frames are compared sample for sample with `array_equal`, and the metadata records field for
+    field, apart from the fields any two runs differ in (see `_VOLATILE`) and the configuration
+    file's digest, which names the file a stream came from.
+    """
+    multi, single = tmp_path / "multi", tmp_path / "single"
+    for root in (multi, single):
+        root.mkdir()
+        (root / "bbh.csv").write_text(_POPULATION)
+    (multi / "mdc.yaml").write_text(yaml.safe_dump(_multi_stream(), sort_keys=False))
+
+    monkeypatch.chdir(multi)
+    _simulate_impl("mdc.yaml", streams=["burst"])
+    assert (multi / "resource_usage_summary.burst.json").exists()
+    _simulate_impl("mdc.yaml", streams=["noise", "glitch", "bbh"])
+    for name in STREAMS:
+        assert (multi / ".gwmock_checkpoints" / name).is_dir()
+
+    monkeypatch.chdir(single)
+    for name in STREAMS:
+        (single / f"{name}.yaml").write_text(yaml.safe_dump(_single_stream(name), sort_keys=False))
+        _simulate_impl(f"{name}.yaml")
+
+    ours, theirs = _frames_by_channel(multi), _frames_by_channel(single)
+    assert sorted(ours) == sorted(theirs)
+    assert len({key.split("/")[1] for key in ours}) == len(STREAMS), sorted(ours)
+    for key in ours:
+        np.testing.assert_array_equal(ours[key], theirs[key], strict=True)
+    for directory in ("signal-bbh", "signal-burst"):
+        assert any(np.any(ours[key] != 0) for key in ours if f"/{directory}/" in key), (
+            f"{directory} holds no signal, so comparing it would show nothing"
+        )
+    glitches = [
+        row
+        for record in _metadata(multi, "glitch").values()
+        for row in (record.get("noise") or {}).get("glitch_injections") or []
+    ]
+    assert glitches, "the glitch stream injected no glitch, so comparing it would show nothing"
+
+    for name in STREAMS:
+        records = _metadata(multi, name)
+        assert records, f"stream {name} wrote no metadata"
+        assert records == _metadata(single, name)
+        sha = {
+            json.loads(path.read_text())["config_sha256"]
+            for path in (multi / "metadata" / name).glob("*.metadata.json")
+        }
+        assert len(sha) == 1
+
+
+def test_a_single_stream_configuration_runs_unchanged_through_simulate(tmp_path, monkeypatch):
+    """An ordinary file still runs without streams: one checkpoint directory and the plain summary name."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "noise.yaml").write_text(yaml.safe_dump(_single_stream("noise"), sort_keys=False))
+    _simulate_impl("noise.yaml")
+    assert (tmp_path / "resource_usage_summary.json").exists()
+    assert not any(path.is_dir() for path in (tmp_path / ".gwmock_checkpoints").iterdir())
+    assert len(list((tmp_path / "output" / "noise").glob("*.gwf"))) == _SEGMENTS
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp_path, monkeypatch):
+    """One stream fails part-way while the other completes; the failed one then resumes from its own checkpoint.
+
+    The resumed stream must equal the same stream run without interruption, and `gwmock validate`
+    must pass on each stream's metadata.
+    """
+    import typer
+    from typer.testing import CliRunner
+
+    from gwmock.cli import simulate_utils
+    from gwmock.cli.main import app
+
+    streams = {name: STREAMS[name] for name in ("noise", "glitch")}
+    reference, work = tmp_path / "reference", tmp_path / "work"
+    for root in (reference, work):
+        root.mkdir()
+        (root / "mdc.yaml").write_text(yaml.safe_dump(_multi_stream(streams), sort_keys=False))
+
+    monkeypatch.chdir(reference)
+    _simulate_impl("mdc.yaml")
+
+    monkeypatch.chdir(work)
+    real_process_batch = simulate_utils.process_batch
+
+    def fail_the_glitch_stream_from_batch_1(simulator, batch_data, batch, output_directory, overwrite):
+        if batch.globals_config.metadata_directory == "metadata/glitch" and batch.batch_index >= 1:
+            raise RuntimeError("interrupted")
+        return real_process_batch(simulator, batch_data, batch, output_directory, overwrite)
+
+    monkeypatch.setattr(simulate_utils, "process_batch", fail_the_glitch_stream_from_batch_1)
+    with pytest.raises(typer.Exit):
+        _simulate_impl("mdc.yaml")
+    checkpoints = work / ".gwmock_checkpoints"
+    assert not (checkpoints / "noise" / "simulation.checkpoint.json").exists(), "the completed stream left a checkpoint"
+    glitch_checkpoint = json.loads((checkpoints / "glitch" / "simulation.checkpoint.json").read_text())
+    assert sorted(glitch_checkpoint["completed_batch_indices"]) == [0]
+    assert len(list((work / "output" / "noise").glob("*.gwf"))) == _SEGMENTS
+
+    monkeypatch.setattr(simulate_utils, "process_batch", real_process_batch)
+    _simulate_impl("mdc.yaml", streams=["glitch"])
+
+    ours, theirs = _frames_by_channel(work), _frames_by_channel(reference)
+    assert sorted(ours) == sorted(theirs)
+    for key in ours:
+        np.testing.assert_array_equal(ours[key], theirs[key], strict=True)
+    for name in streams:
+        assert _metadata(work, name) == _metadata(reference, name)
+
+    runner = CliRunner()
+    for name in streams:
+        result = runner.invoke(app, ["validate", f"output/{name}", "--metadata-paths", f"metadata/{name}"])
+        assert result.exit_code == 0, result.output
+        assert "No metadata found" not in result.output
+        assert f"{_SEGMENTS}/{_SEGMENTS} files passed validation" in result.output

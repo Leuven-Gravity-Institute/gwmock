@@ -54,7 +54,7 @@ def bookkeeping_patterns() -> tuple[str, ...]:
         ``fnmatch`` patterns matched against a file's name.
     """
     # Imported here: ``gwmock --help`` and every other command import this module at start-up.
-    from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+    from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME, STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME
     from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
     from gwmock.cli.utils.checkpoint import CHECKPOINT_FILE_NAME
     from gwmock.cli.utils.metadata import STATE_FILE_INFIX
@@ -70,6 +70,7 @@ def bookkeeping_patterns() -> tuple[str, ...]:
         *(spec.index_file_name for spec in TRUTH_INDEXES),
         f"{CHECKPOINT_FILE_NAME}*",
         RESOURCE_USAGE_SUMMARY_FILE_NAME,
+        STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream="*"),
         f"*{INDEX_LOCK_SUFFIX}",
         "*.tmp",
     )

@@ -64,6 +64,21 @@ Override the metadata directory from the command line (config mode only):
 gwmock simulate config.yaml --metadata-dir /scratch/my_run/metadata
 ```
 
+#### Flag `--stream` (optional)
+
+Run only the named stream of a
+[multi-stream configuration](#several-streams-in-one-file). Repeat it to run
+several; without it, every stream runs, one after another:
+
+```bash
+gwmock simulate mdc.yaml --stream triangle-noise
+gwmock simulate mdc.yaml --stream triangle-bbh --stream triangle-bns
+```
+
+Each stream can run as its own job from the same file and the same working
+directory. `--output-dir` and `--metadata-dir` apply only when one stream is
+selected, since several streams would otherwise write to the same place.
+
 #### Flag `--metadata` (optional)
 
 Generate metadata files along with the data (automatically enabled by default):
@@ -1135,6 +1150,79 @@ How PyCBC, cWB, bilby and gwpy read these files, with examples that gwmock's
 tests run against each pipeline's current release, is on
 [Analysing Data with a Duty Cycle](analysis-pipelines.md).
 
+### Several streams in one file
+
+A mock data challenge is made of independent streams: noise, glitches and each
+source class, often for more than one detector network. Each stream is one
+ordinary gwmock run, and one file can declare them all under `streams`:
+
+```yaml
+globals: # shared by every stream
+    simulator-arguments:
+        sampling-frequency: 8192
+        duration: 2048
+        total-duration: 2662400
+        start-time: 1419724818
+    working-directory: .
+    output-directory: output/triangle-emr
+
+streams:
+    triangle-noise:
+        globals:
+            metadata-directory: metadata/triangle-emr/noise
+        orchestration:
+            noise:
+                arguments:
+                    seed: 1103
+                    psd_file: ET2026a_10km_psd
+                    detectors: [ET-Triangle-EMR]
+                output:
+                    output_directory: noise
+                    file_name:
+                        E-{{ detectors }}_STRAIN_NOISE-{{ start_time }}-{{
+                        duration }}.gwf
+
+    triangle-bbh:
+        globals:
+            metadata-directory: metadata/triangle-emr/bbh
+        orchestration:
+            population:
+                backend: gwmock_pop.simulators:CataloguePopulation
+                source-type: bbh
+                arguments: { ... } # the catalogues, by Zenodo DOI, file and SHA-256
+            signal:
+                waveform-model: IMRPhenomXPHM
+                detectors: [ET-Triangle-EMR]
+                output:
+                    output_directory: signal-bbh
+                    file_name:
+                        E-{{ detectors }}_STRAIN_BBH-{{ start_time }}-{{
+                        duration }}.gwf
+```
+
+Each stream runs exactly as the single-stream file it stands for:
+
+- **Globals.** A stream's `globals` are merged over the shared ones. Mappings
+  such as `simulator-arguments` merge key by key, and any other value is
+  replaced. `output-directory` and `output_directory` name the same key, and the
+  stream's spelling is kept.
+- **Orchestration.** Each stream has its own `orchestration`, with a population
+  and signal, or a noise section with or without glitches, as in a single-stream
+  file.
+- **Batch.** A stream may have its own `batch` section; otherwise it takes the
+  shared one.
+
+The whole file is checked when it is read, and an error names the stream it is
+in. The file is also refused when two streams would write the same metadata
+records (one `metadata-directory`: gwmock names its records by batch number) or
+the same output files (one output directory and file name).
+
+A stream's frames and metadata are those of the same stream run from its own
+file. Its metadata record carries that stream's configuration, so a stream is
+reproduced from its records alone, like any other run. The record's
+`config_sha256` is the digest of the multi-stream file it was read from. Stream
+names may hold letters, digits, `.`, `_` and `-`.
+
 ## Template Variables
 
 You can use Jinja2-style templates in configuration values such as file names
@@ -1177,6 +1265,10 @@ is interrupted:
    working directory
 2. Rerun the same command to resume from the last checkpoint
 3. The tool automatically detects and continues from where it left off
+
+A stream of a [multi-stream configuration](#several-streams-in-one-file) keeps
+its checkpoint in `.gwmock_checkpoints/<stream>/`, so streams run one after
+another, or as parallel jobs from one directory, each resume on their own.
 
 ```bash
 # Start simulation
@@ -1257,7 +1349,8 @@ signal still in band, at 8 bytes per sample per channel.
 After every successful simulation, gwmock writes a `resource_usage_summary.json`
 file to the working directory. This file records CPU time, peak memory usage,
 and wall time for the run. It is always written (overwriting any previous
-summary) and is not controlled by a flag.
+summary) and is not controlled by a flag. A stream of a multi-stream
+configuration writes `resource_usage_summary.<stream>.json`.
 
 ## Best Practices
 
