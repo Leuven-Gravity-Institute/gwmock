@@ -300,6 +300,45 @@ def test_a_literal_file_name_that_a_template_can_render_to_collides():
         expand_streams(_multi_stream(streams))
 
 
+def test_a_network_alias_collides_through_the_interferometer_tokens_it_expands_to():
+    """gwmock names files after the interferometer tokens of a network alias, never after the alias itself.
+
+    So a literal holding a token such as ``ET1_SARD`` collides with the template, and one holding the
+    alias ``ET-Triangle-Sardinia``, which no run can write, does not.
+    """
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["arguments"]["detectors"] = ["ET-Triangle-Sardinia"]
+    output = _output("noise", "GLITCH")
+    streams["glitch"]["orchestration"]["noise"]["output"] = output
+    output["file_name"] = f"E-ET-Triangle-Sardinia_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+    output["file_name"] = f"E-ET1_SARD_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(noise\) and 'glitch' \(noise\) can both write the same file"
+    ):
+        expand_streams(_multi_stream(streams))
+
+
+def test_names_the_expander_does_not_substitute_are_compared_as_text():
+    """A noise file-name list is written as given, and a filter expression is not a placeholder: both are text.
+
+    Here the shared directory's names differ as text, so the streams load; the same text collides.
+    """
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = ["E-{{ detectors }}_NOISE.gwf"]
+    glitch = streams["glitch"]["orchestration"]["noise"]["output"]
+    glitch["output_directory"] = "noise"
+    glitch["file_name"] = "E-H1_NOISE.gwf"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+    glitch["file_name"] = "E-{{ detectors | lower }}_NOISE.gwf"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+    glitch["file_name"] = ["E-{{ detectors }}_NOISE.gwf"]
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(noise\) and 'glitch' \(noise\) can both write the same file"
+    ):
+        expand_streams(_multi_stream(streams))
+
+
 def test_a_named_file_in_another_stream_s_duty_cycle_directory_collides_only_if_the_names_can_meet():
     """A duty cycle shares its directory with another stream's files only while their names cannot coincide."""
     streams = copy.deepcopy(STREAMS)

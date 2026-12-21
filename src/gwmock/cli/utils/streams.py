@@ -105,21 +105,24 @@ _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "d
 #: ``gwmock.cli.duty_cycle``): the segment lists, and one observing-segment file per interferometer.
 _DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
 
-#: What a template variable can render to, by name: times and counters are numbers and a detector is
-#: one interferometer token. Any other variable may render to anything but a path separator.
+#: What a template variable can render to, by name: times and counters are numbers, and a detector is
+#: one interferometer token (a network alias such as ``ET-Triangle-Sardinia`` is expanded to tokens such
+#: as ``ET1_SARD`` before any file is named). Any other variable may render to anything but a path
+#: separator.
+_WORD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
 _VARIABLE_CHARACTERS = {
     "start_time": "0123456789.",
     "end_time": "0123456789.",
     "duration": "0123456789.",
     "counter": "0123456789",
-    "detectors": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
-    "detector": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
+    "detectors": _WORD,
+    "detector": _WORD,
 }
-_TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(.*?)\s*\}\}")
+_TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
-def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
-    """The (section, directory, file-name template) pairs a stream writes, resolved as gwmock resolves them.
+def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
+    """The (section, directory, file name, whether it is a template) a stream writes, resolved as gwmock does.
 
     The base is the working directory joined with ``output-directory`` (``output`` when unset). Each
     section's directory is then resolved by the orchestrator's own rule, so the check cannot drift
@@ -136,11 +139,14 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
             continue
         directory = AdapterOrchestrator._resolve_output_directory(base, section.output.output_directory, fallback)
         file_names = section.output.file_name
-        file_names = [file_names] if isinstance(file_names, str) else list(file_names)
+        # A list names one file per detector. The signal section expands each entry as a template; the
+        # noise and duty-cycle sections write the entries as they are.
+        is_template = isinstance(file_names, str) or section_name == "signal"
+        names = [(str(name), is_template) for name in ([file_names] if isinstance(file_names, str) else file_names)]
         if section_name == "duty_cycle":
-            file_names += _DUTY_CYCLE_FIXED_NAMES
+            names += [(name, True) for name in _DUTY_CYCLE_FIXED_NAMES]
         label = "duty-cycle" if section_name == "duty_cycle" else section_name
-        targets.extend((label, directory, str(file_name)) for file_name in file_names)
+        targets.extend((label, directory, name, template) for name, template in names)
     return targets
 
 
@@ -155,8 +161,10 @@ def _same_directory_key(directory: Path) -> Path:
     return directory.resolve(strict=False)
 
 
-def _name_pattern(file_name: str) -> list[str | frozenset[str]]:
-    """A file-name template as a sequence of literal characters and variables (the characters each may take)."""
+def _name_pattern(file_name: str, is_template: bool = True) -> list[str | frozenset[str]]:
+    """A file name as a sequence of literal characters and variables (the characters each may take)."""
+    if not is_template:
+        return list(file_name)
     pattern: list[str | frozenset[str]] = []
     position = 0
     for match in _TEMPLATE_VARIABLE.finditer(file_name):
@@ -180,14 +188,16 @@ def _accepts(item: str | frozenset[str], character: str) -> bool:
     return character != "/" if item is _ANY_BUT_SEPARATOR else character in item
 
 
-def _names_can_coincide(first: str, second: str) -> bool:
+def _names_can_coincide(
+    first: str, second: str, first_is_template: bool = True, second_is_template: bool = True
+) -> bool:
     """Whether two file-name templates can render to the same name.
 
     Each variable renders to one or more of the characters it may take. The two names coincide when
     some name matches both patterns, which is decided over pairs of positions: a variable may stay
     where it is after consuming a character, or move on.
     """
-    a, b = _name_pattern(first), _name_pattern(second)
+    a, b = _name_pattern(first, first_is_template), _name_pattern(second, second_is_template)
     alphabet = {item for item in a + b if isinstance(item, str)}
     for item in a + b:
         if not isinstance(item, str):
@@ -229,7 +239,7 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
     values: the check does not depend on the values these streams happen to give them.
     """
     metadata_owner: dict[Path, str] = {}
-    written: dict[Path, list[tuple[str, str, str]]] = {}
+    written: dict[Path, list[tuple[str, str, str, bool]]] = {}
     for name, config in configs.items():
         globals_config = config.globals
         metadata_directory = _resolved(
@@ -243,16 +253,16 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
                 "Give each stream its own 'metadata-directory'."
             )
         metadata_owner[key] = name
-        for section, directory, file_name in _output_targets(config):
+        for section, directory, file_name, is_template in _output_targets(config):
             in_directory = written.setdefault(_directory_key(name, directory), [])
-            for owner, owner_section, owner_name in in_directory:
-                if owner != name and _names_can_coincide(owner_name, file_name):
+            for owner, owner_section, owner_name, owner_is_template in in_directory:
+                if owner != name and _names_can_coincide(owner_name, file_name, owner_is_template, is_template):
                     raise ValueError(
                         f"Streams '{owner}' ({owner_section}) and '{name}' ({section}) can both write the same "
                         f"file in {directory}: {owner_name!r} and {file_name!r} can name one file, so one stream "
                         "would overwrite the other's. Give each stream its own output directory or file name."
                     )
-            in_directory.append((name, section, file_name))
+            in_directory.append((name, section, file_name, is_template))
 
 
 def _directory_key(stream: str, directory: Path) -> Path:
