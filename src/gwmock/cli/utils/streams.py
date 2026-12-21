@@ -36,6 +36,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from gwmock.cli.duty_cycle import SEGMENTS_FILE, SEGMENTS_XML_FILE
 from gwmock.cli.utils.config import Config
 
 #: The key that marks a multi-stream configuration.
@@ -100,9 +101,21 @@ def _resolved(working_directory: str, directory: str) -> Path:
 #: The sections that write files, with the directory each falls back to when its output names none.
 _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "duty-cycle"))
 
-#: Stands for every file in a directory: the duty cycle writes fixed names (the segment lists and the
-#: observing-segment files) beside its state vectors, so two duty-cycle sections may not share a directory.
-_WHOLE_DIRECTORY = "*"
+#: The files a duty-cycle section writes beside its state vectors, under fixed names (see
+#: ``gwmock.cli.duty_cycle``): the segment lists, and one observing-segment file per interferometer.
+_DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
+
+#: What a template variable can render to, by name: times and counters are numbers and a detector is
+#: one interferometer token. Any other variable may render to anything but a path separator.
+_VARIABLE_CHARACTERS = {
+    "start_time": "0123456789.",
+    "end_time": "0123456789.",
+    "duration": "0123456789.",
+    "counter": "0123456789",
+    "detectors": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
+    "detector": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
+}
+_TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(.*?)\s*\}\}")
 
 
 def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
@@ -110,7 +123,7 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
 
     The base is the working directory joined with ``output-directory`` (``output`` when unset). Each
     section's directory is then resolved by the orchestrator's own rule, so the check cannot drift
-    from where the files are written. A duty-cycle section claims its whole directory.
+    from where the files are written. A duty-cycle section also lists the files it writes under fixed names.
     """
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # noqa: PLC0415  # heavy; needed only here
 
@@ -122,12 +135,12 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
         if section is None:
             continue
         directory = AdapterOrchestrator._resolve_output_directory(base, section.output.output_directory, fallback)
-        if section_name == "duty_cycle":
-            targets.append(("duty-cycle", directory, _WHOLE_DIRECTORY))
-            continue
         file_names = section.output.file_name
-        for file_name in [file_names] if isinstance(file_names, str) else list(file_names):
-            targets.append((section_name, directory, str(file_name)))
+        file_names = [file_names] if isinstance(file_names, str) else list(file_names)
+        if section_name == "duty_cycle":
+            file_names += _DUTY_CYCLE_FIXED_NAMES
+        label = "duty-cycle" if section_name == "duty_cycle" else section_name
+        targets.extend((label, directory, str(file_name)) for file_name in file_names)
     return targets
 
 
@@ -142,21 +155,87 @@ def _same_directory_key(directory: Path) -> Path:
     return directory.resolve(strict=False)
 
 
+def _name_pattern(file_name: str) -> list[str | frozenset[str]]:
+    """A file-name template as a sequence of literal characters and variables (the characters each may take)."""
+    pattern: list[str | frozenset[str]] = []
+    position = 0
+    for match in _TEMPLATE_VARIABLE.finditer(file_name):
+        pattern.extend(file_name[position : match.start()])
+        variable = match.group(1)
+        allowed = _VARIABLE_CHARACTERS.get(variable)
+        pattern.append(frozenset(allowed) if allowed is not None else _ANY_BUT_SEPARATOR)
+        position = match.end()
+    pattern.extend(file_name[position:])
+    return pattern
+
+
+#: Stands for "any character but a path separator" in a variable that is not one of the known ones.
+_ANY_BUT_SEPARATOR = frozenset({"<any>"})
+
+
+def _accepts(item: str | frozenset[str], character: str) -> bool:
+    """Whether one pattern item (a literal or a variable) can produce the character."""
+    if isinstance(item, str):
+        return item == character
+    return character != "/" if item is _ANY_BUT_SEPARATOR else character in item
+
+
+def _names_can_coincide(first: str, second: str) -> bool:
+    """Whether two file-name templates can render to the same name.
+
+    Each variable renders to one or more of the characters it may take. The two names coincide when
+    some name matches both patterns, which is decided over pairs of positions: a variable may stay
+    where it is after consuming a character, or move on.
+    """
+    a, b = _name_pattern(first), _name_pattern(second)
+    alphabet = {item for item in a + b if isinstance(item, str)}
+    for item in a + b:
+        if not isinstance(item, str):
+            alphabet |= set(item) if item is not _ANY_BUT_SEPARATOR else {"\0"}
+    # States: (i, j, entered_i, entered_j), where entered says the variable at i (or j) has consumed a
+    # character already, so it may move on without consuming another.
+    start = (0, 0, False, False)
+    seen = {start}
+    frontier = [start]
+    while frontier:
+        i, j, entered_i, entered_j = frontier.pop()
+        if i == len(a) and j == len(b):
+            return True
+        # A variable that has consumed a character may finish without consuming a character.
+        moves = []
+        if entered_i:
+            moves.append((i + 1, j, False, entered_j))
+        if entered_j:
+            moves.append((i, j + 1, entered_i, False))
+        if i < len(a) and j < len(b):
+            for character in alphabet:
+                if _accepts(a[i], character) and _accepts(b[j], character):
+                    next_i, next_entered_i = (i + 1, False) if isinstance(a[i], str) else (i, True)
+                    next_j, next_entered_j = (j + 1, False) if isinstance(b[j], str) else (j, True)
+                    moves.append((next_i, next_j, next_entered_i, next_entered_j))
+        for state in moves:
+            if state not in seen:
+                seen.add(state)
+                frontier.append(state)
+    return False
+
+
 def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
     """Refuse streams that would write the same metadata records or output files.
 
     gwmock names a run's metadata records by batch number alone, so two streams with one metadata
-    directory overwrite each other's records; two streams with the same output directory and file
-    name overwrite each other's frames.
+    directory overwrite each other's records. Two streams writing in one directory overwrite each
+    other's files when their file-name templates can render to one name, whatever the variables'
+    values: the check does not depend on the values these streams happen to give them.
     """
     metadata_owner: dict[Path, str] = {}
-    output_owner: dict[tuple[Path, str], str] = {}
+    written: dict[Path, list[tuple[str, str, str]]] = {}
     for name, config in configs.items():
         globals_config = config.globals
         metadata_directory = _resolved(
             globals_config.working_directory or ".", globals_config.metadata_directory or "metadata"
         )
-        key = _same_directory_key(metadata_directory)
+        key = _directory_key(name, metadata_directory)
         if key in metadata_owner:
             raise ValueError(
                 f"Streams '{metadata_owner[key]}' and '{name}' share the metadata directory {metadata_directory}: "
@@ -165,15 +244,23 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
             )
         metadata_owner[key] = name
         for section, directory, file_name in _output_targets(config):
-            target = (_same_directory_key(directory), file_name)
-            if target in output_owner:
-                what = "duty-cycle files" if file_name == _WHOLE_DIRECTORY else repr(file_name)
-                raise ValueError(
-                    f"Streams '{output_owner[target]}' and '{name}' ({section}) both write {what} in "
-                    f"{directory}, so one would overwrite the other's files. Give each stream its own output "
-                    "directory or file name."
-                )
-            output_owner[target] = name
+            in_directory = written.setdefault(_directory_key(name, directory), [])
+            for owner, owner_section, owner_name in in_directory:
+                if owner != name and _names_can_coincide(owner_name, file_name):
+                    raise ValueError(
+                        f"Streams '{owner}' ({owner_section}) and '{name}' ({section}) can both write the same "
+                        f"file in {directory}: {owner_name!r} and {file_name!r} can name one file, so one stream "
+                        "would overwrite the other's. Give each stream its own output directory or file name."
+                    )
+            in_directory.append((name, section, file_name))
+
+
+def _directory_key(stream: str, directory: Path) -> Path:
+    """The directory as compared, naming the stream when the path cannot be resolved at all."""
+    try:
+        return _same_directory_key(directory)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Stream '{stream}': the directory {str(directory)!r} cannot be used: {error}") from error
 
 
 def expand_streams(raw: Mapping[str, Any]) -> dict[str, Config]:

@@ -335,6 +335,15 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     raise ValueError(f"--stream was given, but {config_path} declares no streams.")
                 runs = [(None, load_config(file_name=config_path))]
             else:
+                if not metadata:
+                    # gwmock writes the records regardless (resume reads them), so the flag only moves them
+                    # to one fallback directory, where every stream's would overwrite the others'.
+                    raise ValueError(
+                        f"{config_path} declares several streams, so --no-metadata is refused: gwmock still "
+                        "writes each run's metadata records, and every stream's would land in one directory "
+                        "and overwrite the others'. Run without --no-metadata; each stream then writes to its "
+                        "own 'metadata-directory'."
+                    )
                 selected = select_streams(stream_configs, streams)
                 if len(selected) > 1 and (output_dir or metadata_dir):
                     raise ValueError(

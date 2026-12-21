@@ -229,7 +229,9 @@ def test_streams_sharing_a_metadata_directory_are_refused():
 def test_streams_writing_the_same_files_are_refused():
     streams = copy.deepcopy(STREAMS)
     streams["glitch"]["orchestration"]["noise"]["output"] = _output("noise", "NOISE")
-    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(noise\) both write"):
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(noise\) and 'glitch' \(noise\) can both write the same file"
+    ):
         expand_streams(_multi_stream(streams))
 
 
@@ -255,7 +257,9 @@ def test_an_output_directory_spelt_another_way_still_collides(alias, tmp_path, m
     monkeypatch.chdir(tmp_path)
     streams = copy.deepcopy(STREAMS)
     streams["glitch"]["orchestration"]["noise"]["output"] = _output(alias.format(cwd=tmp_path), "NOISE")
-    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(noise\) both write"):
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(noise\) and 'glitch' \(noise\) can both write the same file"
+    ):
         expand_streams(_multi_stream(streams))
 
 
@@ -268,7 +272,9 @@ def test_streams_whose_duty_cycles_share_a_directory_are_refused():
     streams = copy.deepcopy(STREAMS)
     streams["noise"]["orchestration"]["duty-cycle"] = {}
     streams["glitch"]["orchestration"]["duty-cycle"] = {}
-    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(duty-cycle\) both write duty-cycle files"):
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(duty-cycle\) and 'glitch' \(duty-cycle\) can both write the same file"
+    ):
         expand_streams(_multi_stream(streams))
     streams["glitch"]["orchestration"]["duty-cycle"] = {
         "output": {
@@ -277,6 +283,53 @@ def test_streams_whose_duty_cycles_share_a_directory_are_refused():
         }
     }
     assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
+def test_a_literal_file_name_that_a_template_can_render_to_collides():
+    """A template and a literal collide when the template can render to the literal, whatever its variables' values.
+
+    The two streams keep their own metadata directories, so only the file names can collide.
+    """
+    streams = copy.deepcopy(STREAMS)
+    output = _output("noise", "GLITCH")
+    output["file_name"] = f"E-H1_STRAIN_NOISE-{_START}-{_DURATION}.gwf"
+    streams["glitch"]["orchestration"]["noise"]["output"] = output
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(noise\) and 'glitch' \(noise\) can both write the same file"
+    ):
+        expand_streams(_multi_stream(streams))
+
+
+def test_a_named_file_in_another_stream_s_duty_cycle_directory_collides_only_if_the_names_can_meet():
+    """A duty cycle shares its directory with another stream's files only while their names cannot coincide."""
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["duty-cycle"] = {}
+    output = _output("duty-cycle", "GLITCH")
+    output["output_directory"] = "duty-cycle"
+    output["file_name"] = "duty-cycle-segments.json"
+    streams["glitch"]["orchestration"]["noise"]["output"] = output
+    with pytest.raises(
+        ValueError, match=r"Streams 'noise' \(duty-cycle\) and 'glitch' \(noise\) can both write the same file"
+    ):
+        expand_streams(_multi_stream(streams))
+    streams["glitch"]["orchestration"]["noise"]["output"] = {**output, "file_name": _output("x", "GLITCH")["file_name"]}
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
+def test_streams_may_share_an_output_directory_when_their_names_cannot_coincide():
+    """The documented layout: one output directory, each stream's files told apart by a literal tag."""
+    streams = copy.deepcopy(STREAMS)
+    for stream in streams.values():
+        section = stream["orchestration"].get("noise") or stream["orchestration"]["signal"]
+        section["output"]["output_directory"] = "shared"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
+def test_a_directory_that_cannot_be_resolved_is_refused_naming_its_stream():
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["globals"]["metadata-directory"] = "metadata/gl\x00itch"
+    with pytest.raises(ValueError, match=r"Stream 'glitch': the directory .* cannot be used"):
+        expand_streams(_multi_stream(streams))
 
 
 def test_a_metadata_directory_reached_through_a_symbolic_link_is_still_shared(tmp_path, monkeypatch):
@@ -317,6 +370,22 @@ def test_stream_options_that_cannot_apply_are_refused(tmp_path, monkeypatch):
         with pytest.raises(typer.Exit):
             _simulate_impl(**arguments, dry_run=True)
     assert not (tmp_path / "output").exists()
+
+
+def test_no_metadata_is_refused_for_a_multi_stream_file(tmp_path, monkeypatch, caplog):
+    """gwmock writes metadata records regardless, so --no-metadata would send every stream's to one directory."""
+    import typer
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "multi.yaml").write_text(yaml.safe_dump(_multi_stream()))
+    (tmp_path / "bbh.csv").write_text(_POPULATION)
+    for selection in (None, ["noise"]):
+        with pytest.raises(typer.Exit):
+            _simulate_impl("multi.yaml", streams=selection, metadata=False, dry_run=True)
+        assert "--no-metadata is refused" in caplog.text
+        caplog.clear()
+    _simulate_impl("multi.yaml", streams=["noise"], dry_run=True)
+    assert "--no-metadata is refused" not in caplog.text
 
 
 # ---------------------------------------------------------------- end to end

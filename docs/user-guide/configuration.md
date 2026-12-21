@@ -1132,9 +1132,10 @@ records the duty cycle four ways:
     writes with `--overwrite` or after resuming. A resumed run with no frames
     left to write leaves it as it is. Missing ones are missing outputs of the
     first frame, so resuming regenerates the run from its first frame. The
-    segment files have fixed names, so without `--overwrite` two runs can write
-    to one duty-cycle `output_directory` only if they write identical segment
-    files and their state-vector file names differ.
+    segment files have fixed names, so without `--overwrite` two separate runs
+    can write to one duty-cycle `output_directory` only if they write identical
+    segment files and their state-vector file names differ. Two streams of one
+    [multi-stream file](#several-streams-in-one-file) never share one.
 
 - **Observing flags** in the batch metadata: every injected signal with a merger
   time (`coa_time`) gets `observing: {<interferometer>: true | false}`, whether
@@ -1214,11 +1215,21 @@ Each stream runs exactly as the single-stream file it stands for:
 
 The whole file is checked when it is read, and an error names the stream it is
 in. The file is also refused when two streams would write the same metadata
-records (one `metadata-directory`: gwmock names its records by batch number),
-the same output files (one output directory and file name), or the same
-duty-cycle files (one duty-cycle directory: the segment lists have fixed names).
-Directories are compared after resolving `..`, `.` and symbolic links, so two
-spellings of one directory count as the same.
+records (one `metadata-directory`: gwmock names its records by batch number), or
+the same file in one directory. That covers frames and the duty cycle's files,
+including its segment lists, which have fixed names. Two file names collide when
+they can name one file, whatever values their template variables take:
+`{{ start_time }}`, `{{ duration }}` and `{{ counter }}` render to numbers,
+`{{ detectors }}` to an interferometer token, and any other variable to any
+name. So `E-{{ detectors }}_STRAIN_NOISE-{{ start_time }}-{{ duration }}.gwf`
+collides with `E-H1_STRAIN_NOISE-1000000000-8.gwf`, and streams sharing a
+directory are told apart by a literal tag such as `NOISE` or `BBH`. Directories
+are compared after resolving `..`, `.` and symbolic links, so two spellings of
+one directory count as the same.
+
+`--no-metadata` is refused for a multi-stream file: gwmock writes each run's
+metadata records regardless, and the flag would send every stream's to one
+directory, where they would overwrite each other.
 
 Streams run one after another, in the order the file lists them. A stream that
 fails stops the run; streams already finished keep their output, and the run is
