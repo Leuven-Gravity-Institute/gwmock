@@ -97,26 +97,49 @@ def _resolved(working_directory: str, directory: str) -> Path:
     return path if path.is_absolute() else Path(working_directory) / path
 
 
+#: The sections that write files, with the directory each falls back to when its output names none.
+_WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "duty-cycle"))
+
+#: Stands for every file in a directory: the duty cycle writes fixed names (the segment lists and the
+#: observing-segment files) beside its state vectors, so two duty-cycle sections may not share a directory.
+_WHOLE_DIRECTORY = "*"
+
+
 def _output_targets(config: Config) -> list[tuple[str, Path, str]]:
     """The (section, directory, file-name template) pairs a stream writes, resolved as gwmock resolves them.
 
-    The base is the working directory joined with ``output-directory`` (``output`` when unset); a
-    section's own relative ``output_directory`` is joined to it, an absolute one replaces it, and an
-    unset one is the section's name.
+    The base is the working directory joined with ``output-directory`` (``output`` when unset). Each
+    section's directory is then resolved by the orchestrator's own rule, so the check cannot drift
+    from where the files are written. A duty-cycle section claims its whole directory.
     """
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # noqa: PLC0415  # heavy; needed only here
+
     globals_config = config.globals
     base = _resolved(globals_config.working_directory or ".", globals_config.output_directory or "output")
     targets = []
-    for section_name in ("signal", "noise"):
-        section = getattr(config.orchestration, section_name)
+    for section_name, fallback in _WRITING_SECTIONS:
+        section = getattr(config.orchestration, section_name, None)
         if section is None:
             continue
-        configured = section.output.output_directory
-        directory = base / section_name if configured is None else base / Path(configured)
+        directory = AdapterOrchestrator._resolve_output_directory(base, section.output.output_directory, fallback)
+        if section_name == "duty_cycle":
+            targets.append(("duty-cycle", directory, _WHOLE_DIRECTORY))
+            continue
         file_names = section.output.file_name
         for file_name in [file_names] if isinstance(file_names, str) else list(file_names):
             targets.append((section_name, directory, str(file_name)))
     return targets
+
+
+def _same_directory_key(directory: Path) -> Path:
+    """One key per directory, however it is spelt.
+
+    Every stream runs from the same process directory, so two spellings name one directory when they
+    resolve to the same absolute path: ``metadata/../metadata/noise`` and ``metadata/noise``, a path
+    through a symbolic link and its target, or a relative and an absolute path. ``resolve`` does all
+    of these without requiring the directory to exist yet.
+    """
+    return directory.resolve(strict=False)
 
 
 def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
@@ -133,7 +156,7 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
         metadata_directory = _resolved(
             globals_config.working_directory or ".", globals_config.metadata_directory or "metadata"
         )
-        key = Path(metadata_directory.as_posix().rstrip("/"))
+        key = _same_directory_key(metadata_directory)
         if key in metadata_owner:
             raise ValueError(
                 f"Streams '{metadata_owner[key]}' and '{name}' share the metadata directory {metadata_directory}: "
@@ -142,10 +165,11 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
             )
         metadata_owner[key] = name
         for section, directory, file_name in _output_targets(config):
-            target = (Path(directory.as_posix().rstrip("/")), file_name)
+            target = (_same_directory_key(directory), file_name)
             if target in output_owner:
+                what = "duty-cycle files" if file_name == _WHOLE_DIRECTORY else repr(file_name)
                 raise ValueError(
-                    f"Streams '{output_owner[target]}' and '{name}' ({section}) both write {file_name!r} in "
+                    f"Streams '{output_owner[target]}' and '{name}' ({section}) both write {what} in "
                     f"{directory}, so one would overwrite the other's files. Give each stream its own output "
                     "directory or file name."
                 )

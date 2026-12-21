@@ -233,6 +233,62 @@ def test_streams_writing_the_same_files_are_refused():
         expand_streams(_multi_stream(streams))
 
 
+@pytest.mark.parametrize(
+    "alias",
+    ["metadata/../metadata/noise", "./metadata/noise", "metadata//noise", "{cwd}/metadata/noise"],
+    ids=["dot-dot", "dot", "double-slash", "absolute"],
+)
+def test_a_metadata_directory_spelt_another_way_is_still_shared(alias, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["globals"]["metadata-directory"] = alias.format(cwd=tmp_path)
+    with pytest.raises(ValueError, match="Streams 'noise' and 'glitch' share the metadata directory"):
+        expand_streams(_multi_stream(streams))
+
+
+@pytest.mark.parametrize(
+    "alias",
+    ["../output/noise", "./noise", "sub/../noise", "{cwd}/output/noise"],
+    ids=["dot-dot", "dot", "sub-dot-dot", "absolute"],
+)
+def test_an_output_directory_spelt_another_way_still_collides(alias, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["orchestration"]["noise"]["output"] = _output(alias.format(cwd=tmp_path), "NOISE")
+    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(noise\) both write"):
+        expand_streams(_multi_stream(streams))
+
+
+def test_streams_whose_duty_cycles_share_a_directory_are_refused():
+    """The duty cycle writes fixed names beside its state vectors, so two duty cycles in one directory collide.
+
+    Everything else about the two streams is distinct (metadata directories and strain outputs), so
+    the refusal can only come from the duty-cycle sections.
+    """
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["duty-cycle"] = {}
+    streams["glitch"]["orchestration"]["duty-cycle"] = {}
+    with pytest.raises(ValueError, match=r"Streams 'noise' and 'glitch' \(duty-cycle\) both write duty-cycle files"):
+        expand_streams(_multi_stream(streams))
+    streams["glitch"]["orchestration"]["duty-cycle"] = {
+        "output": {
+            "output_directory": "duty-cycle-glitch",
+            "file_name": "duty-cycle-{{ detectors }}-{{ counter }}.hdf5",
+        }
+    }
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
+def test_a_metadata_directory_reached_through_a_symbolic_link_is_still_shared(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "metadata" / "noise").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "metadata" / "noise", target_is_directory=True)
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["globals"]["metadata-directory"] = "link"
+    with pytest.raises(ValueError, match="Streams 'noise' and 'glitch' share the metadata directory"):
+        expand_streams(_multi_stream(streams))
+
+
 def test_an_ordinary_configuration_is_not_a_multi_stream_one_and_vice_versa(tmp_path):
     single = tmp_path / "single.yaml"
     single.write_text(yaml.safe_dump(_single_stream("noise")))

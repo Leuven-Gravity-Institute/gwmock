@@ -27,7 +27,7 @@ from gwmock.cli.seal import (
     seal_release,
     unseal_archive,
 )
-from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME, STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME
 from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
 from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.cli.utils.metadata import _extract_external_state, embed_metadata_record
@@ -174,6 +174,7 @@ class TestSealRefusals:
             "index.yaml",
             "simulation.checkpoint.json",
             "resource_usage_summary.json",
+            "resource_usage_summary.triangle-bbh.json",
             "signal_index.yaml.lock",
         ],
     )
@@ -192,6 +193,7 @@ class TestSealRefusals:
         assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME))
         assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME + INDEX_LOCK_SUFFIX))
         assert bookkeeping_reason(Path(RESOURCE_USAGE_SUMMARY_FILE_NAME))
+        assert bookkeeping_reason(Path(STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream="triangle-bbh")))
         # The checkpoint files the checkpoint manager writes.
         manager = CheckpointManager(tmp_path / "work")
         for path in (manager.checkpoint_file, manager.checkpoint_tmp, manager.checkpoint_backup):

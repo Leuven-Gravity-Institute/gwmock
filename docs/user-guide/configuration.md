@@ -72,7 +72,7 @@ several; without it, every stream runs, one after another:
 
 ```bash
 gwmock simulate mdc.yaml --stream triangle-noise
-gwmock simulate mdc.yaml --stream triangle-bbh --stream triangle-bns
+gwmock simulate mdc.yaml --stream triangle-noise --stream triangle-bbh
 ```
 
 Each stream can run as its own job from the same file and the same working
@@ -1214,8 +1214,17 @@ Each stream runs exactly as the single-stream file it stands for:
 
 The whole file is checked when it is read, and an error names the stream it is
 in. The file is also refused when two streams would write the same metadata
-records (one `metadata-directory`: gwmock names its records by batch number) or
-the same output files (one output directory and file name).
+records (one `metadata-directory`: gwmock names its records by batch number),
+the same output files (one output directory and file name), or the same
+duty-cycle files (one duty-cycle directory: the segment lists have fixed names).
+Directories are compared after resolving `..`, `.` and symbolic links, so two
+spellings of one directory count as the same.
+
+Streams run one after another, in the order the file lists them. A stream that
+fails stops the run; streams already finished keep their output, and the run is
+resumed by naming the remaining streams with `--stream`. Validate each stream
+against its own metadata directory:
+`gwmock validate <output directory> --metadata-paths <stream's metadata directory>`.
 
 A stream's frames and metadata are those of the same stream run from its own
 file. Its metadata record carries that stream's configuration, so a stream is
