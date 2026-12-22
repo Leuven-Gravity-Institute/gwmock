@@ -415,9 +415,9 @@ class _Job:
 def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
     """Work out the job of one configuration, or of one stream of a multi-stream one.
 
-    ``batch.chunks`` splits a signal stream into that many parts, unless its ``parallel`` is false. A stream that generates noise, or a
-    stochastic background, always runs as one job, whatever a shared ``batch`` section says: neither has events
-    to share out.
+    ``batch.chunks`` splits a signal stream into that many parts, unless its ``parallel`` is false. A stream
+    that generates noise, or a stochastic background, always runs as one job, whatever a shared ``batch``
+    section says: neither has events to share out.
     """
     import logging
 
