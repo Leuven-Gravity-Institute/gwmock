@@ -133,14 +133,19 @@ def _read_part_records(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
 
 
 def _configuration_key(record: Mapping[str, Any]) -> str:
-    """What must be the same in every part: the simulator arguments and the orchestration, without the part itself."""
+    """What must be the same in every part: the simulator arguments, the orchestration and where the files go."""
     config = record.get("config") or {}
     orchestration = json.loads(json.dumps(config.get("orchestration") or {}))
-    (orchestration.get("population") or {}).pop("part", None)
-    # Where the files go, and names rendered for each batch.
-    (orchestration.get("signal") or {}).pop("output", None)
-    arguments = (config.get("globals") or {}).get("simulator-arguments")
-    return json.dumps([arguments, orchestration], sort_keys=True)
+    part = (orchestration.get("population") or {}).pop("part")
+    # The names are rendered for each batch, so the configured ones are compared, and the directory is the part's.
+    output = orchestration["signal"]["output"]
+    output["file_name"] = record["population"]["part"]["file_name"]
+    label = part_label(PopulationPart(**part))
+    output["output_directory"] = str(_without_part(Path(output["output_directory"]) / "file", label).parent)
+    settings = config.get("globals") or {}
+    return json.dumps(
+        [settings.get("simulator-arguments"), settings.get("output-directory"), orchestration], sort_keys=True
+    )
 
 
 def _check_segments(label: str, parts: Mapping[int, Mapping[str, Any]]) -> None:
@@ -189,7 +194,8 @@ def _check_same_run(label: str, record: Mapping[str, Any], reference: tuple[str,
         )
     if _configuration_key(record) != _configuration_key(other):
         raise ValueError(
-            f"Parts {other_label} and {label} were run with different simulator arguments or orchestration settings. "
+            f"Parts {other_label} and {label} were run with different simulator arguments, orchestration settings or "
+            "output files. "
             "Run every part from the same configuration."
         )
 
@@ -221,6 +227,11 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
                 raise ValueError(f"{file} is not a record of part {index} of {count}, the directory it is in.")
             reference = reference or (directory.name, record)
             _check_same_run(directory.name, record, reference)
+            if part["segment"] in by_segment:
+                raise ValueError(
+                    f"Part {directory.name} has more than one record of segment {part['segment']}, {file} among them; "
+                    "its frame would be added twice. Remove the copy."
+                )
             by_segment[part["segment"]] = part
             versions.add(json.dumps([record.get("gwmock_version"), record.get("subpackage_versions")]))
             _add_outputs(split, file, record, directory.name)

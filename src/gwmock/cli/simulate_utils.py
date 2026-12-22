@@ -2925,6 +2925,27 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
+def _signal_directory(batch: SimulationBatch, output_directory: Path) -> Path:
+    """The directory the batch's signal frames are written to."""
+    return output_directory / (batch.simulator_config.signal.output.output_directory or "signal")
+
+
+def _mark_part_started(
+    checkpoint_manager: CheckpointManager,
+    directories: list[Path],
+    overwrite: bool,
+    plan_sha256: str,
+    versions: dict[str, str | None],
+) -> None:
+    """Record that a part has started, so that it resumes when it is stopped before its first batch is complete.
+
+    Only when its *directories*, which no other run writes to, hold no file or may be overwritten: what is found
+    there next time was then left by this run. Otherwise the files of an earlier run stay protected.
+    """
+    if overwrite or not any(path.is_file() for directory in directories for path in directory.rglob("*")):
+        checkpoint_manager.mark_started(plan_sha256, versions)
+
+
 def execute_plan(  # noqa: PLR0912, PLR0915
     plan: SimulationPlan,
     output_directory: Path,
@@ -3019,6 +3040,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     # sends every resume down the "outputs are missing" branch.
     loaded_batch_indices = set(checkpoint.get("completed_batch_indices") or [])
     resuming = bool(loaded_batch_indices)
+    # A part marks its start (`_mark_part_started`), so this is a run stopped before its first batch was complete.
+    stopped_in_first_batch = bool(checkpoint) and not resuming
     # Said on a resume, because that is when an unverifiable population can silently mix two catalogues:
     # the fingerprints match whatever the bytes were, so this check is the only signal the operator gets.
     report_unverified_inputs(referenced_populations, resuming)
@@ -3099,6 +3122,14 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             # names its own segment and carries the state before it, so there is nothing to leave out.
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
+            if is_part and not resuming and not stopped_in_first_batch:
+                _mark_part_started(
+                    checkpoint_manager,
+                    [metadata_directory, _signal_directory(batches[0], output_directory)],
+                    overwrite,
+                    plan_sha256,
+                    current_versions,
+                )
 
             # Process batches sequentially, maintaining state across them
             for batch_idx, batch in enumerate(batches):
@@ -3117,7 +3148,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                 # On resume, any output present for a batch we are about to run is an
                 # unverified leftover (orphan/partial) from the interrupted attempt, not
                 # user data, so allow overwriting it even without --overwrite.
-                batch_overwrite = overwrite or resuming
+                batch_overwrite = overwrite or resuming or stopped_in_first_batch
 
                 try:
                     logger.debug(

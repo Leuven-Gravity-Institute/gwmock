@@ -174,6 +174,7 @@ class PartSection(BaseModel):
         first_segment: Index of the first segment the part writes.
         last: Whether this is the last segment the part writes.
         population_sha256: Digest of the whole population as drawn, the same in every part.
+        file_name: The signal output's ``file_name`` as configured, before it is rendered for the batch.
     """
 
     index: int
@@ -183,6 +184,7 @@ class PartSection(BaseModel):
     first_segment: int
     last: bool
     population_sha256: str
+    file_name: str | list[str]
 
 
 class PopulationSection(BaseModel):

@@ -178,7 +178,7 @@ it gives the part's `index` and `count`, how many events it generates
 (`n_events`), the frame this record describes (`segment`, counted in the whole
 run), the first frame the part writes, whether this is its `last`, and
 `population_sha256`, a digest of the whole population that is the same in every
-part.
+part, and `file_name`, the output name as configured.
 
 `private_metadata` names the private details file written beside the record and
 the SHA-256 of its bytes. It is absent from a record written with the split

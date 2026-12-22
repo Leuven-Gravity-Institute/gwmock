@@ -787,7 +787,37 @@ class CheckpointManager:
             "config_sha256": config_sha256,
             "package_versions": dict(package_versions if package_versions is not None else _installed_versions()),
         }
+        self._write(checkpoint)
+        logger.debug(
+            "Checkpoint saved: batch_index=%d, completed=%d batches",
+            last_completed_batch_index,
+            len(completed_batch_indices),
+        )
 
+    def mark_started(self, config_sha256: str, package_versions: Mapping[str, str | None]) -> None:
+        """Save a checkpoint with no completed batch, before the first one of a run is written.
+
+        Files found with it were left by that interrupted run, so running it again may replace them. The caller
+        has made sure that there were none when it started.
+
+        Args:
+            config_sha256: Fingerprint of the run, as in :meth:`save_checkpoint`.
+            package_versions: The versions of the packages running it.
+
+        Raises:
+            OSError: If the checkpoint cannot be written.
+        """
+        self._write(
+            {
+                "completed_batch_indices": [],
+                "simulator_tails": {},
+                "config_sha256": config_sha256,
+                "package_versions": dict(package_versions),
+            }
+        )
+
+    def _write(self, checkpoint: Mapping[str, Any]) -> None:
+        """Replace the checkpoint file with *checkpoint*, keeping the one before as a backup."""
         # Write to temp file first (atomic write pattern)
         try:
             with self.checkpoint_tmp.open("w") as f:
@@ -805,12 +835,6 @@ class CheckpointManager:
 
             # Move temp to final checkpoint
             self.checkpoint_tmp.rename(self.checkpoint_file)
-
-            logger.debug(
-                "Checkpoint saved: batch_index=%d, completed=%d batches",
-                last_completed_batch_index,
-                len(completed_batch_indices),
-            )
         except OSError as e:
             logger.error("Failed to save checkpoint: %s", e)
             # Clean up temp file if it exists

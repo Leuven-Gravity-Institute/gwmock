@@ -66,8 +66,9 @@ def _slurm_submit_content(
     lines = [
         "#!/bin/bash",
         f"#SBATCH --job-name={job_name}",
-        f"#SBATCH --output={out_dir}/{log_name}.output",
-        f"#SBATCH --error={err_dir}/{log_name}.error",
+        # Slurm splits these lines at spaces as a shell would, unless they are quoted.
+        f"#SBATCH --output={shlex.quote(f'{out_dir}/{log_name}.output')}",
+        f"#SBATCH --error={shlex.quote(f'{err_dir}/{log_name}.error')}",
         # An array given under `batch.submit` replaces this one, to limit how many tasks run at once, say.
         *([] if parts is None or "array" in (submit_options or {}) else [f"#SBATCH --array=1-{parts}"]),
         "",
@@ -117,6 +118,8 @@ def _htcondor_submit_content(
 ) -> str:
     """Build the contents of an HTCondor submit description file, one process per part when there are parts."""
     log_name = job_name if parts is None else f"{job_name}-$(Process)"
+    # Paths are not quoted: HTCondor takes the rest of the line as the value, spaces included, and would take
+    # quotes as part of the path.
     lines = [
         "universe = vanilla",
         f"executable = {wrapper_path}",

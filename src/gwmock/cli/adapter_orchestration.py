@@ -1538,6 +1538,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             "first_segment": plan.first_segment,
             "last": self.part_ends_with(segment),
             "population_sha256": self._population_digest,
+            "file_name": self.orchestration_config.signal.output.file_name,
         }
 
     @cached_property

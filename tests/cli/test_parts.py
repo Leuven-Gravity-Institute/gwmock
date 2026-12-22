@@ -260,6 +260,41 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
 
 
 @pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("step", ["save_batch_metadata", "_checkpoint"])
+def test_a_part_stopped_in_its_first_frame_starts_again_by_itself(workspace, monkeypatch, step):
+    """Stopped once the frame is written and its record is not, or once both are and the checkpoint is not."""
+    config = _write("first.yaml", _config("first"))
+
+    class Stopped(BaseException):
+        pass
+
+    def stop(*_arguments, **_keywords):
+        raise Stopped
+
+    with monkeypatch.context() as patch:
+        if step == "_checkpoint":
+            patch.setattr(simulate_utils.CheckpointManager, "save_checkpoint", stop)
+        else:
+            patch.setattr(simulate_utils, step, stop)
+        with pytest.raises(Stopped):
+            CliRunner().invoke(app, ["simulate", config, "--part", "1/3"], catch_exceptions=False)
+    assert list(Path("output-first/signal/parts/0001-of-0003").glob("*.hdf5"))
+
+    for index in (1, 2, 3):
+        _run("simulate", config, "--part", f"{index}/3")
+    _run("merge", "--parts", "metadata-first")
+    _assert_same_frames(Path("output-first/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_finished_part_is_not_replaced_unless_asked(workspace, caplog):
+    """Asked twice: the refused run must not leave a mark that lets the next one through."""
+    for _ in range(2):
+        assert "already exists" in _fails(caplog, "simulate", "split.yaml", "--part", "1/3")
+    _run("simulate", "split.yaml", "--part", "1/3", "--overwrite")
+
+
+@pytest.mark.requires_lalsuite
 def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
     record = Path("metadata-split/parts/0002-of-0003")
     first = min(record.glob("*.metadata.json"), key=lambda file: json.loads(file.read_text())["batch_index"])
@@ -371,6 +406,11 @@ def _repeat_a_part(metadata: Path) -> None:
     shutil.copytree(metadata / "parts/0001-of-0003", metadata / "parts/0002-of-0003")
 
 
+def _repeat_a_record(metadata: Path) -> None:
+    record = next((metadata / "parts/0001-of-0003").glob("*.metadata.json"))
+    shutil.copy(record, record.with_name("copy.metadata.json"))
+
+
 def _remove_everything(metadata: Path) -> None:
     shutil.rmtree(metadata / "parts")
 
@@ -384,6 +424,7 @@ def _remove_everything(metadata: Path) -> None:
         (_remove_the_first_record, "has no record of segment"),
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
+        (_repeat_a_record, "more than one record of segment"),
         (_remove_everything, "holds no parts"),
     ],
 )
@@ -398,14 +439,21 @@ def test_a_set_of_parts_that_is_not_complete_is_refused_and_nothing_is_written(w
 
 @pytest.mark.requires_lalsuite
 def test_parts_of_another_population_or_configuration_are_refused(workspace):
-    config = _config("split")
-    config["orchestration"]["signal"]["minimum-frequency"] = 25
-    _run("simulate", _write("changed.yaml", config), "--part", "2/3", "--overwrite")
-    with pytest.raises(ValueError, match="different simulator arguments or orchestration"):
-        load_split_stream(Path("metadata-split"))
+    frequency, name = _config("split"), _config("split")
+    frequency["orchestration"]["signal"]["minimum-frequency"] = 25
+    output = name["orchestration"]["signal"]["output"]
+    output["file_name"] = f"other-{output['file_name']}"
+    for config in (frequency, name):
+        shutil.rmtree("output-split/signal/parts/0002-of-0003")
+        shutil.rmtree("metadata-split/parts/0002-of-0003")
+        _run("simulate", _write("changed.yaml", config), "--part", "2/3")
+        with pytest.raises(ValueError, match="different simulator arguments, orchestration settings or output files"):
+            load_split_stream(Path("metadata-split"))
 
     _population(Path("population.csv"), (*_COALESCENCES[:-1], 901.0))
-    _run("simulate", "split.yaml", "--part", "2/3", "--overwrite")
+    shutil.rmtree("output-split/signal/parts/0002-of-0003")
+    shutil.rmtree("metadata-split/parts/0002-of-0003")
+    _run("simulate", "split.yaml", "--part", "2/3")
     with pytest.raises(ValueError, match="drew different populations"):
         load_split_stream(Path("metadata-split"))
 
@@ -522,6 +570,24 @@ def test_batch_writes_a_job_per_stream_and_an_array_per_split_stream(tmp_path, m
         assert (submit / "mdc-noise.sub").read_text().splitlines()[-1] == "queue"
         assert _executed_command(submit / "mdc-bbh.sh", "6") == seventh  # processes are counted from 0
         assert _executed_command(submit / "mdc-noise.sh") == whole
+
+
+def test_a_working_directory_with_a_space_is_one_path_to_each_scheduler(tmp_path, monkeypatch):
+    """Slurm splits a directive at spaces unless they are quoted; HTCondor takes the line, quotes included."""
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["globals"]["working-directory"] = "work dir"
+    for scheduler in ("slurm", "htcondor"):
+        config["batch"] = {"scheduler": scheduler, "job-name": "job"}
+        _batch(Path(_write(f"{scheduler}.yaml", config)))
+
+    directory = tmp_path / "work dir"
+    script = (directory / "slurm/submit/job.submit").read_text().splitlines()
+    assert f"#SBATCH --output='{directory}/slurm/output/job.output'" in script
+    assert f"#SBATCH --error='{directory}/slurm/error/job.error'" in script
+    description = (directory / "htcondor/submit/job.sub").read_text().splitlines()
+    assert f"executable = {directory}/htcondor/submit/job.sh" in description
+    assert f"output = {directory}/htcondor/output/job.output" in description
 
 
 def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, monkeypatch):
