@@ -495,6 +495,16 @@ def _duty_cycle_output_records(
     return output_records
 
 
+def _signal_file_channels(simulator: Simulator, batch: SimulationBatch, file_count: int) -> list[list[str]]:
+    """The channels each of a batch's *file_count* signal files holds: one per detector, or all in a single file."""
+    channel = expand_template_variables(batch.simulator_config.signal.output.arguments.get("channel"), simulator)
+    if isinstance(channel, str):
+        channels = [channel] * len(cast(AdapterOrchestrator, simulator).detectors)
+    else:
+        channels = _flatten_to_strings(channel)
+    return [channels] if file_count == 1 else [channels[index : index + 1] for index in range(file_count)]
+
+
 def _build_output_records(
     simulator: Simulator,
     batch: SimulationBatch,
@@ -515,17 +525,15 @@ def _build_output_records(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
-            signal_channels = _flatten_to_strings(
-                expand_template_variables(batch.simulator_config.signal.output.arguments.get("channel"), simulator)
-            )
-            for index, output_file in enumerate(signal_files):
+            file_channels = _signal_file_channels(simulator, batch, len(signal_files))
+            for output_file, channels_in_file in zip(signal_files, file_channels, strict=True):
                 output_records.append(
                     _OutputArtifact(
                         output_file,
                         {
                             "kind": "signal",
                             "path": _to_path_string(output_file, working_directory),
-                            "channels": signal_channels[index : index + 1] if signal_channels else [],
+                            "channels": channels_in_file,
                             "t0": _to_plain_number(batch_data.signal_segment.start_time),
                             "duration": _to_plain_number(batch_data.signal_segment.duration),
                         },
@@ -2925,25 +2933,26 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
-def _signal_directory(batch: SimulationBatch, output_directory: Path) -> Path:
-    """The directory the batch's signal frames are written to."""
-    return output_directory / (batch.simulator_config.signal.output.output_directory or "signal")
+def _part_directories(batch: SimulationBatch, output_directory: Path, metadata_directory: Path) -> list[Path]:
+    """The directories a part of a split stream writes its records and frames to."""
+    signal = batch.simulator_config.signal
+    frames = [output_directory / (signal.output.output_directory or "signal")] if signal is not None else []
+    return [metadata_directory, *frames]
 
 
-def _mark_part_started(
-    checkpoint_manager: CheckpointManager,
-    directories: list[Path],
-    plan_sha256: str,
-    versions: dict[str, str | None],
-) -> None:
-    """Record that a part has started, so that it resumes when it is stopped before its first batch is complete.
+def _files_in(directories: list[Path]) -> bool:
+    """Whether any of *directories* holds a file, at any depth."""
+    return any(path.is_file() for directory in directories for path in directory.rglob("*"))
 
-    Only when its *directories*, which no other run writes to, hold no file: what is found there next time was
-    then left by this run. Otherwise the files of an earlier run stay protected, also from the next attempt of
-    one that was given --overwrite, which has to be given again.
-    """
-    if not any(path.is_file() for directory in directories for path in directory.rglob("*")):
-        checkpoint_manager.mark_started(plan_sha256, versions)
+
+def _require_one_channel_per_file(simulator: Simulator, batch: SimulationBatch) -> None:
+    """Refuse to split a stream whose files the merge could not add up, before anything is generated."""
+    files = _resolve_output_paths(batch.simulator_config.signal.output.file_name, simulator, Path())
+    if any(len(channels) != 1 for channels in _signal_file_channels(simulator, batch, len(files))):
+        raise ValueError(
+            "--part needs one file per detector, each with one named channel, because the parts are added up by "
+            "channel. Put '{{ detectors }}' in signal.output.file_name and in signal.output.arguments.channel."
+        )
 
 
 def execute_plan(  # noqa: PLR0912, PLR0915
@@ -3033,9 +3042,14 @@ def execute_plan(  # noqa: PLR0912, PLR0915
         referenced_populations,
         _resolved_projection_effects(plan),
     )
-    if checkpoint and not checkpoint.get("completed_batch_indices") and checkpoint.get("config_sha256") != plan_sha256:
-        # Only the mark of a part that started (`_mark_part_started`) under another configuration, which is what
-        # correcting one that failed at once looks like. No batch is skipped for it, so there is nothing to refuse.
+    if (
+        checkpoint
+        and not checkpoint.get("completed_batch_indices")
+        and checkpoint.get("config_sha256") != plan_sha256
+        and not _files_in(_part_directories(plan.batches[0], output_directory, metadata_directory))
+    ):
+        # Only the mark of a part that started (`mark_started`) under another configuration and wrote nothing,
+        # which is what correcting one that failed at once looks like. There is nothing to mix with.
         checkpoint = {}
     if checkpoint:
         require_matching_config(checkpoint.get("config_sha256"), plan_sha256, checkpoint_manager.checkpoint_file)
@@ -3044,7 +3058,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     # sends every resume down the "outputs are missing" branch.
     loaded_batch_indices = set(checkpoint.get("completed_batch_indices") or [])
     resuming = bool(loaded_batch_indices)
-    # A part marks its start (`_mark_part_started`), so this is a run stopped before its first batch was complete.
+    # A part marks its start (`mark_started`), so this is a run stopped before its first batch was complete.
     stopped_in_first_batch = bool(checkpoint) and not resuming
     # Said on a resume, because that is when an unverifiable population can silently mix two catalogues:
     # the fingerprints match whatever the bytes were, so this check is the only signal the operator gets.
@@ -3127,12 +3141,17 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
             if is_part and not resuming and not stopped_in_first_batch:
-                _mark_part_started(
-                    checkpoint_manager,
-                    [metadata_directory, _signal_directory(batches[0], output_directory)],
-                    plan_sha256,
-                    current_versions,
-                )
+                _require_one_channel_per_file(simulator, batches[0])
+                if _files_in([metadata_directory]) and not overwrite:
+                    raise FileExistsError(
+                        "This part already exists. Use --overwrite to generate it again; its records are in "
+                        f"{metadata_directory}."
+                    )
+                # Marked only when the part's directories hold no file: what is found there next time was then left
+                # by this run. Otherwise the files of an earlier run stay protected, also from the next attempt of
+                # one that was given --overwrite, which has to be given again.
+                if not _files_in(_part_directories(batches[0], output_directory, metadata_directory)):
+                    checkpoint_manager.mark_started(plan_sha256, current_versions)
 
             # Process batches sequentially, maintaining state across them
             for batch_idx, batch in enumerate(batches):

@@ -311,6 +311,57 @@ def test_a_part_that_failed_at_once_can_be_run_with_a_corrected_configuration(wo
 
 
 @pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("step", ["save_batch_metadata", "_checkpoint"])
+def test_two_configurations_do_not_mix_in_one_part(workspace, monkeypatch, caplog, step):
+    """The first stops with a frame written; the second would write files of other names beside it."""
+    owner = simulate_utils.CheckpointManager if step == "_checkpoint" else simulate_utils
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "save_checkpoint" if step == "_checkpoint" else step, _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", _write("a.yaml", _config("mixed")), "--part", "1/3"])
+    config = _config("mixed")
+    config["orchestration"]["signal"]["output"]["file_name"] = "other-{{ detectors }}-{{ start_time }}.hdf5"
+    before = {path: path.read_bytes() for path in Path().glob("*-mixed/**/*") if path.is_file()}
+    assert "configuration" in _fails(caplog, "simulate", _write("b.yaml", config), "--part", "1/3")
+    assert before == {path: path.read_bytes() for path in Path().glob("*-mixed/**/*") if path.is_file()}
+
+
+@pytest.mark.requires_lalsuite
+def test_a_finished_part_is_not_joined_by_files_of_another_name(workspace, caplog):
+    config = _config("split")
+    config["orchestration"]["signal"]["output"]["file_name"] = "other-{{ detectors }}-{{ start_time }}.hdf5"
+    assert "already exists" in _fails(caplog, "simulate", _write("other.yaml", config), "--part", "1/3")
+    assert not list(Path("output-split").rglob("other-*"))
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("change", ["one file", "no channel"])
+def test_files_that_could_not_be_added_up_are_refused_before_the_run(workspace, caplog, change):
+    config = _config("shared")
+    output = config["orchestration"]["signal"]["output"]
+    if change == "one file":
+        output["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
+    else:
+        del output["arguments"]
+    file = _write("shared.yaml", config)
+    assert "one file per detector" in _fails(caplog, "simulate", file, "--part", "1/3")
+    assert not list(Path().glob("output-shared/**/*.hdf5"))
+
+
+@pytest.mark.requires_lalsuite
+def test_the_record_names_every_channel_of_a_shared_file(workspace):
+    config = _config("shared")
+    config["orchestration"]["signal"]["output"]["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
+    _run("simulate", _write("shared.yaml", config))
+    record = json.loads(Path("metadata-shared/orchestration-0.metadata.json").read_text())
+    assert [output["channels"] for output in record["outputs"]] == [["E1:STRAIN", "E2:STRAIN"]]
+    assert set(read_hdf5(Path("output-shared/signal") / Path(record["outputs"][0]["path"]).name)) == {
+        "E1:STRAIN",
+        "E2:STRAIN",
+    }
+
+
+@pytest.mark.requires_lalsuite
 def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
     record = Path("metadata-split/parts/0002-of-0003")
     first = min(record.glob("*.metadata.json"), key=lambda file: json.loads(file.read_text())["batch_index"])
@@ -428,7 +479,8 @@ def _repeat_a_record(metadata: Path) -> None:
 
 
 def _drop_an_output(metadata: Path) -> None:
-    record = Path(metadata / "parts/0002-of-0003/orchestration-1.metadata.json")
+    """From the last segment, which only the last part reaches."""
+    record = Path(metadata / f"parts/0003-of-0003/orchestration-{_SEGMENTS - 1}.metadata.json")
     content = json.loads(record.read_text())
     content["outputs"].pop()
     record.write_text(json.dumps(content))
@@ -448,7 +500,7 @@ def _remove_everything(metadata: Path) -> None:
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
         (_repeat_a_record, "more than one record of segment"),
-        (_drop_an_output, "wrote different files for segment 1"),
+        (_drop_an_output, f"names 1 file\\(s\\) for segment {_SEGMENTS - 1}"),
         (_remove_everything, "holds no parts"),
     ],
 )

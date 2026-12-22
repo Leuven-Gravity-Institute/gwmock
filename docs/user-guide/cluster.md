@@ -251,10 +251,14 @@ How the split works:
   about one signal length per part. Choose fewer parts for very long signals: a
   1.4+1.3 solar mass binary from 2.5 Hz lasts about 18 hours, which is 32 frames
   of 2048 s.
+- **One file per detector.** The parts are added up by channel, so `file_name`
+  and `channel` must both name the detector. A stream that writes several
+  detectors to one file is refused before it starts.
 - **Files.** Part 3 of 400 writes in `parts/0003-of-0400` inside the stream's
   signal and metadata directories, and keeps its checkpoint in a directory of
-  its own. Run a stopped task again and it resumes. Delete the `parts`
-  directories once the merged frames are checked.
+  its own. Run a stopped task again and it resumes. A finished part is generated
+  again only with `--overwrite`. Delete the `parts` directories once the merged
+  frames are checked.
 - **Accuracy.** The merged frames equal those of the unsplit run to the rounding
   of the additions, about `1e-16` of the strain. With `execution: batched` the
   waveforms themselves depend slightly on which events are generated together,
