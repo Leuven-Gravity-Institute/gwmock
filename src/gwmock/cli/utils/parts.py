@@ -120,6 +120,22 @@ class SplitStream:
     count: int
     frames: dict[Path, tuple[str, list[tuple[Path, Path]]]] = field(default_factory=dict)
 
+    def check_frames(self, segment_files: Mapping[int, Mapping[str, frozenset[Path]]]) -> None:
+        """Refuse a set in which a part that reaches a segment does not add to every one of its frames.
+
+        Args:
+            segment_files: For each segment, the unsplit stream's files that each part, by its label, adds to.
+        """
+        for segment, files in sorted(segment_files.items()):
+            (label, expected), *others = files.items()
+            for other, found in others:
+                if found != expected:
+                    raise ValueError(
+                        f"Parts {label} and {other} wrote different files for segment {segment}: "
+                        f"{', '.join(map(str, sorted(expected)))} and {', '.join(map(str, sorted(found)))}. Run every "
+                        "part with the same output directory. Nothing was merged."
+                    )
+
 
 def _read_part_records(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
     records = []
@@ -219,6 +235,7 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
     missing = sorted(set(range(1, count + 1)) - set(directories))
     covered: set[int] = set()
     versions: set[str] = set()
+    segment_files: dict[int, dict[str, frozenset[Path]]] = {}
     for index, directory in directories.items():
         by_segment: dict[int, dict[str, Any]] = {}
         for file, record in _read_part_records(directory):
@@ -233,8 +250,10 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
                     "its frame would be added twice. Remove the copy."
                 )
             by_segment[part["segment"]] = part
+            segment_files.setdefault(part["segment"], {})[directory.name] = _add_outputs(
+                split, file, record, directory.name
+            )
             versions.add(json.dumps([record.get("gwmock_version"), record.get("subpackage_versions")]))
-            _add_outputs(split, file, record, directory.name)
         if by_segment:
             _check_segments(directory.name, by_segment)
             covered.update(by_segment)
@@ -248,13 +267,15 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
     uncovered = sorted(set(range(n_segments)) - covered)
     if uncovered:
         raise ValueError(f"No part wrote segment(s) {', '.join(map(str, uncovered))} of the run. Nothing was merged.")
+    split.check_frames(segment_files)
     if len(versions) > 1:
         logger.warning("The parts were made with different package versions: %s", "; ".join(sorted(versions)))
     return split
 
 
-def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], label: str) -> None:
-    """Add one record's output files to the frames of *split*."""
+def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], label: str) -> frozenset[Path]:
+    """Add one record's output files to the frames of *split*, and return which frames those are."""
+    frames = set()
     working_directory = Path(((record.get("config") or {}).get("globals") or {}).get("working-directory") or ".")
     for output in record.get("outputs") or []:
         path = Path(output["path"])
@@ -267,6 +288,8 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
         if channel != channels[0]:
             raise ValueError(f"{path} holds channel {channels[0]!r}, and other parts of {whole.name} hold {channel!r}.")
         sources.append((path, file))
+        frames.add(whole)
+    return frozenset(frames)
 
 
 def _without_part(path: Path, label: str) -> Path:

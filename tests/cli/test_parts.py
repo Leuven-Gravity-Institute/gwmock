@@ -218,18 +218,23 @@ def test_more_parts_than_events_leaves_parts_that_write_one_empty_frame(workspac
     _assert_same_frames(Path("output-many/signal"), _strain(Path("output-whole/signal")))
 
 
+class _Stopped(BaseException):
+    """The process is killed here."""
+
+
+def _stop(*_arguments: Any, **_keywords: Any) -> None:
+    raise _Stopped
+
+
 @pytest.mark.requires_lalsuite
 def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
     """Stopped with a signal still to be carried into the next frame, while another part is unfinished too."""
     config = _write("stopped.yaml", _config("stopped"))
     save = simulate_utils.save_batch_metadata
 
-    class Stopped(BaseException):
-        pass
-
     def stop_after_one(simulator, batch, *arguments, **keywords):
         if stop_after_one.saved == 1:
-            raise Stopped
+            raise _Stopped
         stop_after_one.saved += 1
         return save(simulator, batch, *arguments, **keywords)
 
@@ -237,7 +242,7 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
         stop_after_one.saved = 0
         with monkeypatch.context() as patch:
             patch.setattr(simulate_utils, "save_batch_metadata", stop_after_one)
-            with pytest.raises(Stopped):
+            with pytest.raises(_Stopped):
                 CliRunner().invoke(app, ["simulate", config, "--part", f"{index}/3"], catch_exceptions=False)
     checkpoints = sorted(path.parent.name for path in Path(".gwmock_checkpoints/parts").glob("*/*.json"))
     assert set(checkpoints) == {"0001-of-0003", "0002-of-0003"}
@@ -265,18 +270,12 @@ def test_a_part_stopped_in_its_first_frame_starts_again_by_itself(workspace, mon
     """Stopped once the frame is written and its record is not, or once both are and the checkpoint is not."""
     config = _write("first.yaml", _config("first"))
 
-    class Stopped(BaseException):
-        pass
-
-    def stop(*_arguments, **_keywords):
-        raise Stopped
-
     with monkeypatch.context() as patch:
         if step == "_checkpoint":
-            patch.setattr(simulate_utils.CheckpointManager, "save_checkpoint", stop)
+            patch.setattr(simulate_utils.CheckpointManager, "save_checkpoint", _stop)
         else:
-            patch.setattr(simulate_utils, step, stop)
-        with pytest.raises(Stopped):
+            patch.setattr(simulate_utils, step, _stop)
+        with pytest.raises(_Stopped):
             CliRunner().invoke(app, ["simulate", config, "--part", "1/3"], catch_exceptions=False)
     assert list(Path("output-first/signal/parts/0001-of-0003").glob("*.hdf5"))
 
@@ -287,11 +286,28 @@ def test_a_part_stopped_in_its_first_frame_starts_again_by_itself(workspace, mon
 
 
 @pytest.mark.requires_lalsuite
-def test_a_finished_part_is_not_replaced_unless_asked(workspace, caplog):
-    """Asked twice: the refused run must not leave a mark that lets the next one through."""
+def test_a_finished_part_is_not_replaced_unless_asked(workspace, monkeypatch, caplog):
+    """Neither a refused run nor one that was asked to and stopped at once lets the next run through."""
     for _ in range(2):
         assert "already exists" in _fails(caplog, "simulate", "split.yaml", "--part", "1/3")
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "process_batch", _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", "split.yaml", "--part", "1/3", "--overwrite"], catch_exceptions=False)
+    assert "already exists" in _fails(caplog, "simulate", "split.yaml", "--part", "1/3")
     _run("simulate", "split.yaml", "--part", "1/3", "--overwrite")
+
+
+@pytest.mark.requires_lalsuite
+def test_a_part_that_failed_at_once_can_be_run_with_a_corrected_configuration(workspace, monkeypatch):
+    config = _config("corrected")
+    config["orchestration"]["signal"]["minimum-frequency"] = 25
+    file = _write("corrected.yaml", config)
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "process_batch", _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", file, "--part", "1/3"], catch_exceptions=False)
+    _run("simulate", _write("corrected.yaml", _config("corrected")), "--part", "1/3")
 
 
 @pytest.mark.requires_lalsuite
@@ -411,6 +427,13 @@ def _repeat_a_record(metadata: Path) -> None:
     shutil.copy(record, record.with_name("copy.metadata.json"))
 
 
+def _drop_an_output(metadata: Path) -> None:
+    record = Path(metadata / "parts/0002-of-0003/orchestration-1.metadata.json")
+    content = json.loads(record.read_text())
+    content["outputs"].pop()
+    record.write_text(json.dumps(content))
+
+
 def _remove_everything(metadata: Path) -> None:
     shutil.rmtree(metadata / "parts")
 
@@ -425,6 +448,7 @@ def _remove_everything(metadata: Path) -> None:
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
         (_repeat_a_record, "more than one record of segment"),
+        (_drop_an_output, "wrote different files for segment 1"),
         (_remove_everything, "holds no parts"),
     ],
 )
@@ -456,6 +480,17 @@ def test_parts_of_another_population_or_configuration_are_refused(workspace):
     _run("simulate", "split.yaml", "--part", "2/3")
     with pytest.raises(ValueError, match="drew different populations"):
         load_split_stream(Path("metadata-split"))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog):
+    """Given on the command line, the directory is in no record's configuration."""
+    shutil.rmtree("output-split/signal/parts/0002-of-0003")
+    shutil.rmtree("metadata-split/parts/0002-of-0003")
+    _run("simulate", "split.yaml", "--part", "2/3", "--output-dir", "elsewhere")
+    assert "wrote different files" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+    assert not list(Path("elsewhere/signal").glob("*.hdf5"))
 
 
 @pytest.mark.requires_lalsuite

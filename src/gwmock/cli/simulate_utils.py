@@ -2933,16 +2933,16 @@ def _signal_directory(batch: SimulationBatch, output_directory: Path) -> Path:
 def _mark_part_started(
     checkpoint_manager: CheckpointManager,
     directories: list[Path],
-    overwrite: bool,
     plan_sha256: str,
     versions: dict[str, str | None],
 ) -> None:
     """Record that a part has started, so that it resumes when it is stopped before its first batch is complete.
 
-    Only when its *directories*, which no other run writes to, hold no file or may be overwritten: what is found
-    there next time was then left by this run. Otherwise the files of an earlier run stay protected.
+    Only when its *directories*, which no other run writes to, hold no file: what is found there next time was
+    then left by this run. Otherwise the files of an earlier run stay protected, also from the next attempt of
+    one that was given --overwrite, which has to be given again.
     """
-    if overwrite or not any(path.is_file() for directory in directories for path in directory.rglob("*")):
+    if not any(path.is_file() for directory in directories for path in directory.rglob("*")):
         checkpoint_manager.mark_started(plan_sha256, versions)
 
 
@@ -3033,6 +3033,10 @@ def execute_plan(  # noqa: PLR0912, PLR0915
         referenced_populations,
         _resolved_projection_effects(plan),
     )
+    if checkpoint and not checkpoint.get("completed_batch_indices") and checkpoint.get("config_sha256") != plan_sha256:
+        # Only the mark of a part that started (`_mark_part_started`) under another configuration, which is what
+        # correcting one that failed at once looks like. No batch is skipped for it, so there is nothing to refuse.
+        checkpoint = {}
     if checkpoint:
         require_matching_config(checkpoint.get("config_sha256"), plan_sha256, checkpoint_manager.checkpoint_file)
     # A set, matching what `get_completed_batch_indices` returned: it is compared against
@@ -3126,7 +3130,6 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                 _mark_part_started(
                     checkpoint_manager,
                     [metadata_directory, _signal_directory(batches[0], output_directory)],
-                    overwrite,
                     plan_sha256,
                     current_versions,
                 )
