@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from gwmock.cli.utils.config import Config, PopulationPart
-from gwmock.cli.utils.metadata import with_private_details
+from gwmock.cli.utils.metadata import with_private_details, withholds_record
 
 logger = logging.getLogger("gwmock")
 
@@ -131,10 +131,12 @@ class SplitStream:
         count: How many parts the stream was split into.
         frames: For each output file of the unsplit stream, by its path without the part's directories: the
             channels it holds, and the part files that add up to it with the record of each.
+        withholds_record: Whether any part's run was told not to embed its record in its files.
     """
 
     count: int
     frames: dict[Path, tuple[list[str], list[tuple[Path, Path]]]] = field(default_factory=dict)
+    withholds_record: bool = False
 
     def check_frames(self, segment_files: Mapping[int, Mapping[str, frozenset[Path]]]) -> None:
         """Refuse a set in which a part that reaches a segment does not add to every one of its frames.
@@ -266,6 +268,7 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
                     "its frame would be added twice. Remove the copy."
                 )
             by_segment[part["segment"]] = part
+            split.withholds_record = split.withholds_record or withholds_record(record)
             segment_files.setdefault(part["segment"], {})[directory.name] = _add_outputs(
                 split, file, record, directory.name
             )

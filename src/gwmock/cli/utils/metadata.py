@@ -29,6 +29,7 @@ import platform
 import re
 import secrets
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
@@ -1218,3 +1219,9 @@ def with_private_details(metadata_file: Path | str, metadata: dict[str, Any]) ->
     """
     private = load_private_metadata(metadata_file, metadata)
     return metadata if private is None else combine_metadata_records(metadata, private)
+
+
+def withholds_record(record: Mapping[str, Any]) -> bool:
+    """Whether the run of *record*, or of any source of a merged one, was told not to embed its record."""
+    settings = ((record.get("config") or {}).get("globals") or {}).get("metadata") or {}
+    return settings.get("embed") is False or any(map(withholds_record, (record.get("source_files") or {}).values()))

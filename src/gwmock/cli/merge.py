@@ -261,6 +261,7 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
         private_metadata_path,
         private_reference,
         split_metadata_record,
+        withholds_record,
         write_private_metadata,
     )
     from gwmock.strain_schema import declare_strain_schema
@@ -332,7 +333,7 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
             merged_metadata["source_files"][str(file_name)] = file_metadata
 
         if embed_metadata is None:
-            embed_metadata = not _withholds_record(merged_metadata)
+            embed_metadata = not withholds_record(merged_metadata)
 
         if author is None:
             author = getpass.getuser()
@@ -413,12 +414,6 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     else:
         typer.echo("No metadata provided for the source files.")
         typer.echo("No metadata file will be created for the merged file.")
-
-
-def _withholds_record(record: dict) -> bool:
-    """Whether the run of *record*, or of any source of a merged one, was told not to embed its record."""
-    settings = ((record.get("config") or {}).get("globals") or {}).get("metadata") or {}
-    return settings.get("embed") is False or any(map(_withholds_record, (record.get("source_files") or {}).values()))
 
 
 def _sum_channel(file_names: list[Path], channel: str) -> Any:
@@ -554,10 +549,15 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     replaced = sorted(str(target) for target in targets.values() if target.resolve() in part_files)
     if replaced:
         raise ValueError(f"The merge would replace a part's own file, {replaced[0]}. Choose another --output-dir.")
-    written = {*targets.values(), *records, *map(private_metadata_path, records)}
+    written = {*targets.values(), *records}
+    if options["split_metadata"]:
+        written.update(map(private_metadata_path, records))
     existing = sorted(str(path) for path in written if path.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")
+    if options["embed_metadata"] is None:
+        # One answer for the stream: a frame that the part told not to embed does not reach is released with the rest.
+        options = {**options, "embed_metadata": not split.withholds_record}
     typer.echo("Validating files...")
     for _, sources in split.frames.values():
         _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])

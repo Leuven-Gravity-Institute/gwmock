@@ -69,8 +69,12 @@ def _slurm_submit_content(
         # Slurm splits these lines at spaces as a shell would, unless they are quoted.
         f"#SBATCH --output={shlex.quote(f'{out_dir}/{log_name}.output')}",
         f"#SBATCH --error={shlex.quote(f'{err_dir}/{log_name}.error')}",
-        # An array given under `batch.submit` replaces this one, to limit how many tasks run at once, say.
-        *([] if parts is None or "array" in (submit_options or {}) else [f"#SBATCH --array=1-{parts}"]),
+        # An array given in the `batch` section replaces this one, to limit how many tasks run at once, say.
+        *(
+            []
+            if parts is None or "array" in {**resources, **(submit_options or {})}
+            else [f"#SBATCH --array=1-{parts}"]
+        ),
         "",
     ]
     for key, val in resources.items():
@@ -448,9 +452,14 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
         parts = None
     if parts is not None:
         config_for_part(config, PopulationPart(index=1, count=parts))  # refuses what cannot be split, before queueing
-    elif chunks is not None and chunks.enabled and "array" in (batch.submit or {}):
-        # The array is for the split. Kept, each of its tasks would run the whole stream.
-        batch = batch.model_copy(update={"submit": {key: val for key, val in batch.submit.items() if key != "array"}})
+    elif chunks is not None and chunks.enabled:
+        # An array is for the split. Kept, each of its tasks would run the whole stream.
+        batch = batch.model_copy(
+            update={
+                section: {key: val for key, val in (getattr(batch, section) or {}).items() if key != "array"}
+                for section in ("resources", "submit")
+            }
+        )
     # Absolute, so that the generated files stay valid whatever directory they are submitted from.
     working_directory = Path(config.globals.working_directory).resolve()
     return _Job(

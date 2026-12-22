@@ -338,7 +338,8 @@ run cannot silently write the layout its author meant to turn off.
 `gwmock merge` takes the same decisions through `--split-metadata` /
 `--no-split-metadata` and `--embed-metadata` / `--no-embed-metadata`. Without
 either of the last two, a merge embeds its record unless a run whose files it
-merges set `embed: false`.
+merges set `embed: false`. With `--parts`, one part that set it is enough for
+all the merged files.
 
 ### Orchestration
 

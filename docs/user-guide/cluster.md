@@ -227,7 +227,7 @@ streams:
 `gwmock batch` then writes an array of 400 tasks for this stream (`--array` for
 Slurm, `queue 400` for HTCondor). With `parallel: false` under `chunks` it
 writes one job for the whole stream instead, without an `array` given under
-`batch.submit`. Task `k` of the array runs
+`batch.submit` or `batch.resources`. Task `k` of the array runs
 
 ```bash
 gwmock simulate mdc.yaml --stream triangle-bns --part k/400

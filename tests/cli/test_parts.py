@@ -880,6 +880,10 @@ def test_the_records_of_merged_files_are_replaced_only_when_asked(workspace, cap
         record.unlink()  # which leaves the private details
     assert "--overwrite" in _fails(caplog, "merge", "--parts", "metadata-split")
     assert not list(Path("output-split/signal").glob("*.hdf5"))
+    private = {file: file.read_bytes() for file in Path("output-split/signal").glob("*.private.yaml")}
+    assert private
+    _run("merge", "--parts", "metadata-split", "--no-split-metadata")  # which writes no private details
+    assert {file: file.read_bytes() for file in Path("output-split/signal").glob("*.private.yaml")} == private
 
 
 @pytest.mark.requires_gwpy
@@ -898,6 +902,25 @@ def test_the_parts_of_a_run_that_embeds_no_record_are_merged_without_one(workspa
         frames = list(Path(metadata.replace("metadata", "output"), "signal").glob("*.hdf5"))
         assert len(frames) == 2 * _SEGMENTS
         assert {read_run_metadata(frame) is not None for frame in frames} == {embedded}
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_one_part_that_embeds_no_record_keeps_it_out_of_every_merged_file(workspace):
+    """Also out of the frames that this part does not reach."""
+    part = Path("metadata-split/parts/0001-of-0003")
+    written = set()
+    for file in part.glob("*.metadata.json"):
+        record = json.loads(file.read_text())
+        record["config"]["globals"]["metadata"] = {"embed": False}
+        file.write_text(json.dumps(record))
+        written |= {Path(output["path"]).name for output in record["outputs"]}
+
+    _run("merge", "--parts", "metadata-split")
+
+    frames = list(Path("output-split/signal").glob("*.hdf5"))
+    assert {frame.name for frame in frames} - written
+    assert not any(read_run_metadata(frame) for frame in frames)
 
 
 # --- gwmock batch ----------------------------------------------------------
@@ -1059,13 +1082,14 @@ def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypat
         assert "queue 9" not in text
 
 
-def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monkeypatch):
+@pytest.mark.parametrize("section", ["submit", "resources"])
+def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monkeypatch, section):
     """Both streams use one ``batch`` section. Each task of a noise array would write the same noise."""
     monkeypatch.chdir(tmp_path)
     config = _config()
     batch = {
         "job-name": "mdc",
-        "submit": {"array": "1-9%3", "time": "1:00"},
+        section: {"array": "1-9%3", "time": "1:00"},
         "chunks": {"enabled": True, "n-chunks": 9},
     }
     noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
@@ -1073,7 +1097,8 @@ def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monke
 
     _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "batch": batch, "streams": streams})))
 
-    assert "#SBATCH --array=1-9%3" in Path("slurm/submit/mdc-bbh.submit").read_text().splitlines()
+    split = Path("slurm/submit/mdc-bbh.submit").read_text().splitlines()
+    assert [line for line in split if "--array" in line] == ["#SBATCH --array=1-9%3"]
     script = Path("slurm/submit/mdc-noise.submit").read_text()
     assert "--array" not in script
     assert "#SBATCH --time=1:00" in script.splitlines()
