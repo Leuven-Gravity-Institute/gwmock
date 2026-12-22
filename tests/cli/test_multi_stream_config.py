@@ -566,8 +566,8 @@ def test_two_spellings_are_refused_in_arguments_gwmock_reads_as_one(section, map
     streams = copy.deepcopy({"noise": STREAMS["noise"], "bbh": STREAMS["bbh"]})
     stream = streams["bbh" if section == "signal" else "noise"]
     holder = stream.setdefault("globals", {}) if section == "globals" else stream["orchestration"][section]
-    holder[mapping] = {**holder.get(mapping, {}), "low-cutoff": 5, "low_cutoff": 9}
-    with pytest.raises(ValueError, match=rf"{mapping}: 'low-cutoff' and 'low_cutoff' are two spellings"):
+    holder[mapping] = {**holder.get(mapping, {}), "low-frequency-cutoff": 5, "low_frequency_cutoff": 9}
+    with pytest.raises(ValueError, match=rf"{mapping}: 'low-frequency-cutoff' and 'low_frequency_cutoff' are"):
         expand_streams(_multi_stream(streams))
 
 
@@ -627,14 +627,25 @@ def test_a_variable_used_twice_takes_one_value(template, fixed, meet, template_f
         assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
 
 
-def test_comparing_a_repeated_variable_with_a_long_name_stays_fast():
+@pytest.mark.parametrize(
+    ("template", "fixed", "loads"),
+    [
+        ("{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}-{{ counter }}.gwf", "1" * 240 + "-2.gwf", True),
+        # Too many ways to split the digits to try them all, so the pair is refused without an answer.
+        ("{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}" * 2 + ".gwf", "1" * 201 + ".gwf", False),
+    ],
+)
+def test_comparing_repeated_variables_with_a_long_name_stays_fast(template, fixed, loads):
     streams = copy.deepcopy({"noise": STREAMS["noise"], "glitch": STREAMS["glitch"]})
-    names = ["{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}-{{ counter }}.gwf", "1" * 240 + "-2.gwf"]
-    for stream, name in zip(streams.values(), names, strict=True):
+    for stream, name in zip(streams.values(), [template, fixed], strict=True):
         stream["orchestration"]["noise"]["output"].update(output_directory="shared", file_name=name)
     started = time.monotonic()
-    assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
-    # A fraction of a second; trying every split of the digits takes minutes.
+    if loads:
+        assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
+    else:
+        with pytest.raises(ValueError, match="can both write the same file"):
+            expand_streams(_multi_stream(streams))
+    # Under a second each; trying every split takes minutes.
     assert time.monotonic() - started < 10
 
 

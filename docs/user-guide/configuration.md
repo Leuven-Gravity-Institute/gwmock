@@ -1235,7 +1235,8 @@ symbolic links, so two spellings of one path count as the same. For that,
 the others belong in the file's own name. A variable used twice in one name
 takes one value in both places, so `{{ start_time }}-{{ start_time }}.gwf` never
 meets `1-2.gwf`; only between two names that both hold variables is each use
-compared on its own.
+compared on its own. A very long name with several repeated variables may be
+refused without an exact answer.
 
 `--output-dir` and `--metadata-dir` apply to one stream at a time, selected with
 `--stream`, and are refused when they would send it onto another stream's files.

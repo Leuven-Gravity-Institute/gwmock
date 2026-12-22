@@ -429,14 +429,24 @@ def _patterns_can_coincide(a: list[str | _Variable], b: list[str | _Variable]) -
     return False
 
 
+#: How many positions :func:`_can_render` tries before it stops; a long name with several repeated variables
+#: has far more, and an ordinary one far fewer.
+_MAX_POSITIONS = 100_000
+
+
 def _can_render(template: str, text: str) -> bool:
-    """Whether a template can render to *text* with each variable taking one value throughout."""
+    """Whether a template can render to *text* with each variable taking one value throughout.
+
+    After :data:`_MAX_POSITIONS` positions without an answer it says yes, which can only refuse too much.
+    """
     # Literals at even places, the variables between them at odd ones.
     parts = _TEMPLATE_VARIABLE.split(template)
 
     @functools.cache
     def fits(index: int, start: int, bound: frozenset[tuple[str, str]]) -> bool:
         """Whether ``parts[index:]`` can render to ``text[start:]``; *bound* holds the values used again."""
+        if fits.cache_info().misses > _MAX_POSITIONS:
+            return True
         if not text.startswith(parts[index], start):
             return False
         start += len(parts[index])
