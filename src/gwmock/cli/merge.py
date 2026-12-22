@@ -525,6 +525,11 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
     if len(set(targets.values())) < len(targets):
         raise ValueError("--output-dir would put files of the same name from different directories in one place.")
+    if len({target.with_suffix(".metadata.yaml") for target in targets.values()}) < len(targets):
+        raise ValueError(
+            "Two merged files whose names differ only in the extension would share one metadata record. Merge the "
+            "parts of a run whose output file names differ in more than that."
+        )
     # Everything is checked before anything is written, so a refusal leaves no half-merged stream behind.
     absent = [str(path) for _, sources in split.frames.values() for path, _ in sources if not path.is_file()]
     if absent:

@@ -7,10 +7,12 @@ import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
+from itertools import accumulate, repeat
 from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
+from astropy.units import Quantity
 from gwmock_data import TimeSeries as ChannelSeries
 from gwmock_noise import SimulationResult
 from gwmock_pop import GWPopSimulator
@@ -1463,6 +1465,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if self.part is None:
             raise ValueError("this run is not a part of a split stream")
         layout = self.segment_layout
+        epochs = self._written_epochs()
         if self._source_type == "cw":
             # Every source is present in every segment, so a part has fewer sources, not fewer segments.
             reaching = tuple(range(len(self._population_events)))
@@ -1470,7 +1473,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             reaching = tuple(
                 position
                 for position in self._full_placement_order()
-                if self._placement_key(position) < layout.end_time
+                if self._placement_key(position) < epochs[-1] + layout.duration
                 and not self._event_ended_before(self._population_events[position], layout.start_time)
             )
         bounds = [index * len(reaching) // self.part.count for index in range(self.part.count + 1)]
@@ -1482,7 +1485,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 return layout.count - 1
             start = self._placement_key(reaching[bounds[part_index - 1]])
             # The rule that claims an event for a segment: the first one ending after the event starts.
-            return next(index for index in range(layout.count) if start < layout.epoch(index) + layout.duration)
+            return next(index for index, epoch in enumerate(epochs) if start < epoch + layout.duration)
 
         index = self.part.index
         self._part_plan_cache = PartPlan(
@@ -1492,6 +1495,15 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         )
         return self._part_plan_cache
 
+    def _written_epochs(self) -> list[float]:
+        """The start time of every segment, added up as ``update_state`` does.
+
+        With a duration such as 0.2 s, ``segment_layout.epoch`` differs from these in the last bits. A part must
+        claim the same events for the same segments, and name its frames the same, as the unsplit run.
+        """
+        layout = self.segment_layout
+        return list(accumulate(repeat(layout.stride, layout.count - 1), initial=layout.start_time))
+
     def begin_part(self) -> int:
         """Move a fresh run of a part to the first segment it writes.
 
@@ -1500,10 +1512,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         """
         first = self._part_plan().first_segment
         self.counter = first
-        # Added up as `update_state` does: with a duration such as 0.2 s, `segment_layout.epoch` can differ in the
-        # last bit, and two parts would then name the same frame differently.
-        for _ in range(first):
-            self.start_time += self.duration + self.segment_gap
+        self.start_time = Quantity(self._written_epochs()[first], unit="s")
         return first
 
     def part_ends_with(self, segment_index: int) -> bool:

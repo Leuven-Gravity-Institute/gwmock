@@ -498,6 +498,31 @@ def test_parts_name_a_shared_frame_the_same_when_the_start_times_are_rounded(tmp
 
 
 @pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("boundary", [1000, 1001])
+def test_a_part_starts_in_the_frame_the_whole_run_gives_its_first_event(boundary, tmp_path, monkeypatch):
+    """The event starts between the end of a frame as the run adds it up and as start + index * 0.2.
+
+    1000 is a boundary inside the run and 1001 its end, up to which events belong to the run.
+    """
+    monkeypatch.chdir(tmp_path)
+    end = float(_START)
+    for _ in range(boundary):
+        end += 0.2
+    direct = _START + boundary * 0.2
+    assert end - direct > 2e-5
+    _population(Path("population.csv"), (5.0, (end + direct) / 2 - _START))
+    config = _config("fine")
+    config["globals"]["simulator-arguments"].update({"duration": 0.2, "total-duration": 1001 * 0.2})
+    config["orchestration"]["population"]["part"] = {"index": 2, "count": 2}
+    monkeypatch.setattr(AdapterOrchestrator, "_pre_coalescence_duration", lambda *_: 0.0)
+    checked = Config(**config)
+    part = AdapterOrchestrator.from_config(checked.orchestration, checked.globals.simulator_arguments)
+
+    assert part.begin_part() == boundary - 1
+    assert part.start_time.value < (end + direct) / 2 < part.end_time.value
+
+
+@pytest.mark.requires_lalsuite
 def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path, monkeypatch):
     """The second run is shorter, so it has no record of the last frames to replace the old one with."""
     monkeypatch.chdir(tmp_path)
@@ -551,6 +576,29 @@ def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
     assert len(again) == 2
     for name, strain in again.items():
         np.testing.assert_array_equal(strain, original[name])
+
+
+@pytest.mark.requires_lalsuite
+def test_records_of_different_parts_are_not_reproduced_together(workspace, caplog):
+    """One simulator reproduces them all, so the second record's saved state would be read against the first part."""
+    first, last = (Path(f"metadata-split/parts/000{index}-of-0003") for index in (1, 3))
+    records = [first / "orchestration-0.metadata.json", max(last.glob("*.metadata.json"))]
+    assert records[0].name != records[1].name
+    message = _fails(caplog, "simulate", *map(str, records), "--output-dir", "again")
+    assert "Reproduce one part at a time" in message
+    assert not Path("again").exists()
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_merged_files_that_would_share_a_metadata_record_are_refused(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"))
+    config = _config("stem")
+    config["orchestration"]["signal"]["output"]["file_name"] = ["{{ counter }}.h5", "{{ counter }}.hdf5"]
+    _run("simulate", _write("stem.yaml", config), "--part", "1/1")
+    assert "share one metadata record" in _fails(caplog, "merge", "--parts", "metadata-stem")
+    assert not list(Path("output-stem/signal").glob("*.*"))
 
 
 @pytest.mark.requires_gwpy
@@ -616,6 +664,14 @@ def test_a_run_whose_parts_could_not_add_up_is_refused(change, reason):
     whole = Config(**config)  # valid as it is; only splitting it is refused
     with pytest.raises(ValueError, match=reason):
         config_for_part(whole, PopulationPart(index=1, count=2))
+
+
+@pytest.mark.parametrize("suffix", ["npy", "NPY", "txt"])
+def test_an_output_format_that_cannot_be_merged_is_refused(suffix):
+    config = _config()
+    config["orchestration"]["signal"]["output"]["file_name"] = f"{{{{ detectors }}}}-{{{{ start_time }}}}.{suffix}"
+    with pytest.raises(ValueError, match=r"needs \.gwf or \.hdf5"):
+        config_for_part(Config(**config), PopulationPart(index=1, count=2))
 
 
 @pytest.mark.parametrize("name", ["../shared-{{ counter }}.hdf5", "a/../../shared.hdf5", "/shared.hdf5"])

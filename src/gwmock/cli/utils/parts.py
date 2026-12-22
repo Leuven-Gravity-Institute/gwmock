@@ -81,7 +81,8 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
 
     Raises:
         ValueError: If the configuration cannot be split: it generates noise, has no population, has a duty
-            cycle or no seed, names an output file outside its directory, or is itself a part.
+            cycle or no seed, names an output file outside its directory or one that cannot be merged, or is
+            itself a part.
     """
     orchestration = config.orchestration
     if orchestration.population is None or orchestration.signal is None:
@@ -99,6 +100,12 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
         raise ValueError(
             f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "
             "it; every part would write the same file. Put the directory in 'output-directory'."
+        )
+    unmergeable = [str(name) for name in names if Path(name).suffix.lower() in {".npy", ".txt"}]
+    if unmergeable:
+        raise ValueError(
+            f"--part needs .gwf or .hdf5 signal output: the parts are added up afterwards, and a file such as "
+            f"{unmergeable[0]!r} does not hold the channel and start time that needs."
         )
     # Through the model again, so that its checks see the part.
     payload = config.model_dump(by_alias=True, exclude_unset=True)
