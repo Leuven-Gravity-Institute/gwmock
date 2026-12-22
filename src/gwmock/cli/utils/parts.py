@@ -29,6 +29,9 @@ logger = logging.getLogger("gwmock")
 #: The directory, inside a stream's own ones, that holds its parts.
 PARTS_DIRECTORY = "parts"
 
+#: The endings of the files that ``gwmock merge`` reads and writes. It takes the format from the ending, as spelled here.
+_MERGEABLE = frozenset({".gwf", ".hdf5", ".h5"})
+
 _PART_OPTION = re.compile(r"(\d+)/(\d+)")
 _PART_LABEL = re.compile(r"(\d+)-of-(\d+)")
 
@@ -101,11 +104,11 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
             f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "
             "it; every part would write the same file. Put the directory in 'output-directory'."
         )
-    unmergeable = [str(name) for name in names if Path(name).suffix.lower() in {".npy", ".txt"}]
+    unmergeable = [str(name) for name in names if Path(name).suffix not in _MERGEABLE]
     if unmergeable:
         raise ValueError(
-            f"--part needs .gwf or .hdf5 signal output: the parts are added up afterwards, and a file such as "
-            f"{unmergeable[0]!r} does not hold the channel and start time that needs."
+            "--part needs signal output files that end in .gwf, .hdf5 or .h5, in lower case: the parts are added up "
+            f"afterwards, and 'gwmock merge' cannot do that with a file such as {unmergeable[0]!r}."
         )
     # Through the model again, so that its checks see the part.
     payload = config.model_dump(by_alias=True, exclude_unset=True)

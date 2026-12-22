@@ -201,8 +201,9 @@ and can run at the same time. The `batch` section at the top of the file applies
 to every stream; a stream with a `batch` section of its own uses that one
 instead, whole, so repeat the keys it needs. Two streams whose jobs would write
 the same submit file or log are refused. Log paths you set yourself under
-`batch.submit` are not checked: put something in them that differs between jobs,
-such as `%x` for Slurm or `$(Cluster)` for HTCondor.
+`batch.submit` are not checked. Put something in them that differs between jobs
+and between the tasks of an array, such as `%x-%a` for Slurm or
+`$(Cluster).$(Process)` for HTCondor.
 
 ### Split a signal stream into parts
 
@@ -266,8 +267,9 @@ How the split works:
   waveforms themselves depend slightly on which events are generated together,
   so frames shared by two parts differ by more: `5e-4` of the peak strain in a
   test with binary black holes.
-- **Format.** The signal output must be `.gwf` or `.hdf5`; `--part` is refused
-  for `.npy` and `.txt`, which cannot be merged.
+- **Format.** The signal output files must end in `.gwf`, `.hdf5` or `.h5`, in
+  lower case. `--part` is refused for any other ending, such as `.npy`, since
+  the parts could not be merged.
 - **Seed.** `globals.simulator-arguments.seed` must be set, so that every part
   draws the same population.
 

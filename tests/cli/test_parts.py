@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import typer
 import yaml
 from gwmock_data.io import read_hdf5
 from typer.testing import CliRunner
@@ -591,6 +592,18 @@ def test_records_of_different_parts_are_not_reproduced_together(workspace, caplo
 
 @pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
+def test_a_merge_does_not_replace_the_files_of_a_part(workspace, caplog):
+    directory = Path("output-split/signal/parts/0002-of-0003")
+    before = {file: file.read_bytes() for file in directory.iterdir()}
+    Path("link").symlink_to(directory.resolve())
+    for output in (str(directory), "link"):
+        message = _fails(caplog, "merge", "--parts", "metadata-split", "--output-dir", output, "--overwrite")
+        assert "replace a part's own file" in " ".join(message.split())
+    assert {file: file.read_bytes() for file in directory.iterdir()} == before
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
 def test_merged_files_that_would_share_a_metadata_record_are_refused(tmp_path, monkeypatch, caplog):
     monkeypatch.chdir(tmp_path)
     _population(Path("population.csv"))
@@ -666,11 +679,11 @@ def test_a_run_whose_parts_could_not_add_up_is_refused(change, reason):
         config_for_part(whole, PopulationPart(index=1, count=2))
 
 
-@pytest.mark.parametrize("suffix", ["npy", "NPY", "txt"])
+@pytest.mark.parametrize("suffix", ["npy", "txt", "csv", "GWF", "HDF5", "H5"])
 def test_an_output_format_that_cannot_be_merged_is_refused(suffix):
     config = _config()
     config["orchestration"]["signal"]["output"]["file_name"] = f"{{{{ detectors }}}}-{{{{ start_time }}}}.{suffix}"
-    with pytest.raises(ValueError, match=r"needs \.gwf or \.hdf5"):
+    with pytest.raises(ValueError, match=r"end in \.gwf, \.hdf5 or \.h5"):
         config_for_part(Config(**config), PopulationPart(index=1, count=2))
 
 
@@ -856,7 +869,7 @@ def test_merged_files_are_replaced_only_when_asked(workspace, caplog):
 # --- gwmock batch ----------------------------------------------------------
 
 
-def _batch(config: Path) -> None:
+def _batch(config: Path, **options: Any) -> None:
     _batch_command_impl(
         config=config,
         get=None,
@@ -866,9 +879,8 @@ def _batch(config: Path) -> None:
         cluster=None,
         time=None,
         extra_lines=None,
-        submit=False,
         output=Path("config.yaml"),
-        overwrite=False,
+        **{"submit": False, "overwrite": False, **options},
     )
 
 
@@ -1007,6 +1019,21 @@ def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks:
     if n_chunks:
         next(iter(streams.values()))["batch"]["chunks"] = {"enabled": True, "n-chunks": n_chunks}
     _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "streams": streams})))
+
+
+def test_a_refused_submission_says_which_jobs_were_submitted(tmp_path, monkeypatch, caplog):
+    """Submitting them all again would run the first job twice."""
+    monkeypatch.chdir(tmp_path)
+    _batch_two_streams({"a": "x", "b": "x", "c": "x"})
+    files = iter((0, 1))
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, next(files), "", "queue is full")
+    )
+    with pytest.raises(typer.Exit):
+        _batch(Path("jobs.yaml"), submit=True, overwrite=True)
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Already submitted: x-a." in messages
+    assert any(message.startswith("Not submitted: ") and message.endswith("x-c.submit.") for message in messages)
 
 
 def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatch):

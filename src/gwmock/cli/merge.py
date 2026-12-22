@@ -536,6 +536,10 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
         raise FileNotFoundError(
             f"{len(absent)} file(s) that the parts' records name are missing, such as {min(absent)}. Nothing was merged."
         )
+    part_files = {path.resolve() for _, sources in split.frames.values() for path, _ in sources}
+    replaced = sorted(str(target) for target in targets.values() if target.resolve() in part_files)
+    if replaced:
+        raise ValueError(f"The merge would replace a part's own file, {replaced[0]}. Choose another --output-dir.")
     existing = sorted(str(target) for target in targets.values() if target.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")

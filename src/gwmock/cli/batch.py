@@ -318,8 +318,15 @@ def _batch_command_impl(
     if not submit:
         logger.info("Job prepared. Use --submit to send it to the cluster.")
         return
-    for job in jobs:
-        _submit(job)
+    for index, job in enumerate(jobs):
+        try:
+            _submit(job)
+        except typer.Exit:
+            if index:
+                logger.error("Already submitted: %s.", ", ".join(done.name for done in jobs[:index]))
+            if jobs[index + 1 :]:
+                logger.error("Not submitted: %s.", ", ".join(str(left.submit_file) for left in jobs[index + 1 :]))
+            raise
 
 
 @dataclass(frozen=True)
