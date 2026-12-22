@@ -335,30 +335,67 @@ def test_a_finished_part_is_not_joined_by_files_of_another_name(workspace, caplo
 
 
 @pytest.mark.requires_lalsuite
-@pytest.mark.parametrize("change", ["one file", "no channel"])
-def test_files_that_could_not_be_added_up_are_refused_before_the_run(workspace, caplog, change):
+def test_a_file_the_part_did_not_write_is_not_replaced_when_it_starts_again(workspace, monkeypatch, caplog):
+    """Put where the first frame goes, after the part was stopped before writing it."""
+    config = _write("own.yaml", _config("own"))
+    frames = Path("output-own/signal/parts/0001-of-0003")
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "process_batch", _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", config, "--part", "1/3"], catch_exceptions=False)
+    first = _part_records(Path("metadata-split"))["0001-of-0003"][0]["outputs"][0]["path"]
+    frames.mkdir(parents=True, exist_ok=True)
+    (frames / Path(first).name).write_bytes(b"not a frame")
+    assert "already exists" in _fails(caplog, "simulate", config, "--part", "1/3")
+    assert (frames / Path(first).name).read_bytes() == b"not a frame"
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("step", ["save_batch_metadata", "_checkpoint"])
+def test_a_part_starts_again_beside_another_stream_s_files(workspace, monkeypatch, step):
+    """Two streams that write differently named files to one directory; the second stops in its first frame."""
+    second = _config("beside")
+    second["globals"]["output-directory"] = "output-split"
+    second["orchestration"]["signal"]["output"]["file_name"] = "beside-{{ detectors }}-{{ start_time }}.hdf5"
+    file = _write("beside.yaml", second)
+    owner = simulate_utils.CheckpointManager if step == "_checkpoint" else simulate_utils
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "save_checkpoint" if step == "_checkpoint" else step, _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", file, "--part", "1/3"], catch_exceptions=False)
+    assert list(Path("output-split/signal/parts/0001-of-0003").glob("beside-*"))
+    _run("simulate", file, "--part", "1/3")
+
+
+@pytest.mark.requires_lalsuite
+def test_files_that_could_not_be_added_up_are_refused_before_the_run(workspace, caplog):
     config = _config("shared")
-    output = config["orchestration"]["signal"]["output"]
-    if change == "one file":
-        output["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
-    else:
-        del output["arguments"]
+    config["orchestration"]["signal"]["output"]["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
     file = _write("shared.yaml", config)
     assert "one file per detector" in _fails(caplog, "simulate", file, "--part", "1/3")
     assert not list(Path().glob("output-shared/**/*.hdf5"))
 
 
 @pytest.mark.requires_lalsuite
-def test_the_record_names_every_channel_of_a_shared_file(workspace):
-    config = _config("shared")
-    config["orchestration"]["signal"]["output"]["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
-    _run("simulate", _write("shared.yaml", config))
-    record = json.loads(Path("metadata-shared/orchestration-0.metadata.json").read_text())
-    assert [output["channels"] for output in record["outputs"]] == [["E1:STRAIN", "E2:STRAIN"]]
-    assert set(read_hdf5(Path("output-shared/signal") / Path(record["outputs"][0]["path"]).name)) == {
-        "E1:STRAIN",
-        "E2:STRAIN",
-    }
+@pytest.mark.parametrize("shared", [True, False], ids=["one file", "a file per detector"])
+@pytest.mark.parametrize("channel", ["{{ detectors }}:STRAIN", "STRAIN", None])
+def test_the_record_names_the_channels_that_are_in_each_file(workspace, shared, channel):
+    config = _config("channels")
+    output = config["orchestration"]["signal"]["output"]
+    if shared:
+        output["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
+    if channel is None:
+        del output["arguments"]
+    else:
+        output["arguments"]["channel"] = channel
+    _run("simulate", _write("channels.yaml", config), *([] if shared else ["--part", "1/3"]))
+    records = [
+        json.loads(path.read_text()) for path in Path("metadata-channels").rglob("orchestration-*.metadata.json")
+    ]
+    outputs = [output for record in records for output in record["outputs"]]
+    assert outputs
+    for output in outputs:
+        assert output["channels"] == list(read_hdf5(Path(output["path"])))
 
 
 @pytest.mark.requires_lalsuite
@@ -486,6 +523,13 @@ def _drop_an_output(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
+def _drop_an_output_everywhere(metadata: Path) -> None:
+    for record in metadata.glob("parts/*/orchestration-*.metadata.json"):
+        content = json.loads(record.read_text())
+        content["outputs"].pop()
+        record.write_text(json.dumps(content))
+
+
 def _remove_everything(metadata: Path) -> None:
     shutil.rmtree(metadata / "parts")
 
@@ -500,7 +544,8 @@ def _remove_everything(metadata: Path) -> None:
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
         (_repeat_a_record, "more than one record of segment"),
-        (_drop_an_output, f"names 1 file\\(s\\) for segment {_SEGMENTS - 1}"),
+        (_drop_an_output, r"names 1 file\(s\) for the 2 detectors"),
+        (_drop_an_output_everywhere, r"names 1 file\(s\) for the 2 detectors"),
         (_remove_everything, "holds no parts"),
     ],
 )

@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from functools import cache
+from functools import cache, partial
 from importlib import import_module
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -495,16 +495,6 @@ def _duty_cycle_output_records(
     return output_records
 
 
-def _signal_file_channels(simulator: Simulator, batch: SimulationBatch, file_count: int) -> list[list[str]]:
-    """The channels each of a batch's *file_count* signal files holds: one per detector, or all in a single file."""
-    channel = expand_template_variables(batch.simulator_config.signal.output.arguments.get("channel"), simulator)
-    if isinstance(channel, str):
-        channels = [channel] * len(cast(AdapterOrchestrator, simulator).detectors)
-    else:
-        channels = _flatten_to_strings(channel)
-    return [channels] if file_count == 1 else [channels[index : index + 1] for index in range(file_count)]
-
-
 def _build_output_records(
     simulator: Simulator,
     batch: SimulationBatch,
@@ -525,7 +515,9 @@ def _build_output_records(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
-            file_channels = _signal_file_channels(simulator, batch, len(signal_files))
+            file_channels = cast(AdapterOrchestrator, simulator).signal_file_channels(
+                batch.simulator_config.signal.output.arguments.get("channel"), len(signal_files)
+            )
             for output_file, channels_in_file in zip(signal_files, file_channels, strict=True):
                 output_records.append(
                     _OutputArtifact(
@@ -2584,6 +2576,7 @@ def process_batch(
     batch: SimulationBatch,
     output_directory: Path,
     overwrite: bool,
+    first_files: _FirstFiles | None = None,
 ) -> list[Path]:
     """Process and save a single batch of generated data.
 
@@ -2619,6 +2612,8 @@ def process_batch(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
+            if first_files is not None:
+                overwrite = first_files.may_replace(signal_output_files) or overwrite
             simulator.save_data(
                 data=batch_data.signal_segment,
                 file_name=signal_output.file_name,
@@ -2933,26 +2928,45 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
-def _part_directories(batch: SimulationBatch, output_directory: Path, metadata_directory: Path) -> list[Path]:
-    """The directories a part of a split stream writes its records and frames to."""
-    signal = batch.simulator_config.signal
-    frames = [output_directory / (signal.output.output_directory or "signal")] if signal is not None else []
-    return [metadata_directory, *frames]
-
-
-def _files_in(directories: list[Path]) -> bool:
-    """Whether any of *directories* holds a file, at any depth."""
-    return any(path.is_file() for directory in directories for path in directory.rglob("*"))
-
-
-def _require_one_channel_per_file(simulator: Simulator, batch: SimulationBatch) -> None:
+def _require_one_channel_per_file(simulator: AdapterOrchestrator, batch: SimulationBatch) -> None:
     """Refuse to split a stream whose files the merge could not add up, before anything is generated."""
-    files = _resolve_output_paths(batch.simulator_config.signal.output.file_name, simulator, Path())
-    if any(len(channels) != 1 for channels in _signal_file_channels(simulator, batch, len(files))):
+    output = batch.simulator_config.signal.output
+    files = _resolve_output_paths(output.file_name, simulator, Path())
+    if any(len(names) != 1 for names in simulator.signal_file_channels(output.arguments.get("channel"), len(files))):
         raise ValueError(
-            "--part needs one file per detector, each with one named channel, because the parts are added up by "
-            "channel. Put '{{ detectors }}' in signal.output.file_name and in signal.output.arguments.channel."
+            "--part needs one file per detector, because the parts are added up by channel. Put '{{ detectors }}' in "
+            "signal.output.file_name."
         )
+
+
+class _FirstFiles:
+    """Tells the files that a part stopped in its first frame left from any other, so that only those are replaced.
+
+    A part has no completed batch to resume from until its first frame is written, recorded and in the checkpoint.
+    Just before writing it, the part names the files in a checkpoint of its own; run again, it finds them there.
+    """
+
+    def __init__(self, found: list[str], save: Callable[[list[Path]], None], recorded: bool) -> None:
+        """Initialize from the checkpoint found.
+
+        Args:
+            found: The files named in the checkpoint an earlier run of this part left.
+            save: Writes a checkpoint that names the given files.
+            recorded: Whether the part's metadata directory holds a record of an earlier run.
+        """
+        self._own = set(found)
+        self._save = save
+        self._recorded = recorded
+
+    def may_replace(self, files: list[Path]) -> bool:
+        """Whether *files* may be written over: none exists but those this part left. Called before writing them."""
+        if not {str(file.absolute()) for file in files if file.exists()} <= self._own:
+            return False
+        if self._own or not self._recorded:
+            # Not beside the records of an earlier run, which --overwrite has to be given for again.
+            self._save(files)
+            self._own = {str(file.absolute()) for file in files}
+        return True
 
 
 def execute_plan(  # noqa: PLR0912, PLR0915
@@ -3046,10 +3060,10 @@ def execute_plan(  # noqa: PLR0912, PLR0915
         checkpoint
         and not checkpoint.get("completed_batch_indices")
         and checkpoint.get("config_sha256") != plan_sha256
-        and not _files_in(_part_directories(plan.batches[0], output_directory, metadata_directory))
+        and not any(Path(file).exists() for file in checkpoint.get("first_files") or [])
     ):
-        # Only the mark of a part that started (`mark_started`) under another configuration and wrote nothing,
-        # which is what correcting one that failed at once looks like. There is nothing to mix with.
+        # Only the mark of a part that started (`mark_started`) under another configuration, and none of the files
+        # it was to write is there: nothing to mix with.
         checkpoint = {}
     if checkpoint:
         require_matching_config(checkpoint.get("config_sha256"), plan_sha256, checkpoint_manager.checkpoint_file)
@@ -3060,6 +3074,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     resuming = bool(loaded_batch_indices)
     # A part marks its start (`mark_started`), so this is a run stopped before its first batch was complete.
     stopped_in_first_batch = bool(checkpoint) and not resuming
+    first_files_found = checkpoint.get("first_files") or []
     # Said on a resume, because that is when an unverifiable population can silently mix two catalogues:
     # the fingerprints match whatever the bytes were, so this check is the only signal the operator gets.
     report_unverified_inputs(referenced_populations, resuming)
@@ -3140,18 +3155,20 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             # names its own segment and carries the state before it, so there is nothing to leave out.
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
-            if is_part and not resuming and not stopped_in_first_batch:
-                _require_one_channel_per_file(simulator, batches[0])
-                if _files_in([metadata_directory]) and not overwrite:
+            first_files = None
+            if is_part and not resuming:
+                _require_one_channel_per_file(cast(AdapterOrchestrator, simulator), batches[0])
+                recorded = any(metadata_directory.glob("*.metadata.json"))
+                if recorded and not stopped_in_first_batch and not overwrite:
                     raise FileExistsError(
                         "This part already exists. Use --overwrite to generate it again; its records are in "
                         f"{metadata_directory}."
                     )
-                # Marked only when the part's directories hold no file: what is found there next time was then left
-                # by this run. Otherwise the files of an earlier run stay protected, also from the next attempt of
-                # one that was given --overwrite, which has to be given again.
-                if not _files_in(_part_directories(batches[0], output_directory, metadata_directory)):
-                    checkpoint_manager.mark_started(plan_sha256, current_versions)
+                first_files = _FirstFiles(
+                    first_files_found,
+                    partial(checkpoint_manager.mark_started, plan_sha256, current_versions),
+                    recorded,
+                )
 
             # Process batches sequentially, maintaining state across them
             for batch_idx, batch in enumerate(batches):
@@ -3170,7 +3187,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                 # On resume, any output present for a batch we are about to run is an
                 # unverified leftover (orphan/partial) from the interrupted attempt, not
                 # user data, so allow overwriting it even without --overwrite.
-                batch_overwrite = overwrite or resuming or stopped_in_first_batch
+                batch_overwrite = overwrite or resuming
 
                 try:
                     logger.debug(
@@ -3229,6 +3246,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                         _output_directory=output_directory,
                         _pre_batch_state=pre_batch_state,
                         _overwrite=batch_overwrite,
+                        _first_files=first_files if batch.batch_index == first_batch_index else None,
                     ):
                         """Execute a single batch with state management."""
                         set_batch_context = getattr(_simulator, "set_batch_context", None)
@@ -3251,6 +3269,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                             batch=_batch,
                             output_directory=_output_directory,
                             overwrite=_overwrite,
+                            first_files=_first_files,
                         )
 
                         # Only save metadata if data save succeeded

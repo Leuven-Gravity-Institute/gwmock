@@ -2331,7 +2331,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if isinstance(file_name, list):
             file_name = np.asarray(file_name, dtype=object)
 
-        channel_names = self._resolve_signal_channels(data=data, channel_spec=kwargs.pop("channel", None))
+        channel_names = self._resolve_signal_channels(
+            count=data.num_of_channels, channel_spec=kwargs.pop("channel", None)
+        )
         if kwargs:
             unsupported = ", ".join(sorted(kwargs))
             raise DeterministicRefusalError(
@@ -2707,16 +2709,40 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     def _network_detector_names(network: Network) -> list[str]:
         return [detector if isinstance(detector, str) else detector.name for detector in network.detector_names]
 
-    def _resolve_signal_channels(self, *, data: TimeSeries, channel_spec: Any) -> list[str | None]:
+    def signal_file_channels(self, channel_spec: Any, file_count: int) -> list[list[str]]:
+        """The names of the series in each of a batch's signal files, as :meth:`_save_data` writes them.
+
+        Args:
+            channel_spec: The signal output's ``channel`` argument, or None.
+            file_count: How many files the batch writes: one per detector, or one for all of them.
+        """
+        channels = self._resolve_signal_channels(count=len(self.detectors), channel_spec=channel_spec)
+        if file_count == 1:
+            return [self._series_names(self.detectors, channels)]
+        return [
+            self._series_names([detector], [channel])
+            for detector, channel in zip(self.detectors, channels, strict=True)
+        ]
+
+    @staticmethod
+    def _series_names(detector_names: list[str], channel_names: list[str | None]) -> list[str]:
+        """The name of each series in one file: its channel or, without one, its detector; a repeated name gets both."""
+        names: list[str] = []
+        for detector_name, channel_name in zip(detector_names, channel_names, strict=True):
+            name = channel_name if channel_name is not None else detector_name
+            names.append(f"{name}__{detector_name}" if name in names else name)
+        return names
+
+    def _resolve_signal_channels(self, *, count: int, channel_spec: Any) -> list[str | None]:
         if channel_spec is None:
-            return [None] * data.num_of_channels
+            return [None] * count
 
         channel_value = expand_template_variables(channel_spec, self)
         if isinstance(channel_value, str):
-            return [channel_value] * data.num_of_channels
+            return [channel_value] * count
 
         channel_names = [str(channel) for channel in list(channel_value)]
-        if len(channel_names) != data.num_of_channels:
+        if len(channel_names) != count:
             raise DeterministicRefusalError("Length of channel list must match number of channels in data.")
         return channel_names
 
@@ -2734,16 +2760,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             raise DeterministicRefusalError("Signal detector, channel, and data selections must have matching lengths.")
 
         mapping = {}
-        effective_names = []
-        for detector_name, channel_name, index in zip(
-            active_detector_names, channel_names, active_indices, strict=True
+        effective_names = self._series_names(active_detector_names, channel_names)
+        for detector_name, effective_name, index in zip(
+            active_detector_names, effective_names, active_indices, strict=True
         ):
             series = data[index]
             if self.duty_cycle is not None and self.duty_cycle.mask_strain:
                 series = series.with_data(self.duty_cycle.mask(detector_name, series.value, series.times))
-            effective_name = channel_name if channel_name is not None else detector_name
-            if effective_name in mapping:
-                effective_name = f"{effective_name}__{detector_name}"
-            effective_names.append(effective_name)
             mapping[effective_name] = series
         return DetectorStrainStack.from_mapping(effective_names, mapping)

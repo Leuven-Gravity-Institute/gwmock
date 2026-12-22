@@ -123,20 +123,10 @@ class SplitStream:
     def check_frames(self, segment_files: Mapping[int, Mapping[str, frozenset[Path]]]) -> None:
         """Refuse a set in which a part that reaches a segment does not add to every one of its frames.
 
-        A segment that only one part reaches is compared by the number of its files, which is that of every other.
-
         Args:
             segment_files: For each segment, the unsplit stream's files that each part, by its label, adds to.
         """
-        per_segment = max(len(files) for parts in segment_files.values() for files in parts.values())
         for segment, files in sorted(segment_files.items()):
-            for label, found in files.items():
-                if len(found) != per_segment:
-                    raise ValueError(
-                        f"Part {label} names {len(found)} file(s) for segment {segment}, and other segments have "
-                        f"{per_segment}. Its record is incomplete; run the part again with --overwrite. Nothing was "
-                        "merged."
-                    )
             (label, expected), *others = files.items()
             for other, found in others:
                 if found != expected:
@@ -299,6 +289,12 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
             raise ValueError(f"{path} holds channel {channels[0]!r}, and other parts of {whole.name} hold {channel!r}.")
         sources.append((path, file))
         frames.add(whole)
+    detectors = record["signal"]["detector_network"]
+    if len(frames) != len(detectors):
+        raise ValueError(
+            f"{file} names {len(frames)} file(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
+            "is incomplete; run the part again with --overwrite. Nothing was merged."
+        )
     return frozenset(frames)
 
 

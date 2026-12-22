@@ -794,15 +794,18 @@ class CheckpointManager:
             len(completed_batch_indices),
         )
 
-    def mark_started(self, config_sha256: str, package_versions: Mapping[str, str | None]) -> None:
+    def mark_started(
+        self, config_sha256: str, package_versions: Mapping[str, str | None], files: Iterable[Path]
+    ) -> None:
         """Save a checkpoint with no completed batch, before the first one of a run is written.
 
-        Files found with it were left by that interrupted run, so running it again may replace them. The caller
-        has made sure that there were none when it started.
+        It names the files the run is about to write, none of which existed. Found again, they were left by that
+        interrupted run, so running it again may replace them, and no others.
 
         Args:
             config_sha256: Fingerprint of the run, as in :meth:`save_checkpoint`.
             package_versions: The versions of the packages running it.
+            files: The first batch's output files.
 
         Raises:
             OSError: If the checkpoint cannot be written.
@@ -810,6 +813,7 @@ class CheckpointManager:
         self._write(
             {
                 "completed_batch_indices": [],
+                "first_files": sorted(str(file.absolute()) for file in files),
                 "simulator_tails": {},
                 "config_sha256": config_sha256,
                 "package_versions": dict(package_versions),
