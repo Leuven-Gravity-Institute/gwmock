@@ -54,7 +54,7 @@ def bookkeeping_patterns() -> tuple[str, ...]:
         ``fnmatch`` patterns matched against a file's name.
     """
     # Imported here: ``gwmock --help`` and every other command import this module at start-up.
-    from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+    from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME, STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME
     from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
     from gwmock.cli.utils.checkpoint import CHECKPOINT_FILE_NAME
     from gwmock.cli.utils.metadata import STATE_FILE_INFIX
@@ -70,6 +70,7 @@ def bookkeeping_patterns() -> tuple[str, ...]:
         *(spec.index_file_name for spec in TRUTH_INDEXES),
         f"{CHECKPOINT_FILE_NAME}*",
         RESOURCE_USAGE_SUMMARY_FILE_NAME,
+        STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream="*"),
         f"*{INDEX_LOCK_SUFFIX}",
         "*.tmp",
     )
@@ -198,7 +199,7 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
 
 def _looks_like_gwmock_config(path: Path) -> bool:
     # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
-    # mapping with an ``orchestration`` section. A NUL byte marks a binary data file, skipped unparsed.
+    # mapping with an ``orchestration`` section, its own or a stream's. A NUL byte marks a binary data file, skipped unparsed.
     if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
         return False  # refused by `unchecked_text_reason` unless explicitly allowed
     data = path.read_bytes()
@@ -210,7 +211,11 @@ def _looks_like_gwmock_config(path: Path) -> bool:
         document = yaml.safe_load(data.decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError):
         return False
-    return isinstance(document, dict) and "orchestration" in document
+    if not isinstance(document, dict):
+        return False
+    streams = document.get("streams")
+    sections = [document, *(streams.values() if isinstance(streams, dict) else ())]
+    return any(isinstance(section, dict) and "orchestration" in section for section in sections)
 
 
 def unchecked_text_reason(path: Path) -> str | None:

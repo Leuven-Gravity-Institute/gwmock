@@ -11,6 +11,8 @@ import typer
 
 #: The resource-usage summary a run writes into its working directory.
 RESOURCE_USAGE_SUMMARY_FILE_NAME = "resource_usage_summary.json"
+#: The summary one stream of a multi-stream configuration writes (``{stream}`` is its name).
+STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME = "resource_usage_summary.{stream}.json"
 
 
 def _resolve_recorded_environment(config_file_names_list: list[str]) -> dict | None:
@@ -141,6 +143,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     email: str | None = None,
     dry_run: bool = False,
     isolate: bool = False,
+    streams: list[str] | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -161,6 +164,8 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         author: Author name for metadata
         email: Author email for metadata
         dry_run: If True, only validate the plan without executing.
+        isolate: Reproduction mode: re-run inside the recorded environment.
+        streams: Names of the streams to run from a multi-stream configuration; all when empty.
 
     Returns:
         None
@@ -175,6 +180,11 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     from gwmock.cli.utils.config import (  # pylint: disable=import-outside-toplevel
         load_config,
         require_population_path_found,
+    )
+    from gwmock.cli.utils.streams import (  # pylint: disable=import-outside-toplevel
+        load_streams,
+        refuse_override_into_sibling,
+        select_streams,
     )
     from gwmock.cli.utils.simulation_plan import (  # pylint: disable=import-outside-toplevel
         create_plan_from_config,
@@ -206,7 +216,81 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
             # Multiple arguments: must be metadata files
             is_metadata = True
 
+        # ===== Run one plan (the same for a reproduction, a configuration and each stream) =====
+        def _run(plan, *, is_metadata: bool, stream: str | None) -> None:
+            """Validate and execute one plan: a reproduction, a configuration, or one stream of one."""
+            # ===== Determine output directories (same logic for both modes) =====
+            # Get reference config from first batch
+            if not plan.batches:
+                raise ValueError("No batches found in simulation plan")
+
+            first_batch = plan.batches[0]
+            globals_cfg = first_batch.globals_config
+            working_dir = Path(globals_cfg.working_directory or ".")  # pylint: disable=no-member
+            output_dir_config = globals_cfg.output_directory or "output"  # pylint: disable=no-member
+
+            # Handle absolute vs relative paths
+            config_output_dir = (
+                Path(output_dir_config) if Path(output_dir_config).is_absolute() else working_dir / output_dir_config
+            )
+            final_output_dir = Path(output_dir) if output_dir else config_output_dir
+
+            # Metadata directory only used in config mode (fresh simulation)
+            final_metadata_dir = None
+            if not is_metadata and metadata:
+                metadata_dir_config = globals_cfg.metadata_directory or "metadata"  # pylint: disable=no-member
+                config_metadata_dir = (
+                    Path(metadata_dir_config)
+                    if Path(metadata_dir_config).is_absolute()
+                    else working_dir / metadata_dir_config
+                )
+                final_metadata_dir = Path(metadata_dir) if metadata_dir else config_metadata_dir
+
+            logger.debug("Output directory: %s", final_output_dir)
+            if final_metadata_dir:
+                logger.debug("Metadata directory: %s", final_metadata_dir)
+
+            # ===== Validate and execute plan =====
+            validate_plan(plan)
+            logger.info("Simulation plan validation passed")
+
+            if dry_run:
+                logger.info("Dry run mode: Simulation plan validated but not executed")
+                return
+
+            resource_monitor = ResourceMonitor()
+
+            with resource_monitor.measure():
+                execute_plan(
+                    plan=plan,
+                    output_directory=final_output_dir,
+                    metadata_directory=final_metadata_dir or Path("metadata"),
+                    overwrite=overwrite,
+                    ignore_checkpoint=ignore_checkpoint,
+                    allow_version_change=allow_version_change,
+                    max_retries=3,
+                )
+
+            resource_monitor.log_summary(logger)
+
+            # Write the resource usage summary to a json file.
+            resource_file = working_dir / (
+                RESOURCE_USAGE_SUMMARY_FILE_NAME
+                if stream is None
+                else STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream=stream)
+            )
+            resource_monitor.save_metrics(resource_file, overwrite=True)
+
+            logger.info(
+                "Simulation%s completed successfully. Output written to %s",
+                "" if stream is None else f" of stream '{stream}'",
+                final_output_dir,
+            )
+
         # ===== Create plan (unified approach: both modes create same data structure) =====
+        if streams and is_metadata:
+            raise ValueError("--stream selects streams of a configuration file; it does not apply to metadata files.")
+
         if is_metadata:
             logger.info("Reproduction mode: %d metadata file(s)", len(config_file_names_list))
 
@@ -245,75 +329,52 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                 len(config_file_names_list),
                 plan.total_batches,
             )
+            _run(plan, is_metadata=True, stream=None)
         else:
             logger.info("Config mode: %s", config_file_names_list[0])
             config_path = Path(config_file_names_list[0])
-            config = load_config(file_name=config_path)
+            stream_configs = load_streams(config_path)
+            if stream_configs is None:
+                if streams:
+                    raise ValueError(f"--stream was given, but {config_path} declares no streams.")
+                runs = [(None, load_config(file_name=config_path))]
+            else:
+                if not metadata:
+                    # gwmock writes the records regardless (resume reads them), so the flag only moves them
+                    # to one fallback directory, where every stream's would overwrite the others'.
+                    raise ValueError(
+                        f"{config_path} declares several streams, so --no-metadata is refused: gwmock still "
+                        "writes each run's metadata records, and every stream's would land in one directory "
+                        "and overwrite the others'. Run without --no-metadata; each stream then writes to its "
+                        "own 'metadata-directory'."
+                    )
+                selected = select_streams(stream_configs, streams)
+                if len(selected) > 1 and (output_dir or metadata_dir):
+                    raise ValueError(
+                        "--output-dir and --metadata-dir would send every selected stream to the same place; "
+                        "select one stream with --stream, or set each stream's directories in the file."
+                    )
+                if output_dir or metadata_dir:
+                    refuse_override_into_sibling(stream_configs, next(iter(selected)), output_dir, metadata_dir)
+                logger.info("Running %d of %d stream(s): %s", len(selected), len(stream_configs), ", ".join(selected))
+                runs = list(selected.items())
             logger.debug("Configuration loaded successfully from %s", config_file_names_list[0])
-            require_population_path_found(config, config_path)
-
-            plan = create_plan_from_config(config, checkpoint_dir, author=author, email=email, config_file=config_path)
-            logger.info("Created simulation plan with %d batches", plan.total_batches)
-
-        # ===== Determine output directories (same logic for both modes) =====
-        # Get reference config from first batch
-        if not plan.batches:
-            raise ValueError("No batches found in simulation plan")
-
-        first_batch = plan.batches[0]
-        globals_cfg = first_batch.globals_config
-        working_dir = Path(globals_cfg.working_directory or ".")  # pylint: disable=no-member
-        output_dir_config = globals_cfg.output_directory or "output"  # pylint: disable=no-member
-
-        # Handle absolute vs relative paths
-        config_output_dir = (
-            Path(output_dir_config) if Path(output_dir_config).is_absolute() else working_dir / output_dir_config
-        )
-        final_output_dir = Path(output_dir) if output_dir else config_output_dir
-
-        # Metadata directory only used in config mode (fresh simulation)
-        final_metadata_dir = None
-        if not is_metadata and metadata:
-            metadata_dir_config = globals_cfg.metadata_directory or "metadata"  # pylint: disable=no-member
-            config_metadata_dir = (
-                Path(metadata_dir_config)
-                if Path(metadata_dir_config).is_absolute()
-                else working_dir / metadata_dir_config
-            )
-            final_metadata_dir = Path(metadata_dir) if metadata_dir else config_metadata_dir
-
-        logger.debug("Output directory: %s", final_output_dir)
-        if final_metadata_dir:
-            logger.debug("Metadata directory: %s", final_metadata_dir)
-
-        # ===== Validate and execute plan =====
-        validate_plan(plan)
-        logger.info("Simulation plan validation passed")
-
-        if dry_run:
-            logger.info("Dry run mode: Simulation plan validated but not executed")
-            return
-
-        resource_monitor = ResourceMonitor()
-
-        with resource_monitor.measure():
-            execute_plan(
-                plan=plan,
-                output_directory=final_output_dir,
-                metadata_directory=final_metadata_dir or Path("metadata"),
-                overwrite=overwrite,
-                ignore_checkpoint=ignore_checkpoint,
-                allow_version_change=allow_version_change,
-                max_retries=3,
-            )
-
-        resource_monitor.log_summary(logger)
-
-        # Write the resource usage summary to a json file.
-        resource_file = working_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
-        resource_monitor.save_metrics(resource_file, overwrite=True)
-
-        logger.info("Simulation completed successfully. Output written to %s", final_output_dir)
+            for stream, config in runs:
+                require_population_path_found(config, config_path)
+                # One checkpoint per stream: a checkpoint holds one run, so streams run as parallel jobs
+                # from one directory, or one after another, must not share it. They sit under "streams", so
+                # no stream's name can be that of a directory an ordinary run keeps (its "tails").
+                stream_checkpoint_dir = checkpoint_dir if stream is None else checkpoint_dir / "streams" / stream
+                stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                plan = create_plan_from_config(
+                    config, stream_checkpoint_dir, author=author, email=email, config_file=config_path
+                )
+                logger.info(
+                    "Created simulation plan%s with %d batches",
+                    "" if stream is None else f" for stream '{stream}'",
+                    plan.total_batches,
+                )
+                _run(plan, is_metadata=False, stream=stream)
 
     except Exception as e:
         logger.error("Simulation failed: %s", str(e), exc_info=True)
@@ -369,6 +430,14 @@ def simulate_command(
             "isolated (uv) virtualenv and re-run inside it for exact-dependency reproducibility.",
         ),
     ] = False,
+    stream: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--stream",
+            help="Run only this stream of a multi-stream configuration (repeat for several). "
+            "Without it, every stream runs, one after another.",
+        ),
+    ] = None,
 ) -> None:
     """Generate gravitational wave simulation data using specified simulators.
 
@@ -416,4 +485,5 @@ def simulate_command(
         email=email,
         dry_run=dry_run,
         isolate=isolate,
+        streams=stream,
     )

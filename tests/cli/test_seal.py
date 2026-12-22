@@ -27,7 +27,7 @@ from gwmock.cli.seal import (
     seal_release,
     unseal_archive,
 )
-from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME
+from gwmock.cli.simulate import RESOURCE_USAGE_SUMMARY_FILE_NAME, STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME
 from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, METADATA_INDEX_FILE_NAME
 from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.cli.utils.metadata import _extract_external_state, embed_metadata_record
@@ -174,6 +174,7 @@ class TestSealRefusals:
             "index.yaml",
             "simulation.checkpoint.json",
             "resource_usage_summary.json",
+            "resource_usage_summary.triangle-bbh.json",
             "signal_index.yaml.lock",
         ],
     )
@@ -192,6 +193,7 @@ class TestSealRefusals:
         assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME))
         assert bookkeeping_reason(Path(METADATA_INDEX_FILE_NAME + INDEX_LOCK_SUFFIX))
         assert bookkeeping_reason(Path(RESOURCE_USAGE_SUMMARY_FILE_NAME))
+        assert bookkeeping_reason(Path(STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream="triangle-bbh")))
         # The checkpoint files the checkpoint manager writes.
         manager = CheckpointManager(tmp_path / "work")
         for path in (manager.checkpoint_file, manager.checkpoint_tmp, manager.checkpoint_backup):
@@ -214,6 +216,19 @@ class TestSealRefusals:
         (layout["release"] / "notes").write_text(json.dumps(document))
         with pytest.raises(SealError, match="configuration"):
             _seal(layout)
+
+    @pytest.mark.parametrize("name", ["mdc.yaml", "mdc.json"])
+    def test_a_multi_stream_configuration_is_refused(self, layout, name):
+        """Its orchestration sections sit inside the streams, and hold the seeds just the same."""
+        document = {"globals": {}, "streams": {"noise": {"orchestration": {"noise": {"arguments": {"seed": 7}}}}}}
+        text = json.dumps(document) if name.endswith(".json") else yaml.safe_dump(document)
+        (layout["release"] / name).write_text(text)
+        with pytest.raises(SealError, match="configuration"):
+            _seal(layout)
+
+    def test_a_file_that_lists_other_streams_is_published(self, layout):
+        (layout["release"] / "channels.yaml").write_text("streams: {H1: {rate: 4096}, L1: null}\n")
+        assert "channels.yaml" in _seal(layout).public_files
 
     def test_a_binary_file_is_not_parsed_as_a_configuration(self, layout):
         (layout["release"] / "blob.dat").write_bytes(b"orchestration: {}\n\x00")
