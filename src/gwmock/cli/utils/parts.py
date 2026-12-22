@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -63,6 +64,11 @@ def part_directory(directory: str | Path, part: PopulationPart) -> Path:
     return Path(directory) / PARTS_DIRECTORY / part_label(part)
 
 
+def _leads_out(file_name: str) -> bool:
+    """Whether *file_name*, joined to a directory, names a file outside it."""
+    return Path(file_name).is_absolute() or Path(os.path.normpath(file_name)).parts[:1] == ("..",)
+
+
 def config_for_part(config: Config, part: PopulationPart) -> Config:
     """The configuration that runs one part of a signal stream, in directories of its own.
 
@@ -88,7 +94,7 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
         raise ValueError("--part was given, but the configuration already sets orchestration.population.part.")
     output = orchestration.signal.output
     names = [output.file_name] if isinstance(output.file_name, str) else output.file_name
-    outside = [str(name) for name in names if Path(str(name)).is_absolute() or ".." in Path(str(name)).parts]
+    outside = [str(name) for name in names if _leads_out(str(name))]
     if outside:
         raise ValueError(
             f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "

@@ -284,10 +284,11 @@ def _batch_command_impl(
     planned: dict[Path, _Job] = {}
     for job in jobs:
         for file in job.files:
-            if (other := planned.setdefault(file, job)) is not job:
+            # Resolved, as a job name may hold a path.
+            if (other := planned.setdefault(file.resolve(), job)) is not job:
                 raise ValueError(
                     f"Streams {other.stream} and {job.stream} would both write {file}: their job names, the job-name "
-                    "with the stream's name added, are the same. Change the job-name of one of them."
+                    "with the stream's name added, name the same file. Change the job-name of one of them."
                 )
             if file.exists() and not overwrite:
                 kind = "Submit file" if file == job.submit_file else "Wrapper script"

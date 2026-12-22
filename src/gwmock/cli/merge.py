@@ -228,10 +228,12 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     output_channel: str | None = None,
     force: bool = False,
     copy_channel: list[str] | None = None,
+    checked: bool = False,
 ) -> None:
     """Sum each of *channels* over the named files into one file, with a record of the sources.
 
     The other arguments are those of :func:`merge_command`. *output_channel* and *copy_channel* go with one channel.
+    With *checked* the caller has compared the files with their records.
     """
     import datetime
 
@@ -266,31 +268,13 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     if not isinstance(metadata, list) and not force:
         raise ValueError("Metadata files must be provided unless --force is used.")
 
-    if isinstance(metadata, list) and not force:
+    if isinstance(metadata, list) and not force and not checked:
         typer.echo("Validating files...")
 
         if len(file_names) != len(metadata or []):
             raise ValueError("The number of metadata files must match the number of frame files.")
 
-        # Validate the files against the metadata
-        for i, file_name in enumerate(file_names):
-            metadata_file = Path(metadata[i])
-
-            # Find the corresponding metadata entry for the file_name
-            with metadata_file.open("r", encoding="utf-8") as f:
-                file_metadata = yaml.safe_load(f)
-
-            expected_hash = _recorded_hash(file_metadata.get("file_hashes") or {}, file_name)
-
-            if expected_hash is None:
-                raise ValueError(f"No hash found in metadata for file {file_name.name}")
-
-            actual_hash = compute_file_hash(file_name)
-
-            if actual_hash != expected_hash:
-                raise ValueError(
-                    f"Hash mismatch for file {file_name.name}: expected {expected_hash}, got {actual_hash}"
-                )
+        _check_hashes(file_names, metadata)
 
     # Placeholder for actual merging logic
     typer.echo(f"Merging files: {file_names}")
@@ -530,7 +514,8 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
         options: The remaining options, passed to each merge unchanged.
 
     Raises:
-        ValueError: If the parts are not a complete set (see ``load_split_stream``).
+        ValueError: If the parts are not a complete set (see ``load_split_stream``), or a file is not the one its
+            record describes.
         FileNotFoundError: If a file named in a part's record is not there.
         FileExistsError: If an output file exists and *overwrite* is off.
     """
@@ -540,7 +525,7 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
     if len(set(targets.values())) < len(targets):
         raise ValueError("--output-dir would put files of the same name from different directories in one place.")
-    # Before anything is written. The hashes are checked frame by frame, as reading every file twice costs too much.
+    # Everything is checked before anything is written, so a refusal leaves no half-merged stream behind.
     absent = [str(path) for _, sources in split.frames.values() for path, _ in sources if not path.is_file()]
     if absent:
         raise FileNotFoundError(
@@ -549,6 +534,9 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     existing = sorted(str(target) for target in targets.values() if target.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")
+    typer.echo("Validating files...")
+    for _, sources in split.frames.values():
+        _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
     for whole, (channels, sources) in sorted(split.frames.items()):
         targets[whole].parent.mkdir(parents=True, exist_ok=True)
         _merge_files(
@@ -556,6 +544,7 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
             channels=channels,
             output=str(targets[whole]),
             metadata=[str(record) for _, record in sources],
+            checked=True,
             **options,
         )
     typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
@@ -697,6 +686,31 @@ def _resolve_output(output: str | None, file_names: list[Path]) -> str:
             f"Pass --output with the extension you want, for example --output merged{suffixes[0]}."
         )
     return f"merged{suffixes[0]}"
+
+
+def _check_hashes(file_names: list[Path], metadata: list[str]) -> None:
+    """Refuse files that are not the ones their records describe.
+
+    Args:
+        file_names: The files.
+        metadata: The metadata record of each file.
+
+    Raises:
+        ValueError: If a record holds no hash for its file, or another one than the file has.
+    """
+    import yaml
+
+    from gwmock.cli.utils.hash import compute_file_hash
+
+    for file_name, metadata_file in zip(file_names, metadata, strict=True):
+        with Path(metadata_file).open("r", encoding="utf-8") as f:
+            file_metadata = yaml.safe_load(f)
+        expected_hash = _recorded_hash(file_metadata.get("file_hashes") or {}, file_name)
+        if expected_hash is None:
+            raise ValueError(f"No hash found in metadata for file {file_name.name}")
+        actual_hash = compute_file_hash(file_name)
+        if actual_hash != expected_hash:
+            raise ValueError(f"Hash mismatch for file {file_name.name}: expected {expected_hash}, got {actual_hash}")
 
 
 def _recorded_hash(file_hashes: dict, file_name: Path) -> str | None:

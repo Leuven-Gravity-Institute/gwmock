@@ -2970,21 +2970,30 @@ class _FirstFiles:
             for file in existing:
                 _set_aside(file)
         elif self._recorded:
-            _remove_records(self._records[0].parent)
+            _remove_records(self._records[0])
         if not others and (self._own or not self._recorded):
             # Not beside the files of an earlier run, which --overwrite has to be given for again.
             self._save(files)
             self._own = {str(file.absolute()) for file in files}
 
 
-def _remove_records(directory: Path) -> None:
+def _remove_records(record: Path) -> None:
     """Delete the records of the run that a part with --overwrite replaces, from the part's own metadata directory.
 
-    The new run may write fewer frames, and the merge would read the old records of the others as part of it.
+    The new run may write fewer frames, and the merge would read the old records of the others as part of it. Only files
+    named as the run names its own are deleted: each batch's record, private details and state, and the indexes.
+
+    Args:
+        record: Where the record of one of the part's batches goes.
     """
-    patterns = ("*.metadata.json", "*.private.json", f"*{STATE_FILE_INFIX}*.npy", "*index.yaml", "*index.yaml.lock")
-    for pattern in patterns:
-        for file in directory.glob(pattern):
+    simulator_name, _ = record.name.removesuffix(".metadata.json").rsplit("-", 1)
+    batch_file = re.compile(
+        rf"{re.escape(simulator_name)}-\d+\.(metadata\.json|private\.json|metadata{re.escape(STATE_FILE_INFIX)}.*\.npy)"
+    )
+    indexes = (METADATA_INDEX_FILE_NAME, SIGNAL_INDEX.index_file_name, GLITCH_INDEX.index_file_name)
+    index_files = {name + suffix for name in indexes for suffix in ("", ".lock")}
+    for file in list(record.parent.iterdir()):
+        if file.name in index_files or batch_file.fullmatch(file.name):
             file.unlink()
 
 

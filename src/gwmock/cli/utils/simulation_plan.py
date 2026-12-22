@@ -203,8 +203,8 @@ def _dedupe_metadata_files_prefer_json(metadata_files: list[Path]) -> list[Path]
     """Keep one file per (simulator_name, batch_index), preferring ``*.metadata.json``.
 
     Raises:
-        ValueError: If two files of one format, in different directories, are records of the same batch: of two parts
-            of a split stream, say. A plan holds each batch once, so one of them would be dropped.
+        ValueError: If two files in different directories are records of the same batch: of two parts of a split
+            stream, say. A plan holds each batch once, so one of them would be dropped.
     """
     keyed: dict[tuple[str, int], Path] = {}
     unkeyed: list[Path] = []
@@ -234,7 +234,7 @@ def _dedupe_metadata_files_prefer_json(metadata_files: list[Path]) -> list[Path]
 
         key = (sim_name, batch_index)
         existing = keyed.get(key)
-        if existing is not None and existing.name == path.name and existing.absolute() != path.absolute():
+        if existing is not None and existing.parent.resolve() != path.parent.resolve():
             raise ValueError(
                 f"{existing} and {path} are records of the same batch, of different runs or of different parts of a "
                 "split stream. Reproduce them one at a time."

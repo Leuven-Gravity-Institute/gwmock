@@ -28,6 +28,7 @@ from gwmock.cli.batch import _batch_command_impl
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
+from gwmock.cli.utils.simulation_plan import _dedupe_metadata_files_prefer_json
 from tests.cli.test_continuous_wave_orchestration import _config as continuous_wave_config
 
 _START = 1577491296
@@ -503,8 +504,14 @@ def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path
     _population(Path("population.csv"))
     config = _config("again")
     _run("simulate", _write("again.yaml", config), "--part", "1/1")
+    directory = Path("metadata-again/parts/0001-of-0001")
+    # Files the run did not write, named like its own.
+    kept = {"notes.private.json", "orchestration-notes.metadata.yaml", "my_index.yaml", "orchestration-0_state_x.npy"}
+    for name in kept:
+        (directory / name).write_text("{}")
     config["globals"]["simulator-arguments"]["total-duration"] = _DURATION * (_SEGMENTS - 2)
     _run("simulate", _write("again.yaml", config), "--part", "1/1", "--overwrite")
+    assert kept <= {file.name for file in directory.iterdir()}
     (records,) = _part_records(Path("metadata-again")).values()
     assert [record["batch_index"] for record in records] == list(range(_SEGMENTS - 2))
     assert len(load_split_stream(Path("metadata-again")).frames) == 2 * (_SEGMENTS - 2)
@@ -520,6 +527,14 @@ def test_records_of_one_frame_from_two_parts_are_not_reproduced_together(workspa
     files = [str(file) for file in (*first, *second) if file.name in shared]
     assert len(files) >= 2
     assert "one at a time" in _fails(caplog, "simulate", *files, "--output-dir", "together")
+
+
+def test_a_json_and_a_yaml_record_of_one_batch_are_refused_only_from_different_directories(tmp_path):
+    """In one directory they are one batch's record in both formats; in two, records of different parts."""
+    one = tmp_path / "parts/0001-of-0002/orchestration-0.metadata.json"
+    assert _dedupe_metadata_files_prefer_json([one, one.with_suffix(".yaml")]) == [one]
+    with pytest.raises(ValueError, match="one at a time"):
+        _dedupe_metadata_files_prefer_json([one, tmp_path / "parts/0002-of-0002/orchestration-0.metadata.yaml"])
 
 
 @pytest.mark.requires_lalsuite
@@ -606,6 +621,14 @@ def test_a_file_name_that_leads_out_of_the_part_s_directory_is_refused(name):
     config["orchestration"]["signal"]["output"]["file_name"] = name
     with pytest.raises(ValueError, match="leads out of it"):
         config_for_part(Config(**config), PopulationPart(index=1, count=2))
+
+
+@pytest.mark.parametrize("name", ["frame-{{ counter }}.hdf5", "a/../frame.hdf5", "a/b/../../..frame.hdf5"])
+def test_a_file_name_that_stays_in_the_part_s_directory_is_accepted(name):
+    config = _config()
+    config["orchestration"]["signal"]["output"]["file_name"] = name
+    part = config_for_part(Config(**config), PopulationPart(index=1, count=2))
+    assert part.orchestration.signal.output.file_name == name
 
 
 def test_a_stream_without_an_output_section_is_split():
@@ -751,6 +774,15 @@ def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog
 def test_a_missing_part_file_is_found_before_anything_is_written(workspace, caplog):
     sorted(Path("output-split/signal/parts").rglob("*.hdf5"))[-1].unlink()
     assert "are missing" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_changed_part_file_is_found_before_anything_is_written(workspace, caplog):
+    """The file of the last frame, so that every other frame would be merged first."""
+    last = max(Path("output-split/signal/parts").rglob("*.hdf5"), key=lambda file: file.name)
+    last.write_bytes(last.read_bytes() + b"x")
+    assert "Hash mismatch" in _fails(caplog, "merge", "--parts", "metadata-split")
     assert not list(Path("output-split/signal").glob("*.hdf5"))
 
 
@@ -902,7 +934,8 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
 
 
-def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("job_name", ["a", "../submit/a"])
+def test_streams_whose_jobs_would_have_one_name_are_refused(job_name, tmp_path, monkeypatch):
     """Both would be a-b-c: the second submit file would replace the first."""
     monkeypatch.chdir(tmp_path)
     config = _config()
@@ -912,7 +945,7 @@ def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatc
             "globals": {"metadata-directory": f"metadata-{name}", "output-directory": f"output-{name}"},
             "orchestration": config["orchestration"],
         }
-        for name, job in (("b-c", "a"), ("c", "a-b"))
+        for name, job in (("b-c", job_name), ("c", "a-b"))
     }
     with pytest.raises(ValueError, match="b-c and c would both write"):
         _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "streams": streams})))
