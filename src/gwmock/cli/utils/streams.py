@@ -90,6 +90,64 @@ def merge_globals(shared: Mapping[str, Any], override: Mapping[str, Any]) -> dic
     return merged
 
 
+#: Mappings whose keys gwmock hands on to a backend, waveform or scheduler: the names there are not gwmock's.
+_KEYS_HANDED_ON = frozenset(
+    {
+        "arguments",
+        "parameters",
+        "waveform-arguments",
+        "waveform-backend-arguments",
+        "waveform-options",
+        "resources",
+        "submit",
+    }
+)
+
+#: Those of them, by section, in which gwmock reads ``-`` as ``_`` first (``_normalize_keys``).
+_KEYS_FOLDED = {"signal": {"arguments", "waveform-backend-arguments"}, "noise": {"arguments"}}
+
+
+def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
+    """Refuse a mapping that spells one key with ``-`` and again with ``_``, at any depth.
+
+    gwmock reads the two as one key and keeps one of the values. Where it hands the keys on as written they
+    are two names, and both are kept. This looks at the parsed file, so a spelling that arrives through a
+    YAML merge key counts like one written in place.
+
+    Args:
+        mapping: The mapping, as parsed.
+        where: How messages name it.
+        section: The orchestration section *mapping* is, ``""`` for another part of the file, or None for
+            ``globals``, where :func:`merge_globals` reads every key both ways and no mapping is exempt.
+    """
+    spelt: dict[Any, Any] = {}
+    for key in mapping:
+        first = spelt.setdefault(_same_key(key), key)
+        if first != key:
+            raise ValueError(f"{where}: {first!r} and {key!r} are two spellings of one key; give only one of them.")
+    for key, value in mapping.items():
+        if not isinstance(value, Mapping):
+            continue
+        name = _same_key(key)
+        if section is None or name not in _KEYS_HANDED_ON:
+            _refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
+        elif name in _KEYS_FOLDED.get(section, ()):
+            _refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
+
+
+def _refuse_two_spellings_in_stream(stream: Mapping[str, Any]) -> None:
+    for part, section in (("globals", None), ("batch", "")):
+        if isinstance(stream.get(part), Mapping):
+            _refuse_two_spellings(stream[part], part, section)
+    orchestration = stream["orchestration"]
+    if not isinstance(orchestration, Mapping):
+        return
+    _refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
+    for section, settings in orchestration.items():
+        if isinstance(settings, Mapping):
+            _refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
+
+
 def _mapping(value: Any, what: str) -> Mapping[str, Any]:
     if value is None:
         return {}
@@ -371,6 +429,50 @@ def _patterns_can_coincide(a: list[str | _Variable], b: list[str | _Variable]) -
     return False
 
 
+def _can_render(template: str, text: str, values: Mapping[str, str]) -> bool:
+    """Whether a template can render to *text* with each variable taking one value throughout.
+
+    Args:
+        template: The template, or what is left of it.
+        text: What it must render to.
+        values: The values the variables before it took.
+    """
+    placeholder = _TEMPLATE_VARIABLE.search(template)
+    if placeholder is None:
+        return template == text
+    before, name, rest = template[: placeholder.start()], placeholder.group(1), template[placeholder.end() :]
+    if not text.startswith(before):
+        return False
+    text = text[len(before) :]
+    if name in values:
+        return text.startswith(values[name]) and _can_render(rest, text[len(values[name]) :], values)
+    variable = _VARIABLES.get(name, _ANY_BUT_SEPARATOR)
+    state: int | None = 0
+    for length, character in enumerate(text, start=1):
+        state = variable.step(state, character)
+        if state is None:
+            return False
+        if state in variable.ends and _can_render(rest, text[length:], {**values, name: text[:length]}):
+            return True
+    return False
+
+
+def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether two file names, each given with whether it is a template, can be one name.
+
+    A variable used twice in a template takes one value in both places. That is checked against a name
+    without variables; between two templates each use counts on its own, which can only refuse too much.
+    """
+    if not _patterns_can_coincide(_name_pattern(*a), _name_pattern(*b)):
+        return False
+    for (template, is_template), (other, other_is_template) in ((a, b), (b, a)):
+        used = _TEMPLATE_VARIABLE.findall(template) if is_template else []
+        other_is_fixed = not (other_is_template and _TEMPLATE_VARIABLE.search(other))
+        if len(used) != len(set(used)) and other_is_fixed:
+            return _can_render(template, other, {})
+    return True
+
+
 def _written_path(stream: str, directory: Path, file_name: str, is_template: bool) -> tuple[Path, str]:
     """The directory a file name lands in, resolved, and the name within it.
 
@@ -398,7 +500,7 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
     streams happen to give them.
     """
     metadata_owner: dict[Path, str] = {}
-    written: dict[Path, list[tuple[str, str, Path, list[str | _Variable]]]] = {}
+    written: dict[Path, list[tuple[str, str, Path, tuple[str, bool]]]] = {}
     for name, config in configs.items():
         globals_config = config.globals
         metadata_directory = _resolved(
@@ -414,16 +516,15 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
         metadata_owner[key] = name
         for section, directory, file_name, is_template in _output_targets(config):
             resolved, own_name = _written_path(name, directory, file_name, is_template)
-            pattern = _name_pattern(own_name, is_template)
             in_directory = written.setdefault(resolved, [])
-            for owner, owner_section, owner_path, owner_pattern in in_directory:
-                if owner != name and _patterns_can_coincide(owner_pattern, pattern):
+            for owner, owner_section, owner_path, owner_name in in_directory:
+                if owner != name and _names_can_coincide(owner_name, (own_name, is_template)):
                     raise ValueError(
                         f"Streams '{owner}' ({owner_section}) and '{name}' ({section}) can both write the same "
                         f"file: {str(owner_path)!r} and {str(directory / file_name)!r} can name one file, so one "
                         "stream would overwrite the other's. Give each stream its own output directory or file name."
                     )
-            in_directory.append((name, section, directory / file_name, pattern))
+            in_directory.append((name, section, directory / file_name, (own_name, is_template)))
 
 
 def refuse_override_into_sibling(
@@ -483,6 +584,7 @@ def expand_streams(raw: Mapping[str, Any]) -> dict[str, Config]:
         )
     shared_globals = _mapping(raw.get("globals"), "'globals'")
     shared_batch = raw.get("batch")
+    _refuse_two_spellings_in_stream({"globals": shared_globals, "batch": shared_batch, "orchestration": None})
     streams = raw.get(STREAMS_KEY)
     if not isinstance(streams, Mapping) or not streams:
         raise ValueError("'streams' must be a non-empty mapping from stream name to stream.")
@@ -505,7 +607,9 @@ def expand_streams(raw: Mapping[str, Any]) -> dict[str, Config]:
         if "orchestration" not in stream:
             raise ValueError(f"Stream '{name}' has no 'orchestration' section.")
         try:
-            stream_globals = merge_globals(shared_globals, _mapping(stream.get("globals"), "'globals'"))
+            own_globals = _mapping(stream.get("globals"), "'globals'")
+            _refuse_two_spellings_in_stream(stream)
+            stream_globals = merge_globals(shared_globals, own_globals)
             payload: dict[str, Any] = {"globals": stream_globals, "orchestration": stream["orchestration"]}
             batch = stream.get("batch", shared_batch)
             if batch is not None:
@@ -523,11 +627,7 @@ def _refuse_repeated_keys(node: yaml.Node | None) -> None:
     """Refuse a mapping that gives one key twice, anywhere in the document.
 
     YAML's loader keeps the last value, so a stream named twice would lose the first without a word.
-    A key spelt with ``-`` and again with ``_`` is one key to the configuration, which keeps one of the
-    two values. Stream names are the user's own, so there the two spellings are two streams.
     """
-    root = node.value if isinstance(node, yaml.MappingNode) else []
-    stream_mappings = {id(value) for key, value in root if key.value == STREAMS_KEY}
     seen: set[int] = set()
     frontier = [node]
     while frontier:
@@ -536,19 +636,17 @@ def _refuse_repeated_keys(node: yaml.Node | None) -> None:
             continue
         seen.add(id(current))
         if isinstance(current, yaml.MappingNode):
-            keys: dict[tuple[str, str], str] = {}
+            keys: set[tuple[str, str]] = set()
             for key, value in current.value:
                 frontier += [key, value]
                 if not isinstance(key, yaml.ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
                     continue
-                name = (key.tag, key.value if id(current) in stream_mappings else _same_key(key.value))
-                if name in keys:
-                    earlier = "" if keys[name] == key.value else f", first as {keys[name]!r}"
+                if (key.tag, key.value) in keys:
                     raise ValueError(
-                        f"{key.value!r} is given twice in one mapping (line {key.start_mark.line + 1}{earlier}); "
-                        "only one would be read. Remove one, or rename it if it is a name of your own."
+                        f"{key.value!r} is given twice in one mapping (line {key.start_mark.line + 1}); "
+                        "only the last would be read. Rename or remove one."
                     )
-                keys[name] = key.value
+                keys.add((key.tag, key.value))
         elif isinstance(current, yaml.SequenceNode):
             frontier += current.value
 

@@ -547,8 +547,83 @@ def test_two_spellings_of_one_key_are_refused(tmp_path, path, first):
     mapping |= {f"output{first}directory": "x", f"output{second}directory": "y"}
     file = tmp_path / "mdc.yaml"
     file.write_text(yaml.safe_dump(document, sort_keys=False))
-    with pytest.raises(ValueError, match=rf"'output{second}directory' is given twice .*'output{first}directory'"):
+    with pytest.raises(ValueError, match=rf"'output{first}directory' and 'output{second}directory' are two spell"):
         load_streams(file)
+
+
+@pytest.mark.parametrize(
+    ("section", "mapping"),
+    [
+        ("globals", "simulator-arguments"),
+        ("globals", "output-arguments"),
+        ("noise", "arguments"),
+        ("signal", "arguments"),
+        ("signal", "waveform-backend-arguments"),
+    ],
+)
+def test_two_spellings_are_refused_in_arguments_gwmock_reads_as_one(section, mapping):
+    streams = copy.deepcopy({"noise": STREAMS["noise"], "bbh": STREAMS["bbh"]})
+    stream = streams["bbh" if section == "signal" else "noise"]
+    holder = stream.setdefault("globals", {}) if section == "globals" else stream["orchestration"][section]
+    holder[mapping] = {**holder.get(mapping, {}), "low-cutoff": 5, "low_cutoff": 9}
+    with pytest.raises(ValueError, match=rf"{mapping}: 'low-cutoff' and 'low_cutoff' are two spellings"):
+        expand_streams(_multi_stream(streams))
+
+
+@pytest.mark.parametrize(
+    ("section", "mapping"),
+    [
+        ("population", "arguments"),
+        ("signal", "parameters"),
+        ("signal", "waveform-options"),
+        ("signal", "output.arguments"),
+    ],
+)
+def test_two_spellings_are_two_names_in_a_mapping_handed_on_as_written(section, mapping):
+    streams = copy.deepcopy({"bbh": STREAMS["bbh"]})
+    holder = streams["bbh"]["orchestration"][section]
+    *outer, mapping = mapping.split(".")
+    for key in outer:
+        holder = holder[key]
+    holder[mapping] = {**holder.get(mapping, {}), "custom-key": 1, "custom_key": 2}
+    loaded = expand_streams(_multi_stream(streams))["bbh"].model_dump(by_alias=True)["orchestration"][section]
+    for key in outer:
+        loaded = loaded[key]
+    assert (loaded[mapping]["custom-key"], loaded[mapping]["custom_key"]) == (1, 2)
+
+
+def test_a_second_spelling_arriving_through_a_merge_key_is_refused(tmp_path):
+    text = yaml.safe_dump(_multi_stream({"noise": STREAMS["noise"]}), sort_keys=False)
+    arguments = "      noise:\n        arguments:\n"
+    assert text.count(arguments) == 1
+    text = text.replace(arguments, arguments + "          <<: {psd-file: other_psd}\n")
+    path = tmp_path / "mdc.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=r"Stream 'noise': .*'psd-file' and 'psd_file' are two spellings"):
+        load_streams(path)
+
+
+@pytest.mark.parametrize(
+    ("template", "fixed", "meet"),
+    [
+        ("n-{{ start_time }}-{{ start_time }}.gwf", "n-1-2.gwf", False),
+        ("n-{{ start_time }}-{{ start_time }}.gwf", "n-12-12.gwf", True),
+        ("n-{{ counter }}{{ duration }}-{{ counter }}.gwf", "n-1234-12.gwf", True),
+        ("n-{{ counter }}{{ duration }}-{{ counter }}.gwf", "n-1234-34.gwf", False),
+        ("{{ start_time }}_{{ duration }}_{{ start_time }}.gwf", "-1.5_8_-1.5.gwf", True),
+    ],
+)
+@pytest.mark.parametrize("template_first", [True, False])
+def test_a_variable_used_twice_takes_one_value(template, fixed, meet, template_first):
+    names = [template, fixed] if template_first else [fixed, template]
+    streams = copy.deepcopy({"noise": STREAMS["noise"], "glitch": STREAMS["glitch"]})
+    for stream, name in zip(streams.values(), names, strict=True):
+        stream["orchestration"]["noise"]["output"].update(output_directory="shared", file_name=name)
+    if meet:
+        with pytest.raises(ValueError, match="can both write the same file"):
+            expand_streams(_multi_stream(streams))
+    else:
+        assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
 
 
 def test_stream_names_that_differ_by_a_dash_and_an_underscore_are_two_streams(tmp_path):
