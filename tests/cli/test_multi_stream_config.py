@@ -468,6 +468,7 @@ def _frames_by_channel(root: Path) -> dict[str, np.ndarray]:
     return frames
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.integration
 @pytest.mark.slow
 def test_every_stream_equals_the_same_stream_run_from_its_own_file(tmp_path, monkeypatch):
@@ -522,6 +523,7 @@ def test_every_stream_equals_the_same_stream_run_from_its_own_file(tmp_path, mon
         assert len(sha) == 1
 
 
+@pytest.mark.requires_gwpy
 def test_a_single_stream_configuration_runs_unchanged_through_simulate(tmp_path, monkeypatch):
     """An ordinary file still runs without streams: one checkpoint directory and the plain summary name."""
     monkeypatch.chdir(tmp_path)
@@ -532,6 +534,7 @@ def test_a_single_stream_configuration_runs_unchanged_through_simulate(tmp_path,
     assert len(list((tmp_path / "output" / "noise").glob("*.gwf"))) == _SEGMENTS
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.integration
 @pytest.mark.slow
 def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp_path, monkeypatch):
