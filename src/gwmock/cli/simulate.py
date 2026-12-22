@@ -181,7 +181,11 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         load_config,
         require_population_path_found,
     )
-    from gwmock.cli.utils.streams import load_streams, select_streams  # pylint: disable=import-outside-toplevel
+    from gwmock.cli.utils.streams import (  # pylint: disable=import-outside-toplevel
+        load_streams,
+        refuse_override_into_sibling,
+        select_streams,
+    )
     from gwmock.cli.utils.simulation_plan import (  # pylint: disable=import-outside-toplevel
         create_plan_from_config,
         create_plan_from_metadata_files,
@@ -350,14 +354,17 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                         "--output-dir and --metadata-dir would send every selected stream to the same place; "
                         "select one stream with --stream, or set each stream's directories in the file."
                     )
+                if output_dir or metadata_dir:
+                    refuse_override_into_sibling(stream_configs, next(iter(selected)), output_dir, metadata_dir)
                 logger.info("Running %d of %d stream(s): %s", len(selected), len(stream_configs), ", ".join(selected))
                 runs = list(selected.items())
             logger.debug("Configuration loaded successfully from %s", config_file_names_list[0])
             for stream, config in runs:
                 require_population_path_found(config, config_path)
                 # One checkpoint per stream: a checkpoint holds one run, so streams run as parallel jobs
-                # from one directory, or one after another, must not share it.
-                stream_checkpoint_dir = checkpoint_dir if stream is None else checkpoint_dir / stream
+                # from one directory, or one after another, must not share it. They sit under "streams", so
+                # no stream's name can be that of a directory an ordinary run keeps (its "tails").
+                stream_checkpoint_dir = checkpoint_dir if stream is None else checkpoint_dir / "streams" / stream
                 stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
                 plan = create_plan_from_config(
                     config, stream_checkpoint_dir, author=author, email=email, config_file=config_path

@@ -31,10 +31,12 @@ from __future__ import annotations
 import ast
 import functools
 import inspect
+import os
 import re
 import textwrap
 from collections.abc import Mapping
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePath
 from typing import Any
 
 import yaml
@@ -109,19 +111,66 @@ _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "d
 #: ``gwmock.cli.duty_cycle``): the segment lists, and one observing-segment file per interferometer.
 _DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
 
+
+@dataclass(frozen=True)
+class _Variable:
+    """What a template variable can render to, as a small automaton over characters.
+
+    ``steps`` lists, for each state, the characters it takes and the state each leads to; ``None`` stands
+    for any character but a path separator. State 0 is the start, and a value may end in ``ends``.
+    """
+
+    steps: tuple[tuple[tuple[str | None, int], ...], ...]
+    ends: frozenset[int]
+
+    def step(self, state: int, character: str) -> int | None:
+        """The state after *character*, or None when the value cannot continue with it."""
+        for characters, following in self.steps[state]:
+            if character != "/" if characters is None else character in characters:
+                return following
+        return None
+
+    def characters(self) -> str:
+        """Every character named by a step."""
+        return "".join(characters for step in self.steps for characters, _ in step if characters is not None)
+
+
+def _one_or_more(characters: str | None) -> _Variable:
+    return _Variable(steps=(((characters, 1),), ((characters, 1),)), ends=frozenset({1}))
+
+
+_DIGITS = "0123456789"
+
+#: A number as ``str`` writes it: an optional sign, digits, an optional fraction and an optional exponent
+#: (``1000000000``, ``-1.5``, ``1e-05``). A dash elsewhere is not part of the number.
+_NUMBER = _Variable(
+    steps=(
+        (("-", 1), (_DIGITS, 2)),
+        ((_DIGITS, 2),),
+        ((_DIGITS, 2), (".", 3), ("e", 5)),
+        ((_DIGITS, 4),),
+        ((_DIGITS, 4), ("e", 5)),
+        (("+-", 6), (_DIGITS, 7)),
+        ((_DIGITS, 7),),
+        ((_DIGITS, 7),),
+    ),
+    ends=frozenset({2, 4, 7}),
+)
+_TOKEN = _one_or_more("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
 #: What a template variable can render to, by name: times and counters are numbers, and a detector is
 #: one interferometer token. A detector placeholder is replaced by the section's own tokens before names
-#: are compared (``_with_detector_tokens``); this class covers a section whose detectors could not be
+#: are compared (``_with_detector_tokens``); its entry covers a section whose detectors could not be
 #: resolved. Any other variable may render to anything but a path separator.
-_WORD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
-_VARIABLE_CHARACTERS = {
-    "start_time": "0123456789.",
-    "end_time": "0123456789.",
-    "duration": "0123456789.",
-    "counter": "0123456789",
-    "detectors": _WORD,
-    "detector": _WORD,
+_VARIABLES = {
+    "start_time": _NUMBER,
+    "end_time": _NUMBER,
+    "duration": _NUMBER,
+    "counter": _one_or_more(_DIGITS),
+    "detectors": _TOKEN,
+    "detector": _TOKEN,
 }
+_ANY_BUT_SEPARATOR = _one_or_more(None)
 _TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
@@ -257,85 +306,96 @@ def _same_directory_key(directory: Path) -> Path:
     return directory.resolve(strict=False)
 
 
-def _name_pattern(file_name: str, is_template: bool = True) -> list[str | frozenset[str]]:
-    """A file name as a sequence of literal characters and variables (the characters each may take)."""
+def _name_pattern(file_name: str, is_template: bool = True) -> list[str | _Variable]:
+    """A file name as a sequence of literal characters and variables."""
     if not is_template:
         return list(file_name)
-    pattern: list[str | frozenset[str]] = []
+    pattern: list[str | _Variable] = []
     position = 0
     for match in _TEMPLATE_VARIABLE.finditer(file_name):
         pattern.extend(file_name[position : match.start()])
-        variable = match.group(1)
-        allowed = _VARIABLE_CHARACTERS.get(variable)
-        pattern.append(frozenset(allowed) if allowed is not None else _ANY_BUT_SEPARATOR)
+        pattern.append(_VARIABLES.get(match.group(1), _ANY_BUT_SEPARATOR))
         position = match.end()
     pattern.extend(file_name[position:])
     return pattern
 
 
-#: Stands for "any character but a path separator" in a variable that is not one of the known ones.
-_ANY_BUT_SEPARATOR = frozenset({"<any>"})
-
-
-def _accepts(item: str | frozenset[str], character: str) -> bool:
-    """Whether one pattern item (a literal or a variable) can produce the character."""
+def _advance(pattern: list[str | _Variable], position: int, state: int, character: str) -> tuple[int, int] | None:
+    """Where a pattern stands after producing one more character, or None when it cannot."""
+    item = pattern[position]
     if isinstance(item, str):
-        return item == character
-    return character != "/" if item is _ANY_BUT_SEPARATOR else character in item
+        return (position + 1, 0) if item == character else None
+    following = item.step(state, character)
+    return None if following is None else (position, following)
 
 
-def _names_can_coincide(
-    first: str, second: str, first_is_template: bool = True, second_is_template: bool = True
-) -> bool:
-    """Whether two file-name templates can render to the same name.
+def _can_leave(pattern: list[str | _Variable], position: int, state: int) -> bool:
+    """Whether the pattern stands in a variable whose value may end here."""
+    if position == len(pattern):
+        return False
+    item = pattern[position]
+    return isinstance(item, _Variable) and state in item.ends
 
-    Each variable renders to one or more of the characters it may take. The two names coincide when
-    some name matches both patterns, which is decided over pairs of positions: a variable may stay
-    where it is after consuming a character, or move on.
-    """
-    a, b = _name_pattern(first, first_is_template), _name_pattern(second, second_is_template)
-    alphabet = {item for item in a + b if isinstance(item, str)}
-    for item in a + b:
-        if not isinstance(item, str):
-            alphabet |= set(item) if item is not _ANY_BUT_SEPARATOR else {"\0"}
-    # States: (i, j, entered_i, entered_j), where entered says the variable at i (or j) has consumed a
-    # character already, so it may move on without consuming another.
-    start = (0, 0, False, False)
+
+def _patterns_can_coincide(a: list[str | _Variable], b: list[str | _Variable]) -> bool:
+    """Whether some name matches both patterns, decided over pairs of positions (and states within variables)."""
+    # One stand-in serves for every character neither pattern names.
+    alphabet = {"\0"}.union(*(item if isinstance(item, str) else item.characters() for item in a + b))
+    start = ((0, 0), (0, 0))
     seen = {start}
     frontier = [start]
     while frontier:
-        i, j, entered_i, entered_j = frontier.pop()
-        if i == len(a) and j == len(b):
+        first, second = frontier.pop()
+        if first[0] == len(a) and second[0] == len(b):
             return True
-        # A variable that has consumed a character may finish without consuming a character.
         moves = []
-        if entered_i:
-            moves.append((i + 1, j, False, entered_j))
-        if entered_j:
-            moves.append((i, j + 1, entered_i, False))
-        if i < len(a) and j < len(b):
-            for character in alphabet:
-                if _accepts(a[i], character) and _accepts(b[j], character):
-                    next_i, next_entered_i = (i + 1, False) if isinstance(a[i], str) else (i, True)
-                    next_j, next_entered_j = (j + 1, False) if isinstance(b[j], str) else (j, True)
-                    moves.append((next_i, next_j, next_entered_i, next_entered_j))
-        for state in moves:
-            if state not in seen:
-                seen.add(state)
-                frontier.append(state)
+        if _can_leave(a, *first):
+            moves.append(((first[0] + 1, 0), second))
+        if _can_leave(b, *second):
+            moves.append((first, (second[0] + 1, 0)))
+        if first[0] < len(a) and second[0] < len(b):
+            literal = next((item for item in (a[first[0]], b[second[0]]) if isinstance(item, str)), None)
+            for character in alphabet if literal is None else literal:
+                next_first, next_second = _advance(a, *first, character), _advance(b, *second, character)
+                if next_first is not None and next_second is not None:
+                    moves.append((next_first, next_second))
+        for move in moves:
+            if move not in seen:
+                seen.add(move)
+                frontier.append(move)
     return False
+
+
+def _path_pattern(stream: str, directory: Path, file_name: str, is_template: bool) -> list[str | _Variable]:
+    """The whole path a file name lands on, as a pattern.
+
+    The writers join the name to the directory, and a name may itself hold directories (``../b/x.gwf``) or
+    be absolute. The directories up to the first one holding a variable are resolved like any other
+    directory (``_directory_key``); ``..`` after a variable is taken off the text.
+    """
+
+    def holds_variable(part: str) -> bool:
+        return is_template and _TEMPLATE_VARIABLE.search(part) is not None
+
+    parts = list(PurePath(file_name).parts)
+    while len(parts) > 1 and not holds_variable(parts[0]):
+        directory /= parts.pop(0)
+    rest = PurePath(os.path.normpath(PurePath(*parts))).parts if parts else ()
+    if rest and rest[0] == "..":
+        return _path_pattern(stream, directory / "..", str(PurePath(*rest[1:])), is_template)
+    return [*_directory_key(stream, directory).as_posix(), "/", *_name_pattern("/".join(rest), is_template)]
 
 
 def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
     """Refuse streams that would write the same metadata records or output files.
 
     gwmock names a run's metadata records by batch number alone, so two streams with one metadata
-    directory overwrite each other's records. Two streams writing in one directory overwrite each
-    other's files when their file-name templates can render to one name, whatever the variables'
+    directory overwrite each other's records. Two streams overwrite each other's files when the whole
+    paths they write, directory and file-name template, can render to one path, whatever the variables'
     values: the check does not depend on the values these streams happen to give them.
     """
     metadata_owner: dict[Path, str] = {}
-    written: dict[Path, list[tuple[str, str, str, bool]]] = {}
+    written: list[tuple[str, str, Path, list[str | _Variable]]] = []
     for name, config in configs.items():
         globals_config = config.globals
         metadata_directory = _resolved(
@@ -350,15 +410,43 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
             )
         metadata_owner[key] = name
         for section, directory, file_name, is_template in _output_targets(config):
-            in_directory = written.setdefault(_directory_key(name, directory), [])
-            for owner, owner_section, owner_name, owner_is_template in in_directory:
-                if owner != name and _names_can_coincide(owner_name, file_name, owner_is_template, is_template):
+            pattern = _path_pattern(name, directory, file_name, is_template)
+            for owner, owner_section, owner_path, owner_pattern in written:
+                if owner != name and _patterns_can_coincide(owner_pattern, pattern):
                     raise ValueError(
                         f"Streams '{owner}' ({owner_section}) and '{name}' ({section}) can both write the same "
-                        f"file in {directory}: {owner_name!r} and {file_name!r} can name one file, so one stream "
-                        "would overwrite the other's. Give each stream its own output directory or file name."
+                        f"file: {str(owner_path)!r} and {str(directory / file_name)!r} can name one file, so one "
+                        "stream would overwrite the other's. Give each stream its own output directory or file name."
                     )
-            in_directory.append((name, section, file_name, is_template))
+            written.append((name, section, directory / file_name, pattern))
+
+
+def refuse_override_into_sibling(
+    configs: Mapping[str, Config], stream: str, output_directory: str | None, metadata_directory: str | None
+) -> None:
+    """Refuse directory overrides that send one stream onto the files of another stream of its file.
+
+    The file's own directories are checked when it is loaded. An override given for one stream replaces
+    that stream's, and another stream may have written, or may be writing, where it points.
+
+    Args:
+        configs: Every stream's configuration, by name.
+        stream: The stream the overrides apply to.
+        output_directory: The output directory given in place of the stream's own, or None.
+        metadata_directory: The metadata directory given in place of the stream's own, or None.
+
+    Raises:
+        ValueError: If the stream would then write the same metadata records or files as another.
+    """
+    # An override is relative to the process's directory, not to the stream's working directory.
+    overrides = {
+        field: str(Path(directory).absolute())
+        for field, directory in (("output_directory", output_directory), ("metadata_directory", metadata_directory))
+        if directory
+    }
+    config = configs[stream]
+    effective = config.model_copy(update={"globals": config.globals.model_copy(update=overrides)})
+    _refuse_shared_destinations({**configs, stream: effective})
 
 
 def _directory_key(stream: str, directory: Path) -> Path:
@@ -426,6 +514,34 @@ def expand_streams(raw: Mapping[str, Any]) -> dict[str, Config]:
     return configs
 
 
+def _refuse_repeated_keys(node: yaml.Node | None) -> None:
+    """Refuse a mapping that gives one key twice, anywhere in the document.
+
+    YAML's loader keeps the last value, so a stream named twice would lose the first without a word.
+    """
+    seen: set[int] = set()
+    frontier = [node]
+    while frontier:
+        current = frontier.pop()
+        if current is None or id(current) in seen:  # an alias is the node it names
+            continue
+        seen.add(id(current))
+        if isinstance(current, yaml.MappingNode):
+            keys: set[tuple[str, str]] = set()
+            for key, value in current.value:
+                frontier += [key, value]
+                if not isinstance(key, yaml.ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
+                    continue
+                if (key.tag, key.value) in keys:
+                    raise ValueError(
+                        f"{key.value!r} is given twice in one mapping (line {key.start_mark.line + 1}); "
+                        "only the last would be read. Rename or remove one."
+                    )
+                keys.add((key.tag, key.value))
+        elif isinstance(current, yaml.SequenceNode):
+            frontier += current.value
+
+
 def select_streams(configs: Mapping[str, Config], names: list[str] | None) -> dict[str, Config]:
     """Return the streams named in *names*, in the file's order, or every stream when none are named.
 
@@ -468,13 +584,14 @@ def load_streams(file_name: Path, encoding: str = "utf-8") -> dict[str, Config] 
     if not file_name.exists():
         raise FileNotFoundError(f"Configuration file not found: {file_name}")
     try:
-        with file_name.open(encoding=encoding) as handle:
-            raw = yaml.safe_load(handle)
+        text = file_name.read_text(encoding=encoding)
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise ValueError(f"Failed to parse YAML configuration: {error}") from error
     if not is_multi_stream(raw):
         return None
     try:
+        _refuse_repeated_keys(yaml.compose(text, Loader=yaml.SafeLoader))
         return expand_streams(raw)
     except ValueError as error:
         raise ValueError(f"Configuration validation failed: {error}") from error

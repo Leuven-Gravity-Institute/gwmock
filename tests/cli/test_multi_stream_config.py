@@ -19,6 +19,8 @@ import pytest
 import yaml
 
 from gwmock.cli.simulate import _simulate_impl
+from gwmock.cli.utils import streams as streams_module
+from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.cli.utils.config import Config, load_config
 from gwmock.cli.utils.streams import expand_streams, load_streams, merge_globals, select_streams
 
@@ -358,6 +360,65 @@ def test_a_named_file_in_another_stream_s_duty_cycle_directory_collides_only_if_
     assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
 
 
+@pytest.mark.parametrize("start", ["1e-05", "1e+22", "-5", "-1.5", "1000000000.25"])
+def test_a_literal_holding_a_number_as_python_writes_it_collides(start):
+    """Times are written with ``str``, so a small, large or negative one has a sign or an exponent."""
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = "n-{{ start_time }}.gwf"
+    glitch = streams["glitch"]["orchestration"]["noise"]["output"]
+    glitch.update(output_directory="noise", file_name=f"n-{start}.gwf")
+    with pytest.raises(ValueError, match="can both write the same file"):
+        expand_streams(_multi_stream(streams))
+
+
+@pytest.mark.parametrize("other", ["n-{{ start_time }}-{{ duration }}.gwf", "n-1-2.gwf", "n-e5.gwf", "n-1e.gwf"])
+def test_a_number_s_sign_and_exponent_stand_only_where_a_number_has_them(other):
+    """``n-<start>`` can never read ``n-<start>-<duration>``: one number does not hold a dash between digits."""
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = "n-{{ start_time }}.gwf"
+    glitch = streams["glitch"]["orchestration"]["noise"]["output"]
+    glitch.update(output_directory="noise", file_name=other)
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
+@pytest.mark.parametrize(
+    ("directory", "file_name"),
+    [
+        ("glitch", "../noise/frame-H1.gwf"),
+        ("glitch", ["../noise/frame-H1.gwf"]),
+        ("glitch", "{cwd}/output/noise/frame-H1.gwf"),
+        ("glitch", "{{ duration }}/../../noise/frame-H1.gwf"),
+        (".", "noise/frame-{{ detectors }}.gwf"),
+        (".", "{{ continue_name }}/frame-H1.gwf"),
+        ("link", "frame-H1.gwf"),
+        (".", "link/frame-H1.gwf"),
+    ],
+)
+def test_a_file_name_holding_a_path_is_compared_where_it_lands(directory, file_name, tmp_path, monkeypatch):
+    """The writers join the file name to the directory, so the whole path decides whether two files are one."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "output" / "noise").mkdir(parents=True)
+    (tmp_path / "output" / "link").symlink_to(tmp_path / "output" / "noise", target_is_directory=True)
+    monkeypatch.setattr(streams_module, "_refuse_unknown_template_variables", lambda name, config: None)
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = "frame-{{ detectors }}.gwf"
+    names = [file_name] if isinstance(file_name, str) else file_name
+    names = [name.replace("{cwd}", str(tmp_path)) for name in names]
+    glitch = streams["glitch"]["orchestration"]["noise"]["output"]
+    glitch.update(output_directory=directory, file_name=names[0] if isinstance(file_name, str) else names)
+    with pytest.raises(ValueError, match="can both write the same file"):
+        expand_streams(_multi_stream(streams))
+
+
+def test_file_names_holding_paths_to_different_files_are_accepted(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    streams = copy.deepcopy(STREAMS)
+    streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = "a/frame-{{ detectors }}.gwf"
+    glitch = streams["glitch"]["orchestration"]["noise"]["output"]
+    glitch.update(output_directory="noise", file_name="b/frame-{{ detectors }}.gwf")
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
+
+
 def test_streams_may_share_an_output_directory_when_their_names_cannot_coincide():
     """The documented layout: one output directory, each stream's files told apart by a literal tag."""
     streams = copy.deepcopy(STREAMS)
@@ -412,6 +473,69 @@ def test_stream_options_that_cannot_apply_are_refused(tmp_path, monkeypatch):
         with pytest.raises(typer.Exit):
             _simulate_impl(**arguments, dry_run=True)
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    ("option", "directory", "message"),
+    [
+        ("metadata_dir", "metadata/noise", "share the metadata directory"),
+        ("output_dir", "output/shared", "can both write the same file"),
+    ],
+)
+def test_an_override_into_another_stream_s_directory_is_refused(
+    option, directory, message, tmp_path, monkeypatch, caplog
+):
+    """A stream run alone must not land on a sibling's files either: the sibling may have run already."""
+    import typer
+
+    monkeypatch.chdir(tmp_path)
+    streams = {name: copy.deepcopy(STREAMS[name]) for name in ("noise", "glitch")}
+    # The glitch stream writes in `<output directory>/x`, and the noise stream in `output/shared/x`.
+    streams["noise"]["orchestration"]["noise"]["output"] = _output("shared/x", "NOISE")
+    streams["glitch"]["orchestration"]["noise"]["output"] = _output("x", "NOISE")
+    (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(_multi_stream(streams)))
+    with pytest.raises(typer.Exit):
+        _simulate_impl("mdc.yaml", streams=["glitch"], dry_run=True, **{option: directory})
+    assert message in caplog.text
+    _simulate_impl("mdc.yaml", streams=["glitch"], dry_run=True, **{option: "elsewhere"})
+
+
+def test_a_stream_s_checkpoint_is_apart_from_an_ordinary_run_s_files(tmp_path, monkeypatch):
+    """An ordinary run deletes its spilled tails in ``.gwmock_checkpoints/tails``, whatever a stream is called."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(_multi_stream({"tails": STREAMS["noise"]})))
+    _simulate_impl("mdc.yaml", dry_run=True)
+    ordinary = CheckpointManager(tmp_path / ".gwmock_checkpoints")
+    assert (tmp_path / ".gwmock_checkpoints" / "streams" / "tails").is_dir()
+    assert not ordinary.tail_directory.exists()
+
+
+def test_a_name_given_twice_is_refused(tmp_path):
+    """YAML keeps the last of two equal keys, which would drop the first stream without a word."""
+    text = yaml.safe_dump(_multi_stream({"noise": STREAMS["noise"]}), sort_keys=False)
+    stream = text[text.index("  noise:\n") :]
+    path = tmp_path / "mdc.yaml"
+    path.write_text(text + stream)
+    with pytest.raises(ValueError, match=r"'noise' is given twice.*line"):
+        load_streams(path)
+
+
+def test_yaml_merge_keys_and_aliases_are_not_taken_for_repeated_names(tmp_path):
+    document = _multi_stream({"noise": STREAMS["noise"]})
+    noise = yaml.safe_dump(document["streams"]["noise"]["orchestration"]["noise"], default_flow_style=True, width=1e6)
+    path = tmp_path / "mdc.yaml"
+    path.write_text(
+        f"globals: {yaml.safe_dump(document['globals'], default_flow_style=True, width=1e6)}"
+        "streams:\n"
+        f"  a: {{globals: {{metadata-directory: m/a}}, orchestration: {{noise: &noise {noise.strip()}}}}}\n"
+        "  b:\n"
+        "    globals: {metadata-directory: m/b}\n"
+        "    orchestration:\n"
+        "      noise:\n"
+        "        <<: *noise\n"
+        "        output: {output_directory: b, file_name: 'b-{{ detectors }}.gwf'}\n"
+    )
+    assert set(load_streams(path)) == {"a", "b"}
 
 
 def test_no_metadata_is_refused_for_a_multi_stream_file(tmp_path, monkeypatch, caplog):
@@ -489,7 +613,7 @@ def test_every_stream_equals_the_same_stream_run_from_its_own_file(tmp_path, mon
     assert (multi / "resource_usage_summary.burst.json").exists()
     _simulate_impl("mdc.yaml", streams=["noise", "glitch", "bbh"])
     for name in STREAMS:
-        assert (multi / ".gwmock_checkpoints" / name).is_dir()
+        assert (multi / ".gwmock_checkpoints" / "streams" / name).is_dir()
 
     monkeypatch.chdir(single)
     for name in STREAMS:
@@ -569,7 +693,7 @@ def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp
     monkeypatch.setattr(simulate_utils, "process_batch", fail_the_glitch_stream_from_batch_1)
     with pytest.raises(typer.Exit):
         _simulate_impl("mdc.yaml")
-    checkpoints = work / ".gwmock_checkpoints"
+    checkpoints = work / ".gwmock_checkpoints" / "streams"
     assert not (checkpoints / "noise" / "simulation.checkpoint.json").exists(), "the completed stream left a checkpoint"
     glitch_checkpoint = json.loads((checkpoints / "glitch" / "simulation.checkpoint.json").read_text())
     assert sorted(glitch_checkpoint["completed_batch_indices"]) == [0]

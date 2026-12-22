@@ -217,6 +217,19 @@ class TestSealRefusals:
         with pytest.raises(SealError, match="configuration"):
             _seal(layout)
 
+    @pytest.mark.parametrize("name", ["mdc.yaml", "mdc.json"])
+    def test_a_multi_stream_configuration_is_refused(self, layout, name):
+        """Its orchestration sections sit inside the streams, and hold the seeds just the same."""
+        document = {"globals": {}, "streams": {"noise": {"orchestration": {"noise": {"arguments": {"seed": 7}}}}}}
+        text = json.dumps(document) if name.endswith(".json") else yaml.safe_dump(document)
+        (layout["release"] / name).write_text(text)
+        with pytest.raises(SealError, match="configuration"):
+            _seal(layout)
+
+    def test_a_file_that_lists_other_streams_is_published(self, layout):
+        (layout["release"] / "channels.yaml").write_text("streams: {H1: {rate: 4096}, L1: null}\n")
+        assert "channels.yaml" in _seal(layout).public_files
+
     def test_a_binary_file_is_not_parsed_as_a_configuration(self, layout):
         (layout["release"] / "blob.dat").write_bytes(b"orchestration: {}\n\x00")
         assert "blob.dat" in _seal(layout).public_files
