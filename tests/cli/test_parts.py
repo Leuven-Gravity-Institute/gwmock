@@ -30,6 +30,7 @@ from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
 from gwmock.cli.utils.simulation_plan import _dedupe_metadata_files_prefer_json
+from gwmock.strain_schema import read_run_metadata
 from tests.cli.test_continuous_wave_orchestration import _config as continuous_wave_config
 
 _START = 1577491296
@@ -866,6 +867,39 @@ def test_merged_files_are_replaced_only_when_asked(workspace, caplog):
     _run("merge", "--parts", "metadata-split", "--overwrite")
 
 
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_the_records_of_merged_files_are_replaced_only_when_asked(workspace, caplog):
+    """They are kept when the frames are moved away, and still describe them."""
+    _run("merge", "--parts", "metadata-split")
+    for frame in Path("output-split/signal").glob("*.hdf5"):
+        frame.unlink()
+    records = list(Path("output-split/signal").glob("*.metadata.yaml"))
+    assert "--overwrite" in _fails(caplog, "merge", "--parts", "metadata-split")
+    for record in records:
+        record.unlink()  # which leaves the private details
+    assert "--overwrite" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_the_parts_of_a_run_that_embeds_no_record_are_merged_without_one(workspace):
+    """The record holds the seed and the configuration, from which a blind population can be drawn again."""
+    config = _config("blind")
+    config["globals"]["metadata"] = {"embed": False}
+    _run("simulate", _write("blind.yaml", config), "--part", "1/1")
+    for metadata, options, embedded in (
+        ("metadata-blind", (), False),
+        ("metadata-blind", ("--embed-metadata", "--overwrite"), True),
+        ("metadata-split", (), True),
+    ):
+        _run("merge", "--parts", metadata, *options)
+        frames = list(Path(metadata.replace("metadata", "output"), "signal").glob("*.hdf5"))
+        assert len(frames) == 2 * _SEGMENTS
+        assert {read_run_metadata(frame) is not None for frame in frames} == {embedded}
+
+
 # --- gwmock batch ----------------------------------------------------------
 
 
@@ -1012,6 +1046,7 @@ def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypat
     config["batch"] = {
         "scheduler": scheduler,
         "job-name": "one",
+        "submit": {"array": "1-9%3"} if scheduler == "slurm" else {},
         "chunks": {"enabled": True, "n-chunks": 9, "parallel": False},
     }
 
@@ -1022,6 +1057,26 @@ def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypat
         assert "--part" not in text
         assert "--array" not in text
         assert "queue 9" not in text
+
+
+def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monkeypatch):
+    """Both streams use one ``batch`` section. Each task of a noise array would write the same noise."""
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    batch = {
+        "job-name": "mdc",
+        "submit": {"array": "1-9%3", "time": "1:00"},
+        "chunks": {"enabled": True, "n-chunks": 9},
+    }
+    noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
+    streams = {"bbh": {"orchestration": config["orchestration"]}, "noise": noise}
+
+    _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "batch": batch, "streams": streams})))
+
+    assert "#SBATCH --array=1-9%3" in Path("slurm/submit/mdc-bbh.submit").read_text().splitlines()
+    script = Path("slurm/submit/mdc-noise.submit").read_text()
+    assert "--array" not in script
+    assert "#SBATCH --time=1:00" in script.splitlines()
 
 
 def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:

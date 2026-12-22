@@ -336,7 +336,9 @@ globals:
 or value is refused when the configuration is loaded rather than ignored, so a
 run cannot silently write the layout its author meant to turn off.
 `gwmock merge` takes the same decisions through `--split-metadata` /
-`--no-split-metadata` and `--embed-metadata` / `--no-embed-metadata`.
+`--no-split-metadata` and `--embed-metadata` / `--no-embed-metadata`. Without
+either of the last two, a merge embeds its record unless a run whose files it
+merges set `embed: false`.
 
 ### Orchestration
 

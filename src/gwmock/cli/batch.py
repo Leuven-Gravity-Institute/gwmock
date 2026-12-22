@@ -448,6 +448,9 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
         parts = None
     if parts is not None:
         config_for_part(config, PopulationPart(index=1, count=parts))  # refuses what cannot be split, before queueing
+    elif chunks is not None and chunks.enabled and "array" in (batch.submit or {}):
+        # The array is for the split. Kept, each of its tasks would run the whole stream.
+        batch = batch.model_copy(update={"submit": {key: val for key, val in batch.submit.items() if key != "array"}})
     # Absolute, so that the generated files stay valid whatever directory they are submitted from.
     working_directory = Path(config.globals.working_directory).resolve()
     return _Job(

@@ -128,12 +128,14 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         typer.Option(
             "--embed-metadata/--no-embed-metadata",
             help=(
-                "Write the merged record into the merged HDF5 file (the default), or leave the file "
-                "without one, as data released for a blind challenge should be. Matches "
-                "'globals.metadata.embed' in a run's config."
+                "Write the merged record into the merged HDF5 file, or leave the file without one, as data "
+                "released for a blind challenge should be. By default it is written, unless a run whose files "
+                "are merged set 'globals.metadata.embed: false'."
             ),
+            show_default=False,
         ),
-    ] = True,
+    ]
+    | None = None,
 ):
     """Merge multiple frame files into a single file.
 
@@ -155,9 +157,10 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             record -- no author, no host name, paths relative to the current directory or reduced to
             file names -- with the author and the original paths in a private details file beside
             it. If False, one combined record is written.
-        embed_metadata (bool): If True (the default), the merged record is also written into a
-            merged HDF5 file. If False the file carries none, as data released for a blind challenge
-            should: the record keeps the sources' configurations and seeds.
+        embed_metadata (bool | None): If True, the merged record is also written into a merged HDF5
+            file. If False the file carries none, as data released for a blind challenge should: the
+            record keeps the sources' configurations and seeds. None (the default) is True unless a
+            source's run was itself told not to embed its record.
 
         output_dir (Path | None): Directory a whole-segment merge or a merge of parts writes its files to.
         parts (Path | None): Metadata directory of a split stream whose parts are to be added up.
@@ -224,7 +227,7 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     email: str | None,
     include_injection_parameters: bool,
     split_metadata: bool,
-    embed_metadata: bool,
+    embed_metadata: bool | None,
     output_channel: str | None = None,
     force: bool = False,
     copy_channel: list[str] | None = None,
@@ -328,6 +331,9 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
             # forced past the check above) failed after writing the merged frame.
             merged_metadata["source_files"][str(file_name)] = file_metadata
 
+        if embed_metadata is None:
+            embed_metadata = not _withholds_record(merged_metadata)
+
         if author is None:
             author = getpass.getuser()
 
@@ -407,6 +413,12 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     else:
         typer.echo("No metadata provided for the source files.")
         typer.echo("No metadata file will be created for the merged file.")
+
+
+def _withholds_record(record: dict) -> bool:
+    """Whether the run of *record*, or of any source of a merged one, was told not to embed its record."""
+    settings = ((record.get("config") or {}).get("globals") or {}).get("metadata") or {}
+    return settings.get("embed") is False or any(map(_withholds_record, (record.get("source_files") or {}).values()))
 
 
 def _sum_channel(file_names: list[Path], channel: str) -> Any:
@@ -517,15 +529,17 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
         ValueError: If the parts are not a complete set (see ``load_split_stream``), or a file is not the one its
             record describes.
         FileNotFoundError: If a file named in a part's record is not there.
-        FileExistsError: If an output file exists and *overwrite* is off.
+        FileExistsError: If an output file or its record exists and *overwrite* is off.
     """
+    from gwmock.cli.utils.metadata import private_metadata_path
     from gwmock.cli.utils.parts import load_split_stream
 
     split = load_split_stream(metadata_directory)
     targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
     if len(set(targets.values())) < len(targets):
         raise ValueError("--output-dir would put files of the same name from different directories in one place.")
-    if len({target.with_suffix(".metadata.yaml") for target in targets.values()}) < len(targets):
+    records = {target.with_suffix(".metadata.yaml") for target in targets.values()}
+    if len(records) < len(targets):
         raise ValueError(
             "Two merged files whose names differ only in the extension would share one metadata record. Merge the "
             "parts of a run whose output file names differ in more than that."
@@ -540,7 +554,8 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     replaced = sorted(str(target) for target in targets.values() if target.resolve() in part_files)
     if replaced:
         raise ValueError(f"The merge would replace a part's own file, {replaced[0]}. Choose another --output-dir.")
-    existing = sorted(str(target) for target in targets.values() if target.exists())
+    written = {*targets.values(), *records, *map(private_metadata_path, records)}
+    existing = sorted(str(path) for path in written if path.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")
     typer.echo("Validating files...")

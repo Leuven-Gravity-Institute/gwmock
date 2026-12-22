@@ -500,6 +500,27 @@ class TestTheRecordInsideTheMergedFile:
         assert sorted(Path(name).name for name in embedded["source_files"]) == ["a.hdf5", "b.hdf5"]
 
     @pytest.mark.requires_gwpy
+    def test_a_source_run_that_embeds_no_record_keeps_it_out_of_later_merges(self, tmp_path: Path) -> None:
+        """One such source is enough, also through an earlier merge."""
+        record = tmp_path / "blind.yaml"
+        blind = self._hdf5(tmp_path / "blind.hdf5", np.ones(RATE))
+        content = yaml.safe_load(self._source_metadata(blind, record).read_text())
+        content["config"] = {"globals": {"metadata": {"embed": False}}}
+        record.write_text(yaml.safe_dump(content))
+        other = self._hdf5(tmp_path / "other.hdf5", np.ones(RATE))
+        files, records = [blind, other], [str(record), str(self._source_metadata(other, tmp_path / "other.yaml"))]
+        first = tmp_path / "first.hdf5"
+        merge_command(files, output=str(first), metadata=records)
+        second = tmp_path / "second.hdf5"
+        merge_command(
+            [first, other], output=str(second), metadata=[str(first.with_suffix(".metadata.yaml")), records[1]]
+        )
+        asked = tmp_path / "asked.hdf5"
+        merge_command(files, output=str(asked), metadata=records, embed_metadata=True)
+
+        assert [read_run_metadata(path) is not None for path in (first, second, asked)] == [False, False, True]
+
+    @pytest.mark.requires_gwpy
     def test_it_withholds_the_injection_parameters_by_default(self, tmp_path: Path) -> None:
         output = self._merge(tmp_path)
 
