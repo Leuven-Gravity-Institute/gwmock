@@ -283,13 +283,15 @@ def _batch_command_impl(
     # Every file is checked before any is written, so a refusal leaves no half-written set behind.
     planned: dict[Path, _Job] = {}
     for job in jobs:
-        for file in job.files:
-            # Resolved, as a job name may hold a path.
+        for file in (*job.files, *job.outputs):
+            # Resolved, as a file already there may be a link to another.
             if (other := planned.setdefault(file.resolve(), job)) is not job:
                 raise ValueError(
-                    f"Streams {other.stream} and {job.stream} would both write {file}: their job names, the job-name "
-                    "with the stream's name added, name the same file. Change the job-name of one of them."
+                    f"Streams {other.stream} and {job.stream} would both write {file}: the names of their jobs, the "
+                    "job-name with the stream's name and an array task's number added, give the same file. Change the "
+                    "job-name of one of them."
                 )
+        for file in job.files:
             if file.exists() and not overwrite:
                 kind = "Submit file" if file == job.submit_file else "Wrapper script"
                 raise FileExistsError(f"{kind} already exists: {file}. Use --overwrite to overwrite.")
@@ -341,6 +343,16 @@ class _Job:
     @property
     def files(self) -> list[Path]:
         return [file for file in (self.submit_file, self.wrapper_file) if file is not None]
+
+    @property
+    def outputs(self) -> list[Path]:
+        """Where the scheduler puts what the job prints, one file per array task. Its errors go to the same names."""
+        if self.parts is None:
+            names = [self.name]
+        else:
+            first = 1 if self.scheduler == "slurm" else 0  # HTCondor counts processes from 0
+            names = [f"{self.name}-{task}" for task in range(first, first + self.parts)]
+        return [self.job_dir / "output" / f"{name}.output" for name in names]
 
     def write(self) -> None:
         """Write the job's files, creating the directories its logs go to."""
@@ -406,6 +418,11 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
             "Invalid or missing scheduler in 'batch.scheduler'. Must be one of: %s.", ", ".join(VALID_SCHEDULERS)
         )
         raise typer.Exit(1)
+    if "/" in batch.job_name:
+        raise ValueError(
+            f"batch.job-name is {batch.job_name!r}: it names the job's files, so it cannot hold a path. Set "
+            "globals.working-directory to choose where they are written."
+        )
     name = batch.job_name if stream is None else f"{batch.job_name}-{stream}"
     parts = batch.chunks.n_chunks if batch.chunks is not None and batch.chunks.enabled else None
     orchestration = config.orchestration

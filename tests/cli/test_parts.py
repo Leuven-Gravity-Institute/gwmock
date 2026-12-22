@@ -535,6 +535,9 @@ def test_a_json_and_a_yaml_record_of_one_batch_are_refused_only_from_different_d
     assert _dedupe_metadata_files_prefer_json([one, one.with_suffix(".yaml")]) == [one]
     with pytest.raises(ValueError, match="one at a time"):
         _dedupe_metadata_files_prefer_json([one, tmp_path / "parts/0002-of-0002/orchestration-0.metadata.yaml"])
+    assert _dedupe_metadata_files_prefer_json([one, one]) == [one]
+    with pytest.raises(ValueError, match="one at a time"):
+        _dedupe_metadata_files_prefer_json([one, one.with_name("orchestration-00.metadata.json")])
 
 
 @pytest.mark.requires_lalsuite
@@ -934,21 +937,46 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
 
 
-@pytest.mark.parametrize("job_name", ["a", "../submit/a"])
-def test_streams_whose_jobs_would_have_one_name_are_refused(job_name, tmp_path, monkeypatch):
-    """Both would be a-b-c: the second submit file would replace the first."""
-    monkeypatch.chdir(tmp_path)
+def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:
+    """Write the jobs of two streams, given as stream name to job name, the first split into *n_chunks* parts."""
     config = _config()
     streams = {
         name: {
-            "batch": {"scheduler": "slurm", "job-name": job, "resources": {"mem": "1GB"}},
+            "batch": {"scheduler": scheduler, "job-name": job, "resources": {}},
             "globals": {"metadata-directory": f"metadata-{name}", "output-directory": f"output-{name}"},
             "orchestration": config["orchestration"],
         }
-        for name, job in (("b-c", job_name), ("c", "a-b"))
+        for name, job in jobs.items()
     }
+    if n_chunks:
+        next(iter(streams.values()))["batch"]["chunks"] = {"enabled": True, "n-chunks": n_chunks}
+    _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "streams": streams})))
+
+
+def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatch):
+    """Both would be a-b-c: the second submit file would replace the first."""
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="b-c and c would both write"):
-        _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "streams": streams})))
+        _batch_two_streams({"b-c": "a", "c": "a-b"})
+    assert not Path("slurm").exists()
+
+
+@pytest.mark.parametrize(("scheduler", "task", "free"), [("slurm", 3, 0), ("htcondor", 0, 3)])
+def test_a_stream_named_like_an_array_task_of_another_is_refused(scheduler, task, free, tmp_path, monkeypatch):
+    """Task 3 of bns and the job of bns-3 would print to one file. Slurm numbers three tasks from 1, HTCondor from 0."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match=f"bns and bns-{task} would both write .*bns-{task}.output"):
+        _batch_two_streams({"bns": "mdc", f"bns-{task}": "mdc"}, scheduler, n_chunks=3)
+    assert not Path(scheduler).exists()
+    _batch_two_streams({"bns": "mdc", f"bns-{free}": "mdc"}, scheduler, n_chunks=3)
+
+
+@pytest.mark.parametrize("job_name", ["../submit/a", "../output/x", "/a"])
+def test_a_job_name_that_holds_a_path_is_refused(job_name, tmp_path, monkeypatch):
+    """Its files would be outside the job directories, where two jobs can share a submit file or a log."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="cannot hold a path"):
+        _batch_two_streams({"c": "x-b", "b-c": job_name})
     assert not Path("slurm").exists()
 
 

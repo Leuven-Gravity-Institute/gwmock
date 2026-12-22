@@ -61,7 +61,8 @@ emitted verbatim into the submit file — so the defaults differ per scheduler:
   Default: `slurm`.
 
 - `--job-name <name>` Job name used in the generated submit file and output file
-  names (stored as `batch.job-name`). Default: `gwmock_job`.
+  names (stored as `batch.job-name`), so it cannot hold a `/`. Default:
+  `gwmock_job`.
 
 - `--account <account>` Account/project to charge (stored in `batch.submit`).
 
@@ -198,7 +199,8 @@ gets one job per stream, named `<job-name>-<stream>`, and
 `gwmock batch mdc.yaml --submit` submits them all. The jobs share one directory
 and can run at the same time. The `batch` section at the top of the file applies
 to every stream; a stream with a `batch` section of its own uses that one
-instead, whole, so repeat the keys it needs.
+instead, whole, so repeat the keys it needs. Two streams whose jobs would write
+the same submit file or log are refused.
 
 ### Split a signal stream into parts
 
