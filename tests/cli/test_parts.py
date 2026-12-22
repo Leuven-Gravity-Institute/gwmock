@@ -1005,6 +1005,25 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
 
 
+@pytest.mark.parametrize("scheduler", ["slurm", "htcondor"])
+def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypatch, scheduler):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {
+        "scheduler": scheduler,
+        "job-name": "one",
+        "chunks": {"enabled": True, "n-chunks": 9, "parallel": False},
+    }
+
+    _batch(Path(_write("config.yaml", config)))
+
+    for file in Path(scheduler, "submit").iterdir():
+        text = file.read_text()
+        assert "--part" not in text
+        assert "--array" not in text
+        assert "queue 9" not in text
+
+
 def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:
     """Write the jobs of two streams, given as stream name to job name, the first split into *n_chunks* parts."""
     config = _config()
@@ -1034,6 +1053,17 @@ def test_a_refused_submission_says_which_jobs_were_submitted(tmp_path, monkeypat
     messages = [record.getMessage() for record in caplog.records]
     assert "Already submitted: x-a." in messages
     assert any(message.startswith("Not submitted: ") and message.endswith("x-c.submit.") for message in messages)
+
+
+def test_a_missing_submission_command_is_reported_with_the_jobs_left(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    _batch_two_streams({"a": "x", "b": "x"})
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(typer.Exit):
+        _batch(Path("jobs.yaml"), submit=True, overwrite=True)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("'sbatch' could not be run for x-a" in message for message in messages)
+    assert any(message.startswith("Not submitted: ") and message.endswith("x-b.submit.") for message in messages)
 
 
 def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatch):

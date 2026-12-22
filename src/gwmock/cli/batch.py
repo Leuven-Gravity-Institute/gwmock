@@ -415,7 +415,7 @@ class _Job:
 def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
     """Work out the job of one configuration, or of one stream of a multi-stream one.
 
-    ``batch.chunks`` splits a signal stream into that many parts. A stream that generates noise, or a
+    ``batch.chunks`` splits a signal stream into that many parts, unless its ``parallel`` is false. A stream that generates noise, or a
     stochastic background, always runs as one job, whatever a shared ``batch`` section says: neither has events
     to share out.
     """
@@ -438,7 +438,8 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
             "globals.working-directory to choose where they are written."
         )
     name = batch.job_name if stream is None else f"{batch.job_name}-{stream}"
-    parts = batch.chunks.n_chunks if batch.chunks is not None and batch.chunks.enabled else None
+    chunks = batch.chunks
+    parts = chunks.n_chunks if chunks is not None and chunks.enabled and chunks.parallel else None
     orchestration = config.orchestration
     if parts is not None and (orchestration.noise is not None or orchestration.population is None):
         logger.warning(
@@ -478,6 +479,9 @@ def _submit(job: _Job) -> None:
         )
     except subprocess.TimeoutExpired:
         logger.error("Submission command '%s' timed out after 60s for %s.", submit_program, job.name)
+        raise typer.Exit(1) from None
+    except OSError as error:  # not installed on this machine, say
+        logger.error("Submission command '%s' could not be run for %s: %s", submit_program, job.name, error)
         raise typer.Exit(1) from None
     if result.returncode != 0:
         logger.error("Failed to submit job %s.", job.name)

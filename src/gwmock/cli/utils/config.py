@@ -833,7 +833,9 @@ class ChunkConfig(BaseModel):
     n_chunks: int = Field(
         default=1, alias="n-chunks", description="Number of parts, the n of 'gwmock simulate --part k/n'"
     )
-    parallel: bool = Field(default=True, description="Run chunks in parallel (local) or submit as array job (SLURM)")
+    parallel: bool = Field(
+        default=True, description="Submit the parts as a job array; false submits the stream as one job"
+    )
 
     @field_validator("n_chunks")
     @classmethod
