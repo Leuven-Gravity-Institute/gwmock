@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -624,6 +625,17 @@ def test_a_variable_used_twice_takes_one_value(template, fixed, meet, template_f
             expand_streams(_multi_stream(streams))
     else:
         assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
+
+
+def test_comparing_a_repeated_variable_with_a_long_name_stays_fast():
+    streams = copy.deepcopy({"noise": STREAMS["noise"], "glitch": STREAMS["glitch"]})
+    names = ["{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}-{{ counter }}.gwf", "1" * 240 + "-2.gwf"]
+    for stream, name in zip(streams.values(), names, strict=True):
+        stream["orchestration"]["noise"]["output"].update(output_directory="shared", file_name=name)
+    started = time.monotonic()
+    assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
+    # A fraction of a second; trying every split of the digits takes minutes.
+    assert time.monotonic() - started < 10
 
 
 def test_stream_names_that_differ_by_a_dash_and_an_underscore_are_two_streams(tmp_path):

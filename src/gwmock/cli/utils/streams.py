@@ -429,32 +429,38 @@ def _patterns_can_coincide(a: list[str | _Variable], b: list[str | _Variable]) -
     return False
 
 
-def _can_render(template: str, text: str, values: Mapping[str, str]) -> bool:
-    """Whether a template can render to *text* with each variable taking one value throughout.
+def _can_render(template: str, text: str) -> bool:
+    """Whether a template can render to *text* with each variable taking one value throughout."""
+    # Literals at even places, the variables between them at odd ones.
+    parts = _TEMPLATE_VARIABLE.split(template)
 
-    Args:
-        template: The template, or what is left of it.
-        text: What it must render to.
-        values: The values the variables before it took.
-    """
-    placeholder = _TEMPLATE_VARIABLE.search(template)
-    if placeholder is None:
-        return template == text
-    before, name, rest = template[: placeholder.start()], placeholder.group(1), template[placeholder.end() :]
-    if not text.startswith(before):
-        return False
-    text = text[len(before) :]
-    if name in values:
-        return text.startswith(values[name]) and _can_render(rest, text[len(values[name]) :], values)
-    variable = _VARIABLES.get(name, _ANY_BUT_SEPARATOR)
-    state: int | None = 0
-    for length, character in enumerate(text, start=1):
-        state = variable.step(state, character)
-        if state is None:
+    @functools.cache
+    def fits(index: int, start: int, bound: frozenset[tuple[str, str]]) -> bool:
+        """Whether ``parts[index:]`` can render to ``text[start:]``; *bound* holds the values used again."""
+        if not text.startswith(parts[index], start):
             return False
-        if state in variable.ends and _can_render(rest, text[length:], {**values, name: text[:length]}):
-            return True
-    return False
+        start += len(parts[index])
+        if index == len(parts) - 1:
+            return start == len(text)
+        name, later = parts[index + 1], set(parts[index + 3 :: 2])
+        kept = frozenset(item for item in bound if item[0] in later)
+        value = dict(bound).get(name)
+        if value is not None:
+            return text.startswith(value, start) and fits(index + 2, start + len(value), kept)
+        variable = _VARIABLES.get(name, _ANY_BUT_SEPARATOR)
+        state: int | None = 0
+        for end in range(start + 1, len(text) + 1):
+            state = variable.step(state, text[end - 1])
+            if state is None:
+                break
+            value = text[start:end]
+            if name in later and text.find(value, end) < 0:
+                break
+            if state in variable.ends and fits(index + 2, end, kept | {(name, value)} if name in later else kept):
+                return True
+        return False
+
+    return fits(0, 0, frozenset())
 
 
 def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
@@ -469,7 +475,7 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
         used = _TEMPLATE_VARIABLE.findall(template) if is_template else []
         other_is_fixed = not (other_is_template and _TEMPLATE_VARIABLE.search(other))
         if len(used) != len(set(used)) and other_is_fixed:
-            return _can_render(template, other, {})
+            return _can_render(template, other)
     return True
 
 
