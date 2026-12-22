@@ -984,6 +984,17 @@ def test_a_log_that_is_a_link_to_another_job_s_is_refused(scheduler, link, tmp_p
     assert not Path(scheduler, "submit").exists()
 
 
+@pytest.mark.parametrize("link", ["output/mdc-bns-1.output", "output/mdc-bns-2.output", "error/mdc-bns-1.error"])
+def test_two_logs_of_one_array_that_are_one_file_are_refused(link, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = Path("slurm", link)
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path / "slurm/output/mdc-bns-3.output")
+    with pytest.raises(ValueError, match="mdc-bns would write two of its files"):
+        _batch_two_streams({"bns": "mdc", "bbh": "mdc"}, n_chunks=3)
+    assert not Path("slurm/submit").exists()
+
+
 @pytest.mark.parametrize("job_name", ["../submit/a", "../output/x", "/a"])
 def test_a_job_name_that_holds_a_path_is_refused(job_name, tmp_path, monkeypatch):
     """Its files would be outside the job directories, where two jobs can share a submit file or a log."""

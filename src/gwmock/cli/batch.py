@@ -284,13 +284,17 @@ def _batch_command_impl(
     planned: dict[Path, _Job] = {}
     for job in jobs:
         for file in (*job.files, *job.logs):
-            # Resolved, as a file already there may be a link to another.
-            if (other := planned.setdefault(file.resolve(), job)) is not job:
+            path = file.resolve()  # a file already there may be a link to another
+            other = planned.get(path)
+            if other is job:
+                raise ValueError(f"The job {job.name} would write two of its files to {path}. Remove the link {file}.")
+            if other is not None:
                 raise ValueError(
                     f"Streams {other.stream} and {job.stream} would both write {file}: the names of their jobs, the "
                     "job-name with the stream's name and an array task's number added, give the same file. Change the "
                     "job-name of one of them."
                 )
+            planned[path] = job
         for file in job.files:
             if file.exists() and not overwrite:
                 kind = "Submit file" if file == job.submit_file else "Wrapper script"
