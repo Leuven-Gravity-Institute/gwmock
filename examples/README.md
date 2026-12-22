@@ -36,6 +36,7 @@ end.
 | Batched generation (the GPU-capable path) | `signal/execution/batched`                                                             |
 | Continuous waves from pulsars             | `signal/cw/et_triangle_sardinia`                                                       |
 | Discontiguous (gapped) segments           | `noise/gapped_segments`                                                                |
+| Every stream of a mock data challenge     | `mdc/et_triangle_and_2l`                                                               |
 | A blank starting point                    | `default_config`                                                                       |
 
 **By waveform library** — `signal.waveform-backend` chooses which library
@@ -100,6 +101,7 @@ each is runnable without editing.
 | `signal/waveform_backend/ripple`                   | signal             | Triangle Sardinia              | Waveforms from **ripple** rather than LAL. Needs `gwmock[jax]`                                                                                             |
 | `signal/execution/batched`                         | signal             | Triangle Sardinia              | A segment's events generated in one batched call. Needs `gwmock[jax]`; add `gwmock[cuda]` for a GPU                                                        |
 | `signal/cw/et_triangle_sardinia`                   | signal             | Triangle Sardinia              | Continuous waves from a pulsar catalogue. Always-on, so every source is in every segment. Needs `gwmock[jax]` and LALPulsar ephemeris tables               |
+| `mdc/et_triangle_and_2l`                           | signal + noise     | Triangle EMR + 2L misaligned   | **Twelve streams in one file**: a one-month ET data challenge, a job for a cluster ([README](mdc/et_triangle_and_2l/README.md))                            |
 
 The `gengli` examples are per-detector rather than per-network because each
 detector draws from its own glitch population file. The `deepextractor` ones are

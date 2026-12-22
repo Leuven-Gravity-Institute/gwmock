@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import get_examples_dir, load_config
+from gwmock.cli.utils.streams import load_streams
 
 _EXAMPLES = get_examples_dir()
 _RUNNER = CliRunner()
@@ -74,6 +75,40 @@ def test_a_different_file_in_the_way_is_not_replaced_silently(tmp_path: Path, mo
     assert result.exit_code != 0
     assert Path("bbh_population.csv").read_text(encoding="utf-8") == "my own catalogue\n"
     assert not Path("config.yaml").exists(), "the configuration was written pointing at the wrong catalogue"
+
+
+_MULTI_STREAM_EXAMPLE = _EXAMPLES / "mdc" / "et_triangle_and_2l" / "config.yaml"
+
+
+def test_a_multi_stream_example_is_copied_as_it_is(tmp_path: Path, monkeypatch):
+    """Rewriting it from the loaded configurations would drop its comments and shared values."""
+    monkeypatch.chdir(tmp_path)
+
+    result = _get("mdc/et_triangle_and_2l", os.path.join("run", "config.yaml"))
+
+    assert result.exit_code == 0, result.output
+    assert Path("run/config.yaml").read_bytes() == _MULTI_STREAM_EXAMPLE.read_bytes()
+    assert [path.name for path in Path("run").iterdir()] == ["config.yaml"]
+
+
+def test_a_multi_stream_example_replaces_a_file_only_with_overwrite(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").write_text("my own configuration\n", encoding="utf-8")
+
+    assert _get("mdc/et_triangle_and_2l", "config.yaml").exit_code != 0
+    assert Path("config.yaml").read_text(encoding="utf-8") == "my own configuration\n"
+
+    assert _get("mdc/et_triangle_and_2l", "config.yaml", "--overwrite").exit_code == 0
+    assert Path("config.yaml").read_bytes() == _MULTI_STREAM_EXAMPLE.read_bytes()
+
+
+def test_no_multi_stream_example_needs_a_data_file_beside_it():
+    """``--get`` copies only the configuration of a multi-stream example, so it must need nothing else."""
+    for config_file in _EXAMPLES.rglob("config.yaml"):
+        for name, config in (load_streams(config_file) or {}).items():
+            population = config.orchestration.population
+            path = population.arguments.get("path") if population is not None else None
+            assert path is None or "://" in path, f"{config_file}, stream {name}: {path}"
 
 
 def test_every_shipped_example_names_no_population_on_a_branch():
