@@ -31,7 +31,6 @@ from __future__ import annotations
 import ast
 import functools
 import inspect
-import os
 import re
 import textwrap
 from collections.abc import Mapping
@@ -168,7 +167,6 @@ _VARIABLES = {
     "duration": _NUMBER,
     "counter": _one_or_more(_DIGITS),
     "detectors": _TOKEN,
-    "detector": _TOKEN,
 }
 _ANY_BUT_SEPARATOR = _one_or_more(None)
 _TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
@@ -232,14 +230,21 @@ def _section_detectors(config: Config) -> dict[str, list[str]]:
 
 @functools.cache
 def _template_variable_names() -> frozenset[str]:
-    """The names a template placeholder can take: every attribute a running orchestrator has.
+    """The names a template placeholder can take: every attribute holding a value in a running orchestrator.
 
     gwmock fills ``{{ name }}`` with the orchestrator's attribute of that name (``expand_template_variables``),
     so the names are the class's attributes plus every ``self.<name>`` the classes it is built from assign.
+    Methods are left out: one would be written into the name as ``<bound method ...>``.
     """
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # noqa: PLC0415  # heavy; needed only here
 
-    names = set(dir(AdapterOrchestrator))
+    names = {
+        name
+        for name in dir(AdapterOrchestrator)
+        if not name.startswith("__")
+        and not callable(attribute := inspect.getattr_static(AdapterOrchestrator, name))
+        and not isinstance(attribute, classmethod)
+    }
     for cls in AdapterOrchestrator.__mro__:
         try:
             source = textwrap.dedent(inspect.getsource(cls))
@@ -289,7 +294,7 @@ def _with_detector_tokens(file_name: str, tokens: list[str] | None) -> list[str]
     Each file is named after one interferometer, so every detector placeholder in one name takes the
     same token. Without tokens, or without a detector placeholder, the template is returned as it is.
     """
-    placeholder = re.compile(r"\{\{\s*detectors?\s*\}\}")
+    placeholder = re.compile(r"\{\{\s*detectors\s*\}\}")
     if not tokens or not placeholder.search(file_name):
         return [file_name]
     return [placeholder.sub(token, file_name) for token in tokens]
@@ -366,36 +371,34 @@ def _patterns_can_coincide(a: list[str | _Variable], b: list[str | _Variable]) -
     return False
 
 
-def _path_pattern(stream: str, directory: Path, file_name: str, is_template: bool) -> list[str | _Variable]:
-    """The whole path a file name lands on, as a pattern.
+def _written_path(stream: str, directory: Path, file_name: str, is_template: bool) -> tuple[Path, str]:
+    """The directory a file name lands in, resolved, and the name within it.
 
-    The writers join the name to the directory, and a name may itself hold directories (``../b/x.gwf``) or
-    be absolute. The directories up to the first one holding a variable are resolved like any other
-    directory (``_directory_key``); ``..`` after a variable is taken off the text.
+    The writers join the name to the directory, and a name may itself hold directories (``../b/x.gwf``)
+    or be absolute. A directory that depends on a variable cannot be resolved before the run gives the
+    variable its value (it may be, or hold, a symbolic link to another stream's), so it is refused.
     """
-
-    def holds_variable(part: str) -> bool:
-        return is_template and _TEMPLATE_VARIABLE.search(part) is not None
-
-    parts = list(PurePath(file_name).parts)
-    while len(parts) > 1 and not holds_variable(parts[0]):
-        directory /= parts.pop(0)
-    rest = PurePath(os.path.normpath(PurePath(*parts))).parts if parts else ()
-    if rest and rest[0] == "..":
-        return _path_pattern(stream, directory / "..", str(PurePath(*rest[1:])), is_template)
-    return [*_directory_key(stream, directory).as_posix(), "/", *_name_pattern("/".join(rest), is_template)]
+    name = PurePath(file_name)
+    if is_template and _TEMPLATE_VARIABLE.search(str(name.parent)):
+        raise ValueError(
+            f"Stream '{stream}': {file_name!r} has a template variable in a directory. In a multi-stream file only "
+            "'{{ detectors }}' may stand there; put the others in the file's own name, so that streams writing "
+            "the same file can be told before they run."
+        )
+    return _directory_key(stream, directory / name.parent), name.name
 
 
 def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
     """Refuse streams that would write the same metadata records or output files.
 
     gwmock names a run's metadata records by batch number alone, so two streams with one metadata
-    directory overwrite each other's records. Two streams overwrite each other's files when the whole
-    paths they write, directory and file-name template, can render to one path, whatever the variables'
-    values: the check does not depend on the values these streams happen to give them.
+    directory overwrite each other's records. Two streams overwrite each other's files when they
+    write in one directory, any directories in the file name included, and their file-name templates can
+    render to one name, whatever the variables' values: the check does not depend on the values these
+    streams happen to give them.
     """
     metadata_owner: dict[Path, str] = {}
-    written: list[tuple[str, str, Path, list[str | _Variable]]] = []
+    written: dict[Path, list[tuple[str, str, Path, list[str | _Variable]]]] = {}
     for name, config in configs.items():
         globals_config = config.globals
         metadata_directory = _resolved(
@@ -410,15 +413,17 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
             )
         metadata_owner[key] = name
         for section, directory, file_name, is_template in _output_targets(config):
-            pattern = _path_pattern(name, directory, file_name, is_template)
-            for owner, owner_section, owner_path, owner_pattern in written:
+            resolved, own_name = _written_path(name, directory, file_name, is_template)
+            pattern = _name_pattern(own_name, is_template)
+            in_directory = written.setdefault(resolved, [])
+            for owner, owner_section, owner_path, owner_pattern in in_directory:
                 if owner != name and _patterns_can_coincide(owner_pattern, pattern):
                     raise ValueError(
                         f"Streams '{owner}' ({owner_section}) and '{name}' ({section}) can both write the same "
                         f"file: {str(owner_path)!r} and {str(directory / file_name)!r} can name one file, so one "
                         "stream would overwrite the other's. Give each stream its own output directory or file name."
                     )
-            written.append((name, section, directory / file_name, pattern))
+            in_directory.append((name, section, directory / file_name, pattern))
 
 
 def refuse_override_into_sibling(
@@ -518,7 +523,11 @@ def _refuse_repeated_keys(node: yaml.Node | None) -> None:
     """Refuse a mapping that gives one key twice, anywhere in the document.
 
     YAML's loader keeps the last value, so a stream named twice would lose the first without a word.
+    A key spelt with ``-`` and again with ``_`` is one key to the configuration, which keeps one of the
+    two values. Stream names are the user's own, so there the two spellings are two streams.
     """
+    root = node.value if isinstance(node, yaml.MappingNode) else []
+    stream_mappings = {id(value) for key, value in root if key.value == STREAMS_KEY}
     seen: set[int] = set()
     frontier = [node]
     while frontier:
@@ -527,17 +536,19 @@ def _refuse_repeated_keys(node: yaml.Node | None) -> None:
             continue
         seen.add(id(current))
         if isinstance(current, yaml.MappingNode):
-            keys: set[tuple[str, str]] = set()
+            keys: dict[tuple[str, str], str] = {}
             for key, value in current.value:
                 frontier += [key, value]
                 if not isinstance(key, yaml.ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
                     continue
-                if (key.tag, key.value) in keys:
+                name = (key.tag, key.value if id(current) in stream_mappings else _same_key(key.value))
+                if name in keys:
+                    earlier = "" if keys[name] == key.value else f", first as {keys[name]!r}"
                     raise ValueError(
-                        f"{key.value!r} is given twice in one mapping (line {key.start_mark.line + 1}); "
-                        "only the last would be read. Rename or remove one."
+                        f"{key.value!r} is given twice in one mapping (line {key.start_mark.line + 1}{earlier}); "
+                        "only one would be read. Remove one, or rename it if it is a name of your own."
                     )
-                keys.add((key.tag, key.value))
+                keys[name] = key.value
         elif isinstance(current, yaml.SequenceNode):
             frontier += current.value
 

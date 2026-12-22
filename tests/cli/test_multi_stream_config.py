@@ -10,6 +10,7 @@ of stream with the same stream run from its own file.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,6 @@ import pytest
 import yaml
 
 from gwmock.cli.simulate import _simulate_impl
-from gwmock.cli.utils import streams as streams_module
 from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.cli.utils.config import Config, load_config
 from gwmock.cli.utils.streams import expand_streams, load_streams, merge_globals, select_streams
@@ -387,9 +387,8 @@ def test_a_number_s_sign_and_exponent_stand_only_where_a_number_has_them(other):
         ("glitch", "../noise/frame-H1.gwf"),
         ("glitch", ["../noise/frame-H1.gwf"]),
         ("glitch", "{cwd}/output/noise/frame-H1.gwf"),
-        ("glitch", "{{ duration }}/../../noise/frame-H1.gwf"),
         (".", "noise/frame-{{ detectors }}.gwf"),
-        (".", "{{ continue_name }}/frame-H1.gwf"),
+        (".", "{{ detectors }}/../noise/frame-H1.gwf"),
         ("link", "frame-H1.gwf"),
         (".", "link/frame-H1.gwf"),
     ],
@@ -399,7 +398,6 @@ def test_a_file_name_holding_a_path_is_compared_where_it_lands(directory, file_n
     monkeypatch.chdir(tmp_path)
     (tmp_path / "output" / "noise").mkdir(parents=True)
     (tmp_path / "output" / "link").symlink_to(tmp_path / "output" / "noise", target_is_directory=True)
-    monkeypatch.setattr(streams_module, "_refuse_unknown_template_variables", lambda name, config: None)
     streams = copy.deepcopy(STREAMS)
     streams["noise"]["orchestration"]["noise"]["output"]["file_name"] = "frame-{{ detectors }}.gwf"
     names = [file_name] if isinstance(file_name, str) else file_name
@@ -408,6 +406,18 @@ def test_a_file_name_holding_a_path_is_compared_where_it_lands(directory, file_n
     glitch.update(output_directory=directory, file_name=names[0] if isinstance(file_name, str) else names)
     with pytest.raises(ValueError, match="can both write the same file"):
         expand_streams(_multi_stream(streams))
+
+
+@pytest.mark.parametrize("variable", ["duration", "start_time", "counter"])
+def test_a_directory_that_depends_on_a_variable_is_refused_naming_its_stream(variable):
+    """Where it leads is known only during the run: ``8/link`` may point into another stream's directory."""
+    streams = copy.deepcopy(STREAMS)
+    output = streams["glitch"]["orchestration"]["noise"]["output"]
+    output["file_name"] = f"{{{{ {variable} }}}}/link/frame-{{{{ detectors }}}}.gwf"
+    with pytest.raises(ValueError, match=r"Stream 'glitch': .* has a template variable in a directory"):
+        expand_streams(_multi_stream(streams))
+    output["file_name"] = f"{{{{ detectors }}}}/frame-{{{{ {variable} }}}}.gwf"
+    assert set(expand_streams(_multi_stream(streams))) == set(STREAMS)
 
 
 def test_file_names_holding_paths_to_different_files_are_accepted(tmp_path, monkeypatch):
@@ -518,6 +528,45 @@ def test_a_name_given_twice_is_refused(tmp_path):
     path.write_text(text + stream)
     with pytest.raises(ValueError, match=r"'noise' is given twice.*line"):
         load_streams(path)
+
+
+@pytest.mark.parametrize("first", ["-", "_"])
+@pytest.mark.parametrize(
+    "path",
+    [("globals",), ("streams", "noise", "globals"), ("streams", "noise", "orchestration", "noise", "output")],
+)
+def test_two_spellings_of_one_key_are_refused(tmp_path, path, first):
+    """gwmock reads both spellings as one setting, so one of the two values would be lost."""
+    document = _multi_stream({"noise": copy.deepcopy(STREAMS["noise"])})
+    mapping = document
+    for key in path:
+        mapping = mapping[key]
+    second = "_" if first == "-" else "-"
+    mapping.pop("output_directory", None)
+    mapping.pop("output-directory", None)
+    mapping |= {f"output{first}directory": "x", f"output{second}directory": "y"}
+    file = tmp_path / "mdc.yaml"
+    file.write_text(yaml.safe_dump(document, sort_keys=False))
+    with pytest.raises(ValueError, match=rf"'output{second}directory' is given twice .*'output{first}directory'"):
+        load_streams(file)
+
+
+def test_stream_names_that_differ_by_a_dash_and_an_underscore_are_two_streams(tmp_path):
+    streams = {name: copy.deepcopy(STREAMS["noise"]) for name in ("a-b", "a_b")}
+    for name, stream in streams.items():
+        stream["globals"] = {"metadata-directory": f"metadata/{name}"}
+        stream["orchestration"]["noise"]["output"]["output_directory"] = name
+    path = tmp_path / "mdc.yaml"
+    path.write_text(yaml.safe_dump(_multi_stream(streams), sort_keys=False))
+    assert set(load_streams(path)) == {"a-b", "a_b"}
+
+
+@pytest.mark.parametrize("method", ["simulate", "from_config", "_resolve_output_directory"])
+def test_a_template_variable_naming_a_method_is_refused(method):
+    streams = copy.deepcopy(STREAMS)
+    streams["glitch"]["orchestration"]["noise"]["output"]["file_name"] = f"E-{{{{ {method} }}}}.gwf"
+    with pytest.raises(ValueError, match=f"Stream 'glitch': the template variable '{method}'"):
+        expand_streams(_multi_stream(streams))
 
 
 def test_yaml_merge_keys_and_aliases_are_not_taken_for_repeated_names(tmp_path):
@@ -745,7 +794,7 @@ def test_a_template_variable_gwmock_cannot_fill_is_refused_at_load_naming_its_st
 
 
 def test_the_known_template_variables_cover_every_attribute_of_a_built_orchestrator(tmp_path, monkeypatch):
-    """The load-time list of names is derived from the class; a built orchestrator must not have more."""
+    """The load-time list of names is derived from the class; a built orchestrator must not hold more values."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "bbh.csv").write_text(_POPULATION)
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator
@@ -756,4 +805,6 @@ def test_the_known_template_variables_cover_every_attribute_of_a_built_orchestra
             orchestration_config=config.orchestration,
             global_simulator_arguments=config.globals.simulator_arguments,
         )
-        assert set(dir(orchestrator)) <= _template_variable_names()
+        values = {name for name in dir(orchestrator) if not name.startswith("__")}
+        values -= {name for name in values if inspect.isroutine(getattr(orchestrator, name))}
+        assert values <= _template_variable_names()

@@ -1230,12 +1230,18 @@ list, are written as given and compared as text. So
 with `E-H1_STRAIN_NOISE-1000000000-8.gwf`, and streams sharing a directory are
 told apart by a literal tag such as `NOISE` or `BBH`. Whole paths are compared,
 including any directories inside `file_name`, after resolving `..`, `.` and
-symbolic links, so two spellings of one path count as the same.
+symbolic links, so two spellings of one path count as the same. For that,
+`{{ detectors }}` is the only variable a directory inside `file_name` may hold;
+the others belong in the file's own name. A variable used twice in one name is
+compared as if each use took its own value, so a name such as
+`{{ start_time }}-{{ start_time }}.gwf` can be refused beside `1-2.gwf`, which
+it never equals; rename one of them.
 
 `--output-dir` and `--metadata-dir` apply to one stream at a time, selected with
 `--stream`, and are refused when they would send it onto another stream's files.
 A key given twice in one mapping, such as two streams of one name, is refused
-too, because YAML would keep only the last.
+too, because only one would be read. Hyphens and underscores count as the same
+there, as in `output-directory` and `output_directory`, except in stream names.
 
 Every template variable in a stream must be one gwmock can fill in, such as
 `{{ detectors }}`, `{{ start_time }}` or `{{ duration }}`. A mistyped name is
@@ -1304,6 +1310,8 @@ is interrupted:
 A stream of a [multi-stream configuration](#several-streams-in-one-file) keeps
 its checkpoint in `.gwmock_checkpoints/streams/<stream>/`, so streams run one
 after another, or as parallel jobs from one directory, each resume on their own.
+The fingerprint below covers the whole file, so let interrupted runs of the
+other streams finish before editing one, or start them again afterwards.
 
 ```bash
 # Start simulation
