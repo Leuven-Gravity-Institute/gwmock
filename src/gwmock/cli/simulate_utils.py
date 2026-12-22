@@ -371,6 +371,7 @@ def _build_population_section(simulator: Simulator, batch: SimulationBatch) -> d
             "n_events": len(simulator._population_events),
             "parameter_names": list(simulator._population_events[0].keys()) if simulator._population_events else [],
             "metadata": simulator_metadata["orchestration"]["population"]["metadata"],
+            "part": simulator.part_record(),
         }
 
     signal_metadata = simulator_metadata.get("signal", {}).get("arguments", {})
@@ -2924,7 +2925,7 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
-def execute_plan(  # noqa: PLR0915
+def execute_plan(  # noqa: PLR0912, PLR0915
     plan: SimulationPlan,
     output_directory: Path,
     metadata_directory: Path,
@@ -3094,9 +3095,16 @@ def execute_plan(  # noqa: PLR0915
                 # Tails that outlive their segment go to disk, beside the checkpoint that records them,
                 # so memory holds the segment being built rather than every signal still in band.
                 simulator.tail_spill_directory = checkpoint_manager.tail_directory / simulator_name
+            # A part of a split stream writes only the segments its events reach. A record being reproduced
+            # names its own segment and carries the state before it, so there is nothing to leave out.
+            is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
+            first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
 
             # Process batches sequentially, maintaining state across them
             for batch_idx, batch in enumerate(batches):
+                if batch.batch_index < first_batch_index:
+                    p_bar.update(1)
+                    continue
                 # Skip batches that were already completed AND whose outputs were verified
                 # on disk during reconciliation (for resumption after interrupt).
                 if batch.batch_index in completed_batch_indices:
@@ -3141,6 +3149,14 @@ def execute_plan(  # noqa: PLR0915
                     tail_batch_index = (simulator_tails.get(batch.simulator_name) or {}).get("batch_index")
                     restore_batch_state(simulator, batch, state_for_batch, spillover_for_batch, tail_batch_index)
                     logger.debug("[EXECUTE] Batch %s: After restore - counter=%s", batch.batch_index, simulator.counter)
+                    if (
+                        is_part
+                        and batch.batch_index > first_batch_index
+                        and cast(AdapterOrchestrator, simulator).part_ends_with(batch.batch_index - 1)
+                    ):
+                        # After the restore, so a run resumed once its last segment was written stops here too.
+                        logger.info("The part's events are all written; it ends with batch %d.", batch.batch_index - 1)
+                        break
                     pre_batch_state = copy.deepcopy(simulator.state)
                     # Spillover too, and separately, because it is not part of `state`. `simulate`
                     # consumes `cached_data_chunks` and replaces it with the new tail, so a retry

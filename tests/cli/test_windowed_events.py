@@ -20,7 +20,7 @@ import pytest
 import yaml
 from gwmock_data.multichannel_series import ON_GRID_EPOCH_METADATA_KEY, ON_GRID_METADATA_KEY
 
-from gwmock.cli.utils.config import Config
+from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.utils.errors import DeterministicRefusalError
 
@@ -401,3 +401,25 @@ def test_a_window_is_trimmed_to_a_segment_that_is_not_a_whole_number_of_samples(
         np.testing.assert_allclose(data, _strain(_LONG, times), rtol=0.0, atol=1e-12)
         assert not orchestrator.cached_data_chunks
         orchestrator.update_state()
+
+
+@pytest.mark.requires_lalsuite
+def test_a_long_event_split_from_the_others_ends_its_part_with_its_last_window(tmp_path):
+    """A part goes on for as long as an event generated in windows does, and its frames add up to the whole run."""
+    events = [_SHORT, _LONG]
+    whole = [data for data, _ in _run(_orchestrator(tmp_path / "whole", _AnalyticAdapter(), events))]
+    total = np.zeros_like(np.stack(whole))
+    written = {}
+    for index in (1, 2):
+        part = _orchestrator(tmp_path / str(index), _AnalyticAdapter(), events)
+        part.part = PopulationPart(index=index, count=2)
+        segment = part.begin_part()
+        written[index] = []
+        while not written[index] or not part.part_ends_with(segment - 1):
+            written[index].append(segment)
+            total[segment] += _run(part, 1)[0][0]
+            segment += 1
+    # Part 1 holds the long event, which starts first and ends in segment 2; part 2 the short one, in segment 1,
+    # and as the last part it goes on to the end of the run.
+    assert written == {1: [0, 1, 2], 2: [1, 2, 3]}
+    np.testing.assert_allclose(total, np.stack(whole), rtol=0.0, atol=1e-12)

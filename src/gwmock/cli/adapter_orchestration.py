@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
+from astropy.units import Quantity
 from gwmock_data import TimeSeries as ChannelSeries
 from gwmock_noise import SimulationResult
 from gwmock_pop import GWPopSimulator
@@ -135,6 +138,27 @@ class AdapterOrchestrationResult:
     duty_cycle_segment_paths: list[Path] = field(default_factory=list)
 
 
+@dataclass(frozen=True, slots=True)
+class PartPlan:
+    """What one part of a split signal stream generates.
+
+    Attributes:
+        events: Catalogue positions of the part's events, in the order they are generated.
+        first_segment: Index of the first segment the part writes.
+        next_first_segment: Index of the first segment the next part writes, or the run's number of
+            segments for the last part. The part writes every segment up to it.
+    """
+
+    events: tuple[int, ...]
+    first_segment: int
+    next_first_segment: int
+
+
+def _plain_value(value: Any) -> Any:
+    """A numpy scalar as the Python number it holds, anything else unchanged."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def _normalize_keys(values: dict[str, Any]) -> dict[str, Any]:
     """Convert YAML-style hyphenated keys into Python identifiers."""
     return {key.replace("-", "_"): value for key, value in values.items()}
@@ -170,7 +194,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     #: resumed run keeps generating the events it had claimed.
     windowed_event_ids = StateAttribute(default_factory=list)
 
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913, PLR0915
         self,
         *,
         population_events: list[dict[str, Any]],
@@ -268,6 +292,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         # `_placement_order`, because it costs one query per event and the continuous-wave and
         # stochastic paths never consume the catalogue this way.
         self._placement_order_cache: tuple[int, ...] | None = None
+        # The part of the stream this run generates, None for a whole one, and the part's layout,
+        # established with the placement order (`_part_plan`).
+        population_config = orchestration_config.population
+        self.part = None if population_config is None else population_config.part
+        self._part_plan_cache: PartPlan | None = None
         #: Whether the run has been checked for a span that no event reaches. Once per orchestrator.
         self._empty_span_checked = False
         #: Whether the batched path has checked the catalogue's columns. Once per orchestrator.
@@ -681,7 +710,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 # so nothing is ever consumed and the count would read as the full catalogue
                 # forever -- true but misleading. Reported as null there instead.
                 "population_events_remaining": (
-                    None if self._source_type == "cw" else len(self._population_events) - int(self.population_index)
+                    None
+                    if self._source_type == "cw"
+                    else (len(self._population_events) if self.part is None else len(self._part_plan().events))
+                    - int(self.population_index)
                 ),
                 "population": {
                     "metadata": self._population_metadata,
@@ -1404,9 +1436,117 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         Returns:
             Catalogue positions in consumption order.
         """
+        if self.part is not None:
+            return self._part_plan().events
+        return self._full_placement_order()
+
+    def _full_placement_order(self) -> tuple[int, ...]:
+        """The placement order of the whole catalogue, whichever part of it this run generates."""
         if self._placement_order_cache is None:
             self._placement_order_cache = tuple(sorted(range(len(self._population_events)), key=self._placement_key))
         return self._placement_order_cache
+
+    def _part_plan(self) -> PartPlan:
+        """The events and the first segment of this part, and the segment where the next part starts.
+
+        The events that reach the run are taken in placement order and cut into ``count`` blocks of equal
+        size, give or take one. A part therefore reaches only the segments around its own events and writes
+        no others: a part per hour of a month does not write the month's other frames full of zeros.
+
+        Part 1 starts at the run's first segment and every other part at the segment its first event
+        starts in. A part ends once its events are placed and the next part has started
+        (:meth:`part_ends_with`), so the parts together write every segment, quiet stretches included.
+
+        Every part works this out from the whole catalogue, so all of them agree without talking to each other.
+        """
+        if self._part_plan_cache is not None:
+            return self._part_plan_cache
+        if self.part is None:
+            raise ValueError("this run is not a part of a split stream")
+        layout = self.segment_layout
+        if self._source_type == "cw":
+            # Every source is present in every segment, so a part has fewer sources, not fewer segments.
+            reaching = tuple(range(len(self._population_events)))
+        else:
+            reaching = tuple(
+                position
+                for position in self._full_placement_order()
+                if self._placement_key(position) < layout.end_time
+                and not self._event_ended_before(self._population_events[position], layout.start_time)
+            )
+        bounds = [index * len(reaching) // self.part.count for index in range(self.part.count + 1)]
+
+        def first_segment(part_index: int) -> int:
+            if part_index == 1 or self._source_type == "cw":
+                return 0
+            if bounds[part_index - 1] >= len(reaching):
+                return layout.count - 1
+            start = self._placement_key(reaching[bounds[part_index - 1]])
+            # The rule that claims an event for a segment: the first one ending after the event starts.
+            return next(index for index in range(layout.count) if start < layout.epoch(index) + layout.duration)
+
+        index = self.part.index
+        self._part_plan_cache = PartPlan(
+            events=reaching[bounds[index - 1] : bounds[index]],
+            first_segment=first_segment(index),
+            next_first_segment=layout.count if index == self.part.count else first_segment(index + 1),
+        )
+        return self._part_plan_cache
+
+    def begin_part(self) -> int:
+        """Move a fresh run of a part to the first segment it writes.
+
+        Returns:
+            That segment's index.
+        """
+        first = self._part_plan().first_segment
+        self.counter = first
+        self.start_time = Quantity(self.segment_layout.epoch(first), unit="s")
+        return first
+
+    def part_ends_with(self, segment_index: int) -> bool:
+        """Whether the part has nothing left to write after *segment_index*, the segment last generated.
+
+        True once every event of the part is placed, no signal is left to carry forward, and the next part
+        has started, or at the run's last segment.
+        """
+        plan = self._part_plan()
+        if segment_index >= self.segment_layout.count - 1:
+            return True
+        return (
+            self._source_type != "cw"
+            and segment_index + 1 >= plan.next_first_segment
+            and int(self.population_index) >= len(plan.events)
+            and not self.windowed_event_ids
+            and not self.cached_data_chunks
+        )
+
+    def part_record(self) -> dict[str, Any] | None:
+        """What a metadata record says about the part, for the merge to check the set of parts by.
+
+        Read after the batch's segment is generated. None for a run that is not a part.
+        """
+        if self.part is None:
+            return None
+        plan = self._part_plan()
+        segment = int(self.counter)
+        return {
+            "index": self.part.index,
+            "count": self.part.count,
+            "n_events": len(plan.events),
+            "segment": segment,
+            "first_segment": plan.first_segment,
+            "last": self.part_ends_with(segment),
+            "population_sha256": self._population_digest,
+        }
+
+    @cached_property
+    def _population_digest(self) -> str:
+        """SHA-256 of every event of the whole population, by which parts prove they drew the same one."""
+        digest = hashlib.sha256()
+        for event in self._population_events:
+            digest.update(repr(sorted((str(key), _plain_value(value)) for key, value in event.items())).encode())
+        return digest.hexdigest()
 
     def _placement_key(self, position: int) -> float:
         """Return the time the event at *position* starts, for ordering consumption.
@@ -1540,16 +1680,19 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             Whether the event's content is wholly behind this segment. Events without a
             ``coa_time``, and events whose tail is unknown, are never reported as finished.
         """
+        return self._event_ended_before(parameters, float(getattr(self.start_time, "value", self.start_time)))
+
+    def _event_ended_before(self, parameters: Mapping[str, Any], gps_time: float) -> bool:
+        """Return whether this event's waveform has finished before *gps_time*, False when that is unknown."""
         coa_time = parameters.get("coa_time")
         if coa_time is None:
             return False
         tail = self._post_coalescence_duration(parameters)
         if tail is None:
             return False
-        start_time_value = float(getattr(self.start_time, "value", self.start_time))
         # Strict, so an event ending exactly on the boundary is claimed: its final sample lands on
         # the segment's first sample. The upper bound is strict at its own end for the same reason.
-        return float(coa_time) + float(tail) < start_time_value
+        return float(coa_time) + float(tail) < gps_time
 
     def _post_coalescence_duration(self, parameters: Mapping[str, Any]) -> float | None:
         """Return the event's waveform tail in seconds, or ``None`` when the simulator cannot say.
@@ -2079,7 +2222,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
         strain = None
         self._batch_injections = []
-        for source_id, source in enumerate(self._population_events):
+        source_ids = range(len(self._population_events)) if self.part is None else self._part_plan().events
+        for source_id in source_ids:
+            source = self._population_events[source_id]
             parameters = {**self.waveform_arguments, **dict(source)}
             strain = self.signal_adapter.simulate(
                 parameters,
@@ -2108,9 +2253,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             # them. The index now accumulates per batch, so appending here is what it looks like.
             self._batch_injections.append({"event_id": source_id, "parameters": dict(source)})
 
-        if strain is None:  # pragma: no cover - guarded by the empty-catalogue check above
+        if strain is None:  # a part with no source: more parts than sources
             return TimeSeriesList()
-        strain.metadata.update({"continuous_wave_sources": len(self._population_events)})
+        strain.metadata.update({"continuous_wave_sources": len(source_ids)})
         return TimeSeriesList([strain])
 
     def _simulate_stationary_signal_segment(self) -> TimeSeriesList:

@@ -53,9 +53,28 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         Path,
         typer.Option(
             "--output-dir",
-            help="Where a whole-segment merge (no files given) writes one file per channel.",
+            help=(
+                "Where a whole-segment merge (no files given) writes one file per channel, 'merged' by "
+                "default, or where --parts writes the stream's files instead of the stream's own directory."
+            ),
         ),
-    ] = Path("merged"),
+    ]
+    | None = None,
+    parts: Annotated[
+        Path,
+        typer.Option(
+            "--parts",
+            help=(
+                "Add up the parts of a stream run with 'gwmock simulate --part'. Give the stream's metadata "
+                "directory, the one holding 'parts'. The set is refused unless it is complete. The files "
+                "are written where the unsplit stream would have written them, or to --output-dir."
+            ),
+        ),
+    ]
+    | None = None,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="With --parts, replace merged files that exist.")
+    ] = False,
     skip_unmatched: Annotated[
         bool,
         typer.Option(
@@ -140,7 +159,9 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             merged HDF5 file. If False the file carries none, as data released for a blind challenge
             should: the record keeps the sources' configurations and seeds.
 
-        output_dir (Path): Directory a whole-segment merge writes its files to.
+        output_dir (Path | None): Directory a whole-segment merge or a merge of parts writes its files to.
+        parts (Path | None): Metadata directory of a split stream whose parts are to be added up.
+        overwrite (bool): In a merge of parts, replace output files that exist.
         skip_unmatched (bool): In a whole-segment merge, skip with a warning each channel written to
             one file only, instead of refusing the record.
         copy_channel (list[str] | None): Channels carried into the merged file unchanged, each read
@@ -152,6 +173,22 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
     """
     import datetime
 
+    options = {
+        "author": author,
+        "email": email,
+        "include_injection_parameters": include_injection_parameters,
+        "split_metadata": split_metadata,
+        "embed_metadata": embed_metadata,
+    }
+    if parts is not None:
+        if file_names or metadata or output or output_channel or copy_channel:
+            raise ValueError(
+                "--parts finds the files, their records and their channel itself; it takes only --output-dir, "
+                "--overwrite and the options about the record."
+            )
+        _merge_parts(parts, output_dir=output_dir, overwrite=overwrite, options=options)
+        return
+
     if not file_names:
         if copy_channel:
             raise ValueError(
@@ -161,15 +198,9 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             metadata=metadata,
             output=output,
             output_channel=output_channel,
-            output_dir=output_dir,
+            output_dir=output_dir or Path("merged"),
             skip_unmatched=skip_unmatched,
-            options={
-                "author": author,
-                "email": email,
-                "include_injection_parameters": include_injection_parameters,
-                "split_metadata": split_metadata,
-                "embed_metadata": embed_metadata,
-            },
+            options=options,
         )
         return
 
@@ -452,6 +483,43 @@ def _read_copied_channels(sources: dict[str, Path], start_time: Any, duration: A
         series.channel = name
         copied[name] = series
     return copied
+
+
+def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite: bool, options: dict) -> None:
+    """Add up the parts of a split stream into the files the unsplit stream writes.
+
+    A frame that one part wrote alone is copied through the same path, so every file gets a record naming
+    the parts it is made of.
+
+    Args:
+        metadata_directory: The split stream's metadata directory, holding ``parts/``.
+        output_dir: Directory to write to instead of the stream's own.
+        overwrite: Whether to replace output files that exist.
+        options: The remaining options, passed to each merge unchanged.
+
+    Raises:
+        ValueError: If the parts are not a complete set (see ``load_split_stream``).
+        FileExistsError: If an output file exists and *overwrite* is off.
+    """
+    from gwmock.cli.utils.parts import load_split_stream
+
+    split = load_split_stream(metadata_directory)
+    targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
+    if len(set(targets.values())) < len(targets):
+        raise ValueError("--output-dir would put files of the same name from different directories in one place.")
+    existing = sorted(str(target) for target in targets.values() if target.exists())
+    if existing and not overwrite:
+        raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")
+    for whole, (channel, sources) in sorted(split.frames.items()):
+        targets[whole].parent.mkdir(parents=True, exist_ok=True)
+        merge_command(
+            file_names=[path for path, _ in sources],
+            channel=channel,
+            output=str(targets[whole]),
+            metadata=[str(record) for _, record in sources],
+            **options,
+        )
+    typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
 
 
 def _merge_run_segments(

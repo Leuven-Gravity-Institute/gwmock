@@ -90,7 +90,10 @@ _logger = logging.getLogger("gwmock")
 #: kinds: ``duty-cycle`` (a frame's state-vector file) and ``duty-cycle-segments`` (the run's segment
 #: files, recorded by the batch that wrote them). A record written by an older gwmock has no
 #: ``duty_cycle`` key, which is not the same fact as a run without a duty cycle.
-SCHEMA_VERSION = "1.10.0"
+#:
+#: 1.11.0: ``population.part`` says which part of a split signal stream the run is
+#: (``gwmock simulate --part``), ``null`` for a run that is not split.
+SCHEMA_VERSION = "1.11.0"
 
 #: Infix of a saved random-number state file beside its record: ``<record stem>_state_<key>.npy``.
 STATE_FILE_INFIX = "_state_"
@@ -160,6 +163,28 @@ class SubpackageVersions(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class PartSection(BaseModel):
+    """Which part of a split signal stream a record belongs to, for the merge to check the set by.
+
+    Attributes:
+        index: The part, from 1 to ``count``.
+        count: How many parts the stream is split into.
+        n_events: Events this part generates; the section's own ``n_events`` counts the whole population.
+        segment: Index of the segment this record describes, counted in the whole run.
+        first_segment: Index of the first segment the part writes.
+        last: Whether this is the last segment the part writes.
+        population_sha256: Digest of the whole population as drawn, the same in every part.
+    """
+
+    index: int
+    count: int
+    n_events: int
+    segment: int
+    first_segment: int
+    last: bool
+    population_sha256: str
+
+
 class PopulationSection(BaseModel):
     """Population provenance stored in a metadata record."""
 
@@ -168,6 +193,7 @@ class PopulationSection(BaseModel):
     n_events: int | None = None
     parameter_names: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    part: PartSection | None = None
 
 
 class SignalSection(BaseModel):

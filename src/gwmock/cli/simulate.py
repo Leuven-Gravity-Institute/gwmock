@@ -144,6 +144,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     dry_run: bool = False,
     isolate: bool = False,
     streams: list[str] | None = None,
+    part: str | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -166,6 +167,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         dry_run: If True, only validate the plan without executing.
         isolate: Reproduction mode: re-run inside the recorded environment.
         streams: Names of the streams to run from a multi-stream configuration; all when empty.
+        part: ``k/n`` to generate only part k of n of the one signal stream being run.
 
     Returns:
         None
@@ -190,6 +192,12 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         create_plan_from_config,
         create_plan_from_metadata_files,
     )
+    from gwmock.cli.utils.parts import (  # pylint: disable=import-outside-toplevel
+        config_for_part,
+        parse_part,
+        part_directory,
+        part_label,
+    )
     from gwmock.monitor.resource import ResourceMonitor  # pylint: disable=import-outside-toplevel
 
     logger = logging.getLogger("gwmock")
@@ -201,6 +209,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     try:
         # ===== Normalize input: accept both string and list =====
         config_file_names_list = [config_file_names] if isinstance(config_file_names, str) else config_file_names
+        selected_part = None if part is None else parse_part(part)
 
         # ===== Auto-detect mode: Config file vs Metadata files =====
         if len(config_file_names_list) == 1:
@@ -245,6 +254,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     else working_dir / metadata_dir_config
                 )
                 final_metadata_dir = Path(metadata_dir) if metadata_dir else config_metadata_dir
+                if metadata_dir and selected_part is not None:
+                    # The configured directory already has the part's own in it; one given here does not.
+                    final_metadata_dir = part_directory(metadata_dir, selected_part)
 
             logger.debug("Output directory: %s", final_output_dir)
             if final_metadata_dir:
@@ -274,11 +286,14 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
             resource_monitor.log_summary(logger)
 
             # Write the resource usage summary to a json file.
-            resource_file = working_dir / (
-                RESOURCE_USAGE_SUMMARY_FILE_NAME
-                if stream is None
-                else STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream=stream)
-            )
+            if selected_part is not None and final_metadata_dir is not None:
+                resource_file = final_metadata_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
+            else:
+                resource_file = working_dir / (
+                    RESOURCE_USAGE_SUMMARY_FILE_NAME
+                    if stream is None
+                    else STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream=stream)
+                )
             resource_monitor.save_metrics(resource_file, overwrite=True)
 
             logger.info(
@@ -290,6 +305,10 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         # ===== Create plan (unified approach: both modes create same data structure) =====
         if streams and is_metadata:
             raise ValueError("--stream selects streams of a configuration file; it does not apply to metadata files.")
+        if selected_part is not None and is_metadata:
+            raise ValueError("--part splits a stream of a configuration file; a metadata file already names its part.")
+        if selected_part is not None and not metadata:
+            raise ValueError("--part needs the metadata records: 'gwmock merge --parts' checks the set by them.")
 
         if is_metadata:
             logger.info("Reproduction mode: %d metadata file(s)", len(config_file_names_list))
@@ -358,6 +377,10 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     refuse_override_into_sibling(stream_configs, next(iter(selected)), output_dir, metadata_dir)
                 logger.info("Running %d of %d stream(s): %s", len(selected), len(stream_configs), ", ".join(selected))
                 runs = list(selected.items())
+            if selected_part is not None:
+                if len(runs) > 1:
+                    raise ValueError("--part splits one stream; name it with --stream.")
+                runs = [(stream, config_for_part(config, selected_part)) for stream, config in runs]
             logger.debug("Configuration loaded successfully from %s", config_file_names_list[0])
             for stream, config in runs:
                 require_population_path_found(config, config_path)
@@ -365,6 +388,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                 # from one directory, or one after another, must not share it. They sit under "streams", so
                 # no stream's name can be that of a directory an ordinary run keeps (its "tails").
                 stream_checkpoint_dir = checkpoint_dir if stream is None else checkpoint_dir / "streams" / stream
+                if selected_part is not None:
+                    stream_checkpoint_dir = part_directory(stream_checkpoint_dir, selected_part)
+                    logger.info("Running part %s", part_label(selected_part))
                 stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
                 plan = create_plan_from_config(
                     config, stream_checkpoint_dir, author=author, email=email, config_file=config_path
@@ -438,6 +464,15 @@ def simulate_command(
             "Without it, every stream runs, one after another.",
         ),
     ] = None,
+    part: Annotated[
+        str | None,
+        typer.Option(
+            "--part",
+            metavar="K/N",
+            help="Generate only part K of N of a signal stream, split by its events, so that N jobs can share "
+            "the work. Each part writes to directories of its own; 'gwmock merge --parts' adds them up.",
+        ),
+    ] = None,
 ) -> None:
     """Generate gravitational wave simulation data using specified simulators.
 
@@ -486,4 +521,5 @@ def simulate_command(
         dry_run=dry_run,
         isolate=isolate,
         streams=stream,
+        part=part,
     )

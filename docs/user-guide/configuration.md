@@ -79,6 +79,18 @@ Each stream can run as its own job from the same file and the same working
 directory. `--output-dir` and `--metadata-dir` apply only when one stream is
 selected, since several streams would otherwise write to the same place.
 
+#### Flag `--part` (optional)
+
+Generate only one part of a signal stream, so that several jobs share its
+events. Part 3 of 100:
+
+```bash
+gwmock simulate mdc.yaml --stream triangle-bbh --part 3/100
+```
+
+See
+[Split a signal stream into parts](cluster.md#split-a-signal-stream-into-parts).
+
 #### Flag `--metadata` (optional)
 
 Generate metadata files along with the data (automatically enabled by default):
@@ -204,8 +216,8 @@ The interactive editor provides:
 | `/geometries`                       | List available detector geometries                      |
 | `/noise psd <value>`                | Set noise PSD                                           |
 | `/noise detectors <list>`           | Set detector network                                    |
-| `/batch chunks-enabled true`        | Enable chunking for parallel execution                  |
-| `/batch chunks-n-chunks <n>`        | Set number of chunks                                    |
+| `/batch chunks-enabled true`        | Split a signal stream into parts for `gwmock batch`     |
+| `/batch chunks-n-chunks <n>`        | Set number of parts                                     |
 | `/save <filename>`                  | Save configuration to file                              |
 | `/generate-script slurm <filename>` | Generate SLURM job script                               |
 | `/generate-script local <filename>` | Generate local execution script                         |
@@ -221,8 +233,6 @@ gwmock config --interactive
 /template noise
 /noise psd ET_10_full_cryo_psd
 /noise detectors ET-Triangle-EMR
-/batch chunks-enabled true
-/batch chunks-n-chunks 4
 /save my_config.yaml
 /generate-script slurm submit.sh
 ```

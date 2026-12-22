@@ -122,6 +122,21 @@ class SimulatorConfig(BaseModel):
         return v
 
 
+class PopulationPart(BaseModel):
+    """Which part of a split signal stream a run is: part ``index`` of ``count``, counted from 1."""
+
+    index: int = Field(..., ge=1, description="Which part this run is, from 1 to count")
+    count: int = Field(..., ge=1, description="How many parts the stream is split into")
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _validate_index(self) -> PopulationPart:
+        if self.index > self.count:
+            raise ValueError(f"there is no part {self.index} of {self.count}: parts are numbered 1 to {self.count}")
+        return self
+
+
 class PopulationConfig(BaseModel):
     """Adapter-backed population configuration."""
 
@@ -134,6 +149,13 @@ class PopulationConfig(BaseModel):
     source_type: str | None = Field(default=None, alias="source-type", description="Optional explicit source type")
     sort_by: str | None = Field(default="coa_time", alias="sort-by", description="Event ordering key")
     arguments: dict[str, Any] = Field(default_factory=dict, description="Arguments passed to the population backend")
+    part: PopulationPart | None = Field(
+        default=None,
+        description=(
+            "Generate only one part of the population's events. Set by 'gwmock simulate --part', which also "
+            "gives the part directories of its own, and recorded so that the part can be reproduced."
+        ),
+    )
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
@@ -805,10 +827,12 @@ class GlobalsConfig(BaseModel):
 
 
 class ChunkConfig(BaseModel):
-    """Configuration for splitting simulations into parallel chunks."""
+    """Configuration for splitting a signal stream's events between the tasks of a job array."""
 
-    enabled: bool = Field(default=False, description="Enable chunking for parallel execution")
-    n_chunks: int = Field(default=1, alias="n-chunks", description="Number of chunks to split the simulation into")
+    enabled: bool = Field(default=False, description="Split a signal stream into parts that run as array tasks")
+    n_chunks: int = Field(
+        default=1, alias="n-chunks", description="Number of parts, the n of 'gwmock simulate --part k/n'"
+    )
     parallel: bool = Field(default=True, description="Run chunks in parallel (local) or submit as array job (SLURM)")
 
     @field_validator("n_chunks")
@@ -897,6 +921,35 @@ class Config(BaseModel):
                 f"one anchor and is only validated to that span. Use shorter segments -- each one "
                 f"re-anchors, so a run of any total length is fine -- or "
                 f"'projection-backend: numpy', which asks Astropy for every sample."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_part(self) -> Config:
+        """Refuse a part of a stream whose parts could not add up to the unsplit run."""
+        population = self.orchestration.population
+        if population is None or population.part is None:
+            return self
+        if self.orchestration.noise is not None:
+            raise ValueError(
+                "a run that generates noise or glitches cannot be split into parts: every part would generate the "
+                "same noise again, and the parts added together would hold it several times. Put the noise in a "
+                "stream of its own and split only the signal stream."
+            )
+        if self.orchestration.signal is None:
+            raise ValueError("a run without orchestration.signal generates no events to split into parts.")
+        if self.orchestration.duty_cycle is not None:
+            raise ValueError(
+                "a run with a duty cycle cannot be split into parts: every part would write the same state vectors "
+                "and segment lists. Put the duty cycle in the noise stream."
+            )
+        if not any(
+            key.replace("-", "_") == "seed" and value is not None
+            for key, value in self.globals.simulator_arguments.items()
+        ):
+            raise ValueError(
+                "a run split into parts needs 'seed' in globals.simulator-arguments: every part must draw the same "
+                "population."
             )
         return self
 

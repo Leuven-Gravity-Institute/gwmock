@@ -241,8 +241,8 @@ GLOBALS_DESC: dict[str, str] = {
 BATCH_DESC: dict[str, str] = {
     "scheduler": "Scheduler name (default: slurm)",
     "job-name": "Job name",
-    "chunks-enabled": "Enable chunking for parallel execution (true/false)",
-    "chunks-n-chunks": "Number of chunks to split the simulation into",
+    "chunks-enabled": "Split a signal stream into parts, one array task each (true/false)",
+    "chunks-n-chunks": "Number of parts to split the signal stream into",
     "chunks-parallel": "Run chunks in parallel (local) or as array job (SLURM)",
 }
 

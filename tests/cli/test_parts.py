@@ -1,0 +1,550 @@
+"""One signal stream split into parts that run as separate jobs, and added up again.
+
+``gwmock simulate --part k/n`` generates one block of a stream's events, and ``gwmock merge --parts`` adds the
+blocks up. The reference throughout is the same configuration run whole, with real waveforms: the split must
+give its frames back to the rounding of the additions, with signals that cross frame boundaries and frames that
+hold none.
+"""
+
+from __future__ import annotations
+
+import copy
+import csv
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from gwmock_data.io import read_hdf5
+from typer.testing import CliRunner
+
+from gwmock.cli import simulate_utils
+from gwmock.cli.batch import _batch_command_impl
+from gwmock.cli.main import app
+from gwmock.cli.utils.config import Config, PopulationPart
+from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
+
+_START = 1577491296
+_DURATION = 8
+_SEGMENTS = 6
+#: Seconds after the run's start. The first two merge just after a boundary, so their inspirals begin in the
+#: frame before; the third and fourth overlap; none reaches the last frame. The event long before the run and
+#: the one after it belong to no part.
+_COALESCENCES = (-500.0, 8.4, 16.3, 28.0, 28.7, 900.0)
+_IN_THE_RUN = 4
+
+
+def _population(path: Path, coalescences: tuple[float, ...] = _COALESCENCES) -> None:
+    rows = [
+        {
+            "detector_frame_mass_1": 30.0 + index,
+            "detector_frame_mass_2": 25.0,
+            "coa_time": _START + offset,
+            "distance": 400.0 + 50 * index,
+            "declination": 0.3,
+            "right_ascension": 1.1 + index,
+            "polarization_angle": 0.2,
+            "inclination": 0.5,
+        }
+        for index, offset in enumerate(coalescences)
+    ]
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _config(tag: str = "run") -> dict[str, Any]:
+    return {
+        "globals": {
+            "working-directory": ".",
+            "output-directory": f"output-{tag}",
+            "metadata-directory": f"metadata-{tag}",
+            "simulator-arguments": {
+                "seed": 7,
+                "sampling-frequency": 1024,
+                "duration": _DURATION,
+                "total-duration": _DURATION * _SEGMENTS,
+                "start-time": _START,
+            },
+        },
+        "orchestration": {
+            "population": {
+                "backend": "FilePopulationLoader",
+                "source-type": "bbh",
+                "arguments": {"path": "population.csv"},
+            },
+            "signal": {
+                "detectors": ["E1", "E2"],
+                "waveform-model": "IMRPhenomD",
+                "minimum-frequency": 20,
+                "output": {
+                    "file_name": "{{ detectors }}-{{ start_time }}-{{ duration }}.hdf5",
+                    "output_directory": "signal",
+                    "arguments": {"channel": "{{ detectors }}:STRAIN"},
+                },
+            },
+        },
+    }
+
+
+def _noise_orchestration() -> dict[str, Any]:
+    return {
+        "noise": {
+            "arguments": {"detectors": ["E1"], "psd_file": "ET_10_full_cryo_psd"},
+            "output": {"file_name": "noise.hdf5", "output_directory": "noise"},
+        }
+    }
+
+
+def _run(*arguments: str) -> None:
+    result = CliRunner().invoke(app, list(arguments))
+    assert result.exit_code == 0, f"{arguments}: {result.output}\n{result.exception!r}"
+
+
+def _fails(caplog: pytest.LogCaptureFixture, *arguments: str) -> str:
+    caplog.clear()
+    result = CliRunner().invoke(app, list(arguments))
+    assert result.exit_code != 0
+    return " ".join([result.output, repr(result.exception), caplog.text])
+
+
+def _write(name: str, config: dict[str, Any]) -> str:
+    Path(name).write_text(yaml.safe_dump(config, sort_keys=False))
+    return name
+
+
+def _strain(directory: Path) -> dict[str, np.ndarray]:
+    return {path.name: np.asarray(next(iter(read_hdf5(path).values()))) for path in sorted(directory.glob("*.hdf5"))}
+
+
+def _assert_same_frames(directory: Path, reference: dict[str, np.ndarray]) -> None:
+    """Every sample equal to the rounding of the additions: signals that overlap are added in another order."""
+    frames = _strain(directory)
+    assert frames.keys() == reference.keys()
+    peak = max(np.abs(strain).max() for strain in reference.values())
+    for name, expected in reference.items():
+        difference = np.abs(frames[name] - expected).max()
+        assert difference <= _IN_THE_RUN * np.finfo(float).eps * peak, name
+        np.testing.assert_array_equal(frames[name] == 0.0, expected == 0.0, err_msg=name)
+
+
+def _part_records(metadata: Path) -> dict[str, list[dict[str, Any]]]:
+    return {
+        directory.name: sorted(
+            (json.loads(file.read_text()) for file in directory.glob("*.metadata.json")),
+            key=lambda record: record["batch_index"],
+        )
+        for directory in sorted((metadata / "parts").iterdir())
+    }
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory) -> Path:
+    """A directory holding the run made whole, and the same run made in three parts, not yet added up."""
+    directory = tmp_path_factory.mktemp("parts")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(directory)
+        _population(Path("population.csv"))
+        _run("simulate", _write("whole.yaml", _config("whole")))
+        split = _write("split.yaml", _config("split"))
+        for index in (3, 1, 2):  # in any order
+            _run("simulate", split, "--part", f"{index}/3")
+    return directory
+
+
+@pytest.fixture
+def workspace(runs, tmp_path, monkeypatch) -> Path:
+    """A copy of :func:`runs` that a test may change, as the current directory."""
+    shutil.copytree(runs, tmp_path, dirs_exist_ok=True)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.requires_lalsuite
+def test_the_parts_added_up_are_the_whole_run(workspace):
+    reference = _strain(Path("output-whole/signal"))
+    assert len(reference) == 2 * _SEGMENTS
+    assert sum(np.any(strain) for strain in reference.values()) >= 6  # the comparison has signals to compare
+
+    _run("merge", "--parts", "metadata-split")
+
+    _assert_same_frames(Path("output-split/signal"), reference)
+
+
+@pytest.mark.requires_lalsuite
+def test_each_event_is_generated_by_one_part_and_no_part_writes_the_whole_run(workspace):
+    records = _part_records(Path("metadata-split"))
+    assert list(records) == ["0001-of-0003", "0002-of-0003", "0003-of-0003"]
+    events: list[int] = []
+    segments: set[int] = set()
+    for part in records.values():
+        own = {injection["event_id"] for record in part for injection in record["signal"]["injections"]}
+        events += sorted(own)
+        assert part[0]["population"]["part"]["n_events"] == len(own)
+        written = [record["population"]["part"]["segment"] for record in part]
+        assert written == list(range(written[0], written[-1] + 1))
+        assert len(written) < _SEGMENTS
+        assert [record["population"]["part"]["last"] for record in part] == [False] * (len(part) - 1) + [True]
+        segments.update(written)
+    assert sorted(events) == list(range(1, _IN_THE_RUN + 1))  # places in the catalogue, as in the whole run
+    assert segments == set(range(_SEGMENTS))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
+    _run("merge", "--parts", "metadata-split", "--output-dir", "together")
+
+    record = yaml.safe_load(Path(f"together/E1-{_START}-{_DURATION}.metadata.yaml").read_text())
+    parts = [source["population"]["part"]["index"] for source in record["source_files"].values()]
+    assert parts == sorted(set(parts))
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_lalsuite
+def test_more_parts_than_events_leaves_parts_that_write_one_empty_frame(workspace):
+    config = _write("many.yaml", _config("many"))
+    for index in range(1, 7):
+        _run("simulate", config, "--part", f"{index}/6")
+
+    records = _part_records(Path("metadata-many"))
+    counts = [part[0]["population"]["part"]["n_events"] for part in records.values()]
+    assert sorted(counts) == [0, 0, 1, 1, 1, 1]
+    _run("merge", "--parts", "metadata-many")
+    _assert_same_frames(Path("output-many/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
+def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
+    """Stopped with a signal still to be carried into the next frame, while another part is unfinished too."""
+    config = _write("stopped.yaml", _config("stopped"))
+    save = simulate_utils.save_batch_metadata
+
+    class Stopped(BaseException):
+        pass
+
+    def stop_after_one(simulator, batch, *arguments, **keywords):
+        if stop_after_one.saved == 1:
+            raise Stopped
+        stop_after_one.saved += 1
+        return save(simulator, batch, *arguments, **keywords)
+
+    for index in (1, 2):
+        stop_after_one.saved = 0
+        with monkeypatch.context() as patch:
+            patch.setattr(simulate_utils, "save_batch_metadata", stop_after_one)
+            with pytest.raises(Stopped):
+                CliRunner().invoke(app, ["simulate", config, "--part", f"{index}/3"], catch_exceptions=False)
+    checkpoints = sorted(path.parent.name for path in Path(".gwmock_checkpoints/parts").glob("*/*.json"))
+    assert set(checkpoints) == {"0001-of-0003", "0002-of-0003"}
+    with pytest.raises(ValueError, match="has not finished"):
+        load_split_stream(Path("metadata-stopped"))
+
+    generated: list[int] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            simulate_utils,
+            "save_batch_metadata",
+            lambda simulator, batch, *a, **k: (generated.append(batch.batch_index), save(simulator, batch, *a, **k)),
+        )
+        for index in (1, 2, 3):
+            _run("simulate", config, "--part", f"{index}/3")
+    whole = [r["batch_index"] for part in _part_records(Path("metadata-split")).values() for r in part]
+    assert len(generated) == len(whole) - 2  # the two frames written before the stops are not written again
+    _run("merge", "--parts", "metadata-stopped")
+    _assert_same_frames(Path("output-stopped/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
+    record = Path("metadata-split/parts/0002-of-0003")
+    first = min(record.glob("*.metadata.json"), key=lambda file: json.loads(file.read_text())["batch_index"])
+    _run("simulate", str(first), "--output-dir", "again")
+
+    again = _strain(Path("again/signal/parts/0002-of-0003"))
+    original = _strain(Path("output-split/signal/parts/0002-of-0003"))
+    assert len(again) == 2
+    for name, strain in again.items():
+        np.testing.assert_array_equal(strain, original[name])
+
+
+@pytest.mark.requires_lalsuite
+def test_a_stream_of_a_multi_stream_file_is_split_inside_its_own_directories(workspace):
+    config = _config("multi")
+    streams = {
+        "bbh": {"orchestration": config["orchestration"]},
+        "noise": {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()},
+    }
+    file = _write("multi.yaml", {"globals": config["globals"], "streams": streams})
+    for index in (1, 2):
+        _run("simulate", file, "--stream", "bbh", "--part", f"{index}/2")
+
+    _run("merge", "--parts", "metadata-multi")
+    _assert_same_frames(Path("output-multi/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("text", ["0/3", "4/3", "1/0", "2", "a/b", "-1/3", "1.5/3", ""])
+def test_a_part_that_does_not_exist_is_refused(text):
+    with pytest.raises(ValueError, match="--part"):
+        parse_part(text)
+
+
+def _without_seed(config: dict[str, Any]) -> None:
+    del config["globals"]["simulator-arguments"]["seed"]
+
+
+def _with_noise(config: dict[str, Any]) -> None:
+    config["orchestration"].update(_noise_orchestration())
+
+
+def _only_noise(config: dict[str, Any]) -> None:
+    config["orchestration"] = _noise_orchestration()
+
+
+def _with_a_duty_cycle(config: dict[str, Any]) -> None:
+    config["orchestration"]["duty-cycle"] = {
+        "mean-uptime": 20.0,
+        "mean-downtime": 10.0,
+        "output": {"file_name": "{{ detectors }}-DQ-{{ start_time }}.hdf5"},
+    }
+
+
+def _with_an_absolute_file_name(config: dict[str, Any]) -> None:
+    config["orchestration"]["signal"]["output"]["file_name"] = "/data/{{ detectors }}-{{ start_time }}.hdf5"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_without_seed, "same population"),
+        (_with_noise, "noise"),
+        (_only_noise, "would repeat or change the noise"),
+        (_with_a_duty_cycle, "duty cycle"),
+        (_with_an_absolute_file_name, "absolute file name"),
+    ],
+)
+def test_a_run_whose_parts_could_not_add_up_is_refused(change, reason):
+    config = _config()
+    change(config)
+    whole = Config(**config)  # valid as it is; only splitting it is refused
+    with pytest.raises(ValueError, match=reason):
+        config_for_part(whole, PopulationPart(index=1, count=2))
+
+
+def test_part_is_refused_without_one_stream_or_the_records(workspace, caplog):
+    config = _config("multi")
+    second = copy.deepcopy(config)
+    second["globals"] = {"metadata-directory": "metadata-b", "output-directory": "output-b"}
+    streams = {"a": {"orchestration": config["orchestration"]}, "b": second}
+    file = _write("multi.yaml", {"globals": config["globals"], "streams": streams})
+
+    assert "splits one stream" in _fails(caplog, "simulate", file, "--part", "1/2")
+    record = next(Path("metadata-split/parts/0001-of-0003").glob("*.metadata.json"))
+    assert "already names" in _fails(caplog, "simulate", str(record), "--part", "1/2")
+
+
+def _remove_a_part(metadata: Path) -> None:
+    shutil.rmtree(metadata / "parts/0002-of-0003")
+
+
+def _remove_the_last_record(metadata: Path) -> None:
+    last = _part_records(metadata)["0001-of-0003"][-1]["batch_index"]
+    (metadata / f"parts/0001-of-0003/orchestration-{last}.metadata.json").unlink()
+
+
+def _remove_the_first_record(metadata: Path) -> None:
+    first = _part_records(metadata)["0001-of-0003"][0]["batch_index"]
+    (metadata / f"parts/0001-of-0003/orchestration-{first}.metadata.json").unlink()
+
+
+def _add_a_part_of_another_split(metadata: Path) -> None:
+    (metadata / "parts/0001-of-0004").mkdir()
+
+
+def _repeat_a_part(metadata: Path) -> None:
+    shutil.rmtree(metadata / "parts/0002-of-0003")
+    shutil.copytree(metadata / "parts/0001-of-0003", metadata / "parts/0002-of-0003")
+
+
+def _remove_everything(metadata: Path) -> None:
+    shutil.rmtree(metadata / "parts")
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_remove_a_part, r"1 of 3 parts are missing: 2"),
+        (_remove_the_last_record, "has not finished"),
+        (_remove_the_first_record, "has no record of segment"),
+        (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
+        (_repeat_a_part, "is not a record of part 2 of 3"),
+        (_remove_everything, "holds no parts"),
+    ],
+)
+def test_a_set_of_parts_that_is_not_complete_is_refused_and_nothing_is_written(workspace, caplog, change, reason):
+    change(Path("metadata-split"))
+
+    with pytest.raises(ValueError, match=reason):
+        load_split_stream(Path("metadata-split"))
+    _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_lalsuite
+def test_parts_of_another_population_or_configuration_are_refused(workspace):
+    config = _config("split")
+    config["orchestration"]["signal"]["minimum-frequency"] = 25
+    _run("simulate", _write("changed.yaml", config), "--part", "2/3", "--overwrite")
+    with pytest.raises(ValueError, match="different simulator arguments or orchestration"):
+        load_split_stream(Path("metadata-split"))
+
+    _population(Path("population.csv"), (*_COALESCENCES[:-1], 901.0))
+    _run("simulate", "split.yaml", "--part", "2/3", "--overwrite")
+    with pytest.raises(ValueError, match="drew different populations"):
+        load_split_stream(Path("metadata-split"))
+
+
+@pytest.mark.requires_lalsuite
+def test_merged_files_are_replaced_only_when_asked(workspace, caplog):
+    _run("merge", "--parts", "metadata-split")
+    assert "--overwrite" in _fails(caplog, "merge", "--parts", "metadata-split")
+    _run("merge", "--parts", "metadata-split", "--overwrite")
+
+
+# --- gwmock batch ----------------------------------------------------------
+
+
+def _batch(config: Path) -> None:
+    _batch_command_impl(
+        config=config,
+        get=None,
+        scheduler="slurm",
+        job_name="gwmock_job",
+        account=None,
+        cluster=None,
+        time=None,
+        extra_lines=None,
+        submit=False,
+        output=Path("config.yaml"),
+        overwrite=False,
+    )
+
+
+def _background_orchestration() -> dict[str, Any]:
+    return {
+        "signal": {
+            "source-type": "sgwb",
+            "detectors": ["E1", "E2"],
+            "arguments": {"omega_ref": 1.0e-9},
+            "output": {"file_name": "background-{{ counter }}.hdf5", "output_directory": "background"},
+        }
+    }
+
+
+def _executed_command(script: Path, *arguments: str, **environment: str) -> list[str]:
+    """Run a generated script with a stand-in ``gwmock`` and return the arguments it was given."""
+    tools = Path("tools")
+    tools.mkdir(exist_ok=True)
+    (tools / "gwmock").write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    (tools / "gwmock").chmod(0o755)
+    path = f"{tools.resolve()}:/usr/bin:/bin"
+    done = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(script), *arguments],
+        env={"PATH": path, **environment},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.splitlines()
+
+
+@pytest.mark.parametrize("scheduler", ["slurm", "htcondor"])
+def test_batch_writes_a_job_per_stream_and_an_array_per_split_stream(tmp_path, monkeypatch, scheduler):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    batch = {
+        "scheduler": scheduler,
+        "job-name": "mdc",
+        "resources": {"mem": "16GB"},
+        "extra_lines": ["set -- replaced"],
+        "chunks": {"enabled": True, "n-chunks": 40},
+    }
+    file = Path(
+        _write(
+            "a file.yaml",
+            {
+                "globals": config["globals"],
+                "batch": batch,
+                "streams": {
+                    "bbh": {"orchestration": config["orchestration"]},
+                    "noise": {
+                        "globals": {"metadata-directory": "metadata-noise"},
+                        "orchestration": _noise_orchestration(),
+                    },
+                    "background": {
+                        "globals": {"metadata-directory": "metadata-background"},
+                        "orchestration": _background_orchestration(),
+                    },
+                },
+            },
+        )
+    )
+
+    _batch(file)
+
+    submit = tmp_path / scheduler / "submit"
+    whole = ["simulate", str(file.resolve()), "--stream", "noise"]
+    seventh = ["simulate", str(file.resolve()), "--stream", "bbh", "--part", "7/40"]
+    if scheduler == "slurm":
+        assert sorted(path.name for path in submit.iterdir()) == [
+            "mdc-background.submit",
+            "mdc-bbh.submit",
+            "mdc-noise.submit",
+        ]
+        assert "--part" not in (submit / "mdc-background.submit").read_text()
+        array = (submit / "mdc-bbh.submit").read_text().splitlines()
+        assert "#SBATCH --array=1-40" in array
+        assert f"#SBATCH --output={tmp_path}/slurm/output/mdc-bbh-%a.output" in array
+        assert "--array" not in (submit / "mdc-noise.submit").read_text()
+        assert _executed_command(submit / "mdc-bbh.submit", SLURM_ARRAY_TASK_ID="7") == seventh
+        assert _executed_command(submit / "mdc-noise.submit") == whole
+    else:
+        array = (submit / "mdc-bbh.sub").read_text().splitlines()
+        assert array[-1] == "queue 40"
+        assert "arguments = $(Process)" in array
+        assert f"output = {tmp_path}/htcondor/output/mdc-bbh-$(Process).output" in array
+        assert (submit / "mdc-noise.sub").read_text().splitlines()[-1] == "queue"
+        assert _executed_command(submit / "mdc-bbh.sh", "6") == seventh  # processes are counted from 0
+        assert _executed_command(submit / "mdc-noise.sh") == whole
+
+
+def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {
+        "job-name": "few",
+        "submit": {"array": "1-9%3"},
+        "chunks": {"enabled": True, "n-chunks": 9},
+    }
+
+    _batch(Path(_write("config.yaml", config)))
+
+    script = Path("slurm/submit/few.submit").read_text().splitlines()
+    assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
+
+
+def test_batch_refuses_a_split_the_jobs_would_refuse_and_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    _without_seed(config)
+    config["batch"] = {"chunks": {"enabled": True, "n-chunks": 2}}
+
+    with pytest.raises(ValueError, match="same population"):
+        _batch(Path(_write("config.yaml", config)))
+    assert not Path("slurm").exists()
