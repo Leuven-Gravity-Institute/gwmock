@@ -114,11 +114,11 @@ class SplitStream:
     Attributes:
         count: How many parts the stream was split into.
         frames: For each output file of the unsplit stream, by its path without the part's directories: the
-            channel, and the part files that add up to it with the record of each.
+            channels it holds, and the part files that add up to it with the record of each.
     """
 
     count: int
-    frames: dict[Path, tuple[str, list[tuple[Path, Path]]]] = field(default_factory=dict)
+    frames: dict[Path, tuple[list[str], list[tuple[Path, Path]]]] = field(default_factory=dict)
 
     def check_frames(self, segment_files: Mapping[int, Mapping[str, frozenset[Path]]]) -> None:
         """Refuse a set in which a part that reaches a segment does not add to every one of its frames.
@@ -276,23 +276,23 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
 def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], label: str) -> frozenset[Path]:
     """Add one record's output files to the frames of *split*, and return which frames those are."""
     frames = set()
+    n_channels = 0
     working_directory = Path(((record.get("config") or {}).get("globals") or {}).get("working-directory") or ".")
     for output in record.get("outputs") or []:
         path = Path(output["path"])
         path = path if path.is_absolute() else working_directory / path
         whole = _without_part(path, label)
-        channels = output.get("channels") or []
-        if len(channels) != 1:
-            raise ValueError(f"{file} names {len(channels)} channels for {path}; parts can be merged only by channel.")
-        channel, sources = split.frames.setdefault(whole, (str(channels[0]), []))
-        if channel != channels[0]:
-            raise ValueError(f"{path} holds channel {channels[0]!r}, and other parts of {whole.name} hold {channel!r}.")
+        channels = list(output.get("channels") or [])
+        n_channels += len(channels)
+        expected, sources = split.frames.setdefault(whole, (channels, []))
+        if channels != expected:
+            raise ValueError(f"{path} holds channels {channels}, and other parts of {whole.name} hold {expected}.")
         sources.append((path, file))
         frames.add(whole)
     detectors = record["signal"]["detector_network"]
-    if len(frames) != len(detectors):
+    if n_channels != len(detectors):
         raise ValueError(
-            f"{file} names {len(frames)} file(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
+            f"{file} names {n_channels} channel(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
             "is incomplete; run the part again with --overwrite. Nothing was merged."
         )
     return frozenset(frames)

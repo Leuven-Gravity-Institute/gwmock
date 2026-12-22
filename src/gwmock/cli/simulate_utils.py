@@ -2613,7 +2613,7 @@ def process_batch(
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
             if first_files is not None:
-                overwrite = first_files.may_replace(signal_output_files) or overwrite
+                first_files.prepare(signal_output_files)
             simulator.save_data(
                 data=batch_data.signal_segment,
                 file_name=signal_output.file_name,
@@ -2928,45 +2928,59 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
-def _require_one_channel_per_file(simulator: AdapterOrchestrator, batch: SimulationBatch) -> None:
-    """Refuse to split a stream whose files the merge could not add up, before anything is generated."""
-    output = batch.simulator_config.signal.output
-    files = _resolve_output_paths(output.file_name, simulator, Path())
-    if any(len(names) != 1 for names in simulator.signal_file_channels(output.arguments.get("channel"), len(files))):
-        raise ValueError(
-            "--part needs one file per detector, because the parts are added up by channel. Put '{{ detectors }}' in "
-            "signal.output.file_name."
-        )
-
-
 class _FirstFiles:
-    """Tells the files that a part stopped in its first frame left from any other, so that only those are replaced.
+    """Lets a part stopped in its first frame start again, without replacing any file.
 
     A part has no completed batch to resume from until its first frame is written, recorded and in the checkpoint.
-    Just before writing it, the part names the files in a checkpoint of its own; run again, it finds them there.
+    Just before writing it, the part names its files in a checkpoint of its own. Run again, it moves the ones it finds
+    aside, since they may be incomplete, and refuses to run over any other.
     """
 
-    def __init__(self, found: list[str], save: Callable[[list[Path]], None], recorded: bool) -> None:
+    def __init__(
+        self, found: list[str], records: list[Path], save: Callable[[list[Path]], None], recorded: bool, overwrite: bool
+    ) -> None:
         """Initialize from the checkpoint found.
 
         Args:
             found: The files named in the checkpoint an earlier run of this part left.
+            records: Where the first batch's metadata goes.
             save: Writes a checkpoint that names the given files.
             recorded: Whether the part's metadata directory holds a record of an earlier run.
+            overwrite: Whether the run may replace files.
         """
         self._own = set(found)
+        self._records = records
         self._save = save
         self._recorded = recorded
+        self._overwrite = overwrite
 
-    def may_replace(self, files: list[Path]) -> bool:
-        """Whether *files* may be written over: none exists but those this part left. Called before writing them."""
-        if not {str(file.absolute()) for file in files if file.exists()} <= self._own:
-            return False
-        if self._own or not self._recorded:
-            # Not beside the records of an earlier run, which --overwrite has to be given for again.
+    def prepare(self, frames: list[Path]) -> None:
+        """Clear the way for the first batch's *frames* and records. Called just before they are written.
+
+        Raises:
+            FileExistsError: If a file this part did not name exists, and the run may not replace files.
+        """
+        files = [*frames, *self._records]
+        existing = [file for file in files if file.exists()]
+        others = [file for file in existing if str(file.absolute()) not in self._own]
+        if not self._overwrite:
+            if others:
+                raise FileExistsError(f"File '{others[0]}' already exists. Use --overwrite to replace it.")
+            for file in existing:
+                _set_aside(file)
+        if not others and (self._own or not self._recorded):
+            # Not beside the files of an earlier run, which --overwrite has to be given for again.
             self._save(files)
             self._own = {str(file.absolute()) for file in files}
-        return True
+
+
+def _set_aside(file: Path) -> None:
+    """Rename *file* to a free name beside it."""
+    number = 1
+    while (target := file.with_name(f"{file.name}.interrupted-{number}")).exists():
+        number += 1
+    file.rename(target)
+    logger.warning("Moved %s, left by a run that was stopped, to %s.", file, target.name)
 
 
 def execute_plan(  # noqa: PLR0912, PLR0915
@@ -3157,17 +3171,19 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
             first_files = None
             if is_part and not resuming:
-                _require_one_channel_per_file(cast(AdapterOrchestrator, simulator), batches[0])
                 recorded = any(metadata_directory.glob("*.metadata.json"))
                 if recorded and not stopped_in_first_batch and not overwrite:
                     raise FileExistsError(
                         "This part already exists. Use --overwrite to generate it again; its records are in "
                         f"{metadata_directory}."
                     )
+                record = metadata_directory / f"{simulator_name}-{first_batch_index}.metadata.json"
                 first_files = _FirstFiles(
                     first_files_found,
+                    [record, private_metadata_path(record)],
                     partial(checkpoint_manager.mark_started, plan_sha256, current_versions),
                     recorded,
+                    overwrite,
                 )
 
             # Process batches sequentially, maintaining state across them

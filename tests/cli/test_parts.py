@@ -23,10 +23,12 @@ from gwmock_data.io import read_hdf5
 from typer.testing import CliRunner
 
 from gwmock.cli import simulate_utils
+from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.batch import _batch_command_impl
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
+from tests.cli.test_continuous_wave_orchestration import _config as continuous_wave_config
 
 _START = 1577491296
 _DURATION = 8
@@ -119,7 +121,12 @@ def _write(name: str, config: dict[str, Any]) -> str:
 
 
 def _strain(directory: Path) -> dict[str, np.ndarray]:
-    return {path.name: np.asarray(next(iter(read_hdf5(path).values()))) for path in sorted(directory.glob("*.hdf5"))}
+    """Every channel of every frame, by ``<file>:<channel>``."""
+    return {
+        f"{path.name}:{channel}": np.asarray(series)
+        for path in sorted(directory.glob("*.hdf5"))
+        for channel, series in read_hdf5(path).items()
+    }
 
 
 def _assert_same_frames(directory: Path, reference: dict[str, np.ndarray]) -> None:
@@ -351,6 +358,28 @@ def test_a_file_the_part_did_not_write_is_not_replaced_when_it_starts_again(work
 
 
 @pytest.mark.requires_lalsuite
+def test_files_found_when_a_part_starts_again_are_moved_aside(workspace, monkeypatch):
+    """The part stopped after it named its first files, and before it wrote them; someone else then did."""
+    config = _write("aside.yaml", _config("aside"))
+    with monkeypatch.context() as patch:
+        patch.setattr(AdapterOrchestrator, "_save_data", _stop)
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", config, "--part", "1/3"], catch_exceptions=False)
+    (checkpoint,) = Path(".gwmock_checkpoints/parts/0001-of-0003").glob("*.json")
+    named = [Path(file) for file in json.loads(checkpoint.read_text())["first_files"]]
+    assert {file.suffix for file in named} == {".hdf5", ".json"}
+    for file in named:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(file.name)
+
+    for index in (1, 2, 3):
+        _run("simulate", config, "--part", f"{index}/3")
+    assert [file.with_name(f"{file.name}.interrupted-1").read_text() for file in named] == [file.name for file in named]
+    _run("merge", "--parts", "metadata-aside")
+    _assert_same_frames(Path("output-aside/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
 @pytest.mark.parametrize("step", ["save_batch_metadata", "_checkpoint"])
 def test_a_part_starts_again_beside_another_stream_s_files(workspace, monkeypatch, step):
     """Two streams that write differently named files to one directory; the second stops in its first frame."""
@@ -368,12 +397,49 @@ def test_a_part_starts_again_beside_another_stream_s_files(workspace, monkeypatc
 
 
 @pytest.mark.requires_lalsuite
-def test_files_that_could_not_be_added_up_are_refused_before_the_run(workspace, caplog):
-    config = _config("shared")
-    config["orchestration"]["signal"]["output"]["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
-    file = _write("shared.yaml", config)
-    assert "one file per detector" in _fails(caplog, "simulate", file, "--part", "1/3")
-    assert not list(Path().glob("output-shared/**/*.hdf5"))
+@pytest.mark.parametrize("channel", ["{{ detectors }}:STRAIN", "STRAIN", None])
+def test_parts_that_write_every_detector_to_one_file_add_up(workspace, channel):
+    """Also when the channels share a name, or have none, and the file tells them apart by the detector's."""
+    for tag in ("shared-whole", "shared-split"):
+        config = _config(tag)
+        output = config["orchestration"]["signal"]["output"]
+        output["file_name"] = "strain-{{ start_time }}-{{ duration }}.hdf5"
+        output["arguments"] = {} if channel is None else {"channel": channel}
+        _write(f"{tag}.yaml", config)
+    _run("simulate", "shared-whole.yaml")
+    for index in (1, 2, 3):
+        _run("simulate", "shared-split.yaml", "--part", f"{index}/3")
+    _run("merge", "--parts", "metadata-shared-split")
+    whole = _strain(Path("output-shared-whole/signal"))
+    assert len(whole) == 2 * _SEGMENTS
+    _assert_same_frames(Path("output-shared-split/signal"), whole)
+
+
+@pytest.mark.requires_lalsuite
+def test_parts_of_a_continuous_wave_stream_in_one_gwf_file_add_up(tmp_path, monkeypatch):
+    """Every part writes every frame, with both detectors in each."""
+    from gwpy.timeseries import TimeSeries
+
+    monkeypatch.chdir(tmp_path)
+    for tag in ("whole", "split"):
+        config = continuous_wave_config(tmp_path, duration=16, total=32)
+        config["globals"] |= {"output-directory": f"output-{tag}", "metadata-directory": f"metadata-{tag}"}
+        config["orchestration"]["signal"]["output"]["file_name"] = "cw-{{ start_time }}.gwf"
+        _write(f"{tag}.yaml", config)
+    _run("simulate", "whole.yaml")
+    for index in (1, 2):
+        _run("simulate", "split.yaml", "--part", f"{index}/2")
+    _run("merge", "--parts", "metadata-split")
+    frames = sorted(Path("output-whole/signal").glob("*.gwf"))
+    assert len(frames) == 2
+    channels = json.loads(next(Path("metadata-whole").glob("*-0.metadata.json")).read_text())["outputs"][0]["channels"]
+    assert len(channels) == 2
+    for frame in frames:
+        for channel in channels:
+            expected = TimeSeries.read(frame, channel).value
+            merged = TimeSeries.read(Path("output-split/signal") / frame.name, channel).value
+            assert np.abs(expected).max() > 0
+            np.testing.assert_allclose(merged, expected, rtol=0, atol=4 * np.finfo(float).eps * np.abs(expected).max())
 
 
 @pytest.mark.requires_lalsuite
@@ -544,8 +610,8 @@ def _remove_everything(metadata: Path) -> None:
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
         (_repeat_a_record, "more than one record of segment"),
-        (_drop_an_output, r"names 1 file\(s\) for the 2 detectors"),
-        (_drop_an_output_everywhere, r"names 1 file\(s\) for the 2 detectors"),
+        (_drop_an_output, r"names 1 channel\(s\) for the 2 detectors"),
+        (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
         (_remove_everything, "holds no parts"),
     ],
 )
