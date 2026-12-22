@@ -283,7 +283,7 @@ def _batch_command_impl(
     # Every file is checked before any is written, so a refusal leaves no half-written set behind.
     planned: dict[Path, _Job] = {}
     for job in jobs:
-        for file in (*job.files, *job.outputs):
+        for file in (*job.files, *job.logs):
             # Resolved, as a file already there may be a link to another.
             if (other := planned.setdefault(file.resolve(), job)) is not job:
                 raise ValueError(
@@ -345,14 +345,17 @@ class _Job:
         return [file for file in (self.submit_file, self.wrapper_file) if file is not None]
 
     @property
-    def outputs(self) -> list[Path]:
-        """Where the scheduler puts what the job prints, one file per array task. Its errors go to the same names."""
+    def logs(self) -> list[Path]:
+        """Every file the scheduler writes for the job: what each array task prints, its errors, and HTCondor's log."""
         if self.parts is None:
             names = [self.name]
         else:
             first = 1 if self.scheduler == "slurm" else 0  # HTCondor counts processes from 0
             names = [f"{self.name}-{task}" for task in range(first, first + self.parts)]
-        return [self.job_dir / "output" / f"{name}.output" for name in names]
+        logs = [self.job_dir / kind / f"{name}.{kind}" for name in names for kind in ("output", "error")]
+        if self.scheduler == "htcondor":
+            logs.append(self.job_dir / "log" / f"{self.name}.log")
+        return logs
 
     def write(self) -> None:
         """Write the job's files, creating the directories its logs go to."""

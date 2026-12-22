@@ -971,6 +971,19 @@ def test_a_stream_named_like_an_array_task_of_another_is_refused(scheduler, task
     _batch_two_streams({"bns": "mdc", f"bns-{free}": "mdc"}, scheduler, n_chunks=3)
 
 
+@pytest.mark.parametrize(
+    ("scheduler", "link"), [("slurm", "error/x-c.error"), ("htcondor", "error/x-c.error"), ("htcondor", "log/x-c.log")]
+)
+def test_a_log_that_is_a_link_to_another_job_s_is_refused(scheduler, link, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = Path(scheduler, link)
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path / scheduler / "output/y-d.output")
+    with pytest.raises(ValueError, match="c and d would both write"):
+        _batch_two_streams({"c": "x", "d": "y"}, scheduler)
+    assert not Path(scheduler, "submit").exists()
+
+
 @pytest.mark.parametrize("job_name", ["../submit/a", "../output/x", "/a"])
 def test_a_job_name_that_holds_a_path_is_refused(job_name, tmp_path, monkeypatch):
     """Its files would be outside the job directories, where two jobs can share a submit file or a log."""
