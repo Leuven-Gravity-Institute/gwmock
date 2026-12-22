@@ -255,8 +255,8 @@ How the split works:
   signal and metadata directories, and keeps its checkpoint in a directory of
   its own. Run a stopped task again and it resumes. Files of a first frame that
   was not finished are kept, renamed to end in `.interrupted-1`. A finished part
-  is generated again only with `--overwrite`. Delete the `parts` directories
-  once the merged frames are checked.
+  is generated again only with `--overwrite`, which deletes its earlier metadata
+  records. Delete the `parts` directories once the merged frames are checked.
 - **Accuracy.** The merged frames equal those of the unsplit run to the rounding
   of the additions, about `1e-16` of the strain. With `execution: batched` the
   waveforms themselves depend slightly on which events are generated together,

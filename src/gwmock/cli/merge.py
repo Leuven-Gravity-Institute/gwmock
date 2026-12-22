@@ -531,6 +531,7 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
 
     Raises:
         ValueError: If the parts are not a complete set (see ``load_split_stream``).
+        FileNotFoundError: If a file named in a part's record is not there.
         FileExistsError: If an output file exists and *overwrite* is off.
     """
     from gwmock.cli.utils.parts import load_split_stream
@@ -539,6 +540,12 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
     if len(set(targets.values())) < len(targets):
         raise ValueError("--output-dir would put files of the same name from different directories in one place.")
+    # Before anything is written. The hashes are checked frame by frame, as reading every file twice costs too much.
+    absent = [str(path) for _, sources in split.frames.values() for path, _ in sources if not path.is_file()]
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} file(s) that the parts' records name are missing, such as {min(absent)}. Nothing was merged."
+        )
     existing = sorted(str(target) for target in targets.values() if target.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")

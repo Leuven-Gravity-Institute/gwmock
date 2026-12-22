@@ -281,8 +281,14 @@ def _batch_command_impl(
 
     jobs = [_plan_job(config, stream, stream_config) for stream, stream_config in configs.items()]
     # Every file is checked before any is written, so a refusal leaves no half-written set behind.
+    planned: dict[Path, _Job] = {}
     for job in jobs:
         for file in job.files:
+            if (other := planned.setdefault(file, job)) is not job:
+                raise ValueError(
+                    f"Streams {other.stream} and {job.stream} would both write {file}: their job names, the job-name "
+                    "with the stream's name added, are the same. Change the job-name of one of them."
+                )
             if file.exists() and not overwrite:
                 kind = "Submit file" if file == job.submit_file else "Wrapper script"
                 raise FileExistsError(f"{kind} already exists: {file}. Use --overwrite to overwrite.")

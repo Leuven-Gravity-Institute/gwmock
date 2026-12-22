@@ -51,6 +51,7 @@ from gwmock.cli.utils.environment import capture_environment
 from gwmock.cli.utils.hash import compute_content_hash, compute_file_hash
 from gwmock.cli.utils.metadata import (
     PRIVATE_REFERENCE_KEY,
+    STATE_FILE_INFIX,
     embed_metadata_record,
     private_metadata_path,
     private_reference,
@@ -2968,10 +2969,23 @@ class _FirstFiles:
                 raise FileExistsError(f"File '{others[0]}' already exists. Use --overwrite to replace it.")
             for file in existing:
                 _set_aside(file)
+        elif self._recorded:
+            _remove_records(self._records[0].parent)
         if not others and (self._own or not self._recorded):
             # Not beside the files of an earlier run, which --overwrite has to be given for again.
             self._save(files)
             self._own = {str(file.absolute()) for file in files}
+
+
+def _remove_records(directory: Path) -> None:
+    """Delete the records of the run that a part with --overwrite replaces, from the part's own metadata directory.
+
+    The new run may write fewer frames, and the merge would read the old records of the others as part of it.
+    """
+    patterns = ("*.metadata.json", "*.private.json", f"*{STATE_FILE_INFIX}*.npy", "*index.yaml", "*index.yaml.lock")
+    for pattern in patterns:
+        for file in directory.glob(pattern):
+            file.unlink()
 
 
 def _set_aside(file: Path) -> None:

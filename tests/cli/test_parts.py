@@ -172,6 +172,7 @@ def workspace(runs, tmp_path, monkeypatch) -> Path:
     return tmp_path
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_the_parts_added_up_are_the_whole_run(workspace):
     reference = _strain(Path("output-whole/signal"))
@@ -202,6 +203,7 @@ def test_each_event_is_generated_by_one_part_and_no_part_writes_the_whole_run(wo
     assert segments == set(range(_SEGMENTS))
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
     _run("merge", "--parts", "metadata-split", "--output-dir", "together")
@@ -212,6 +214,7 @@ def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
     assert not list(Path("output-split/signal").glob("*.hdf5"))
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_more_parts_than_events_leaves_parts_that_write_one_empty_frame(workspace):
     config = _write("many.yaml", _config("many"))
@@ -233,6 +236,7 @@ def _stop(*_arguments: Any, **_keywords: Any) -> None:
     raise _Stopped
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
     """Stopped with a signal still to be carried into the next frame, while another part is unfinished too."""
@@ -271,6 +275,7 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
     _assert_same_frames(Path("output-stopped/signal"), _strain(Path("output-whole/signal")))
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 @pytest.mark.parametrize("step", ["save_batch_metadata", "_checkpoint"])
 def test_a_part_stopped_in_its_first_frame_starts_again_by_itself(workspace, monkeypatch, step):
@@ -357,6 +362,7 @@ def test_a_file_the_part_did_not_write_is_not_replaced_when_it_starts_again(work
     assert (frames / Path(first).name).read_bytes() == b"not a frame"
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_files_found_when_a_part_starts_again_are_moved_aside(workspace, monkeypatch):
     """The part stopped after it named its first files, and before it wrote them; someone else then did."""
@@ -396,6 +402,7 @@ def test_a_part_starts_again_beside_another_stream_s_files(workspace, monkeypatc
     _run("simulate", file, "--part", "1/3")
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 @pytest.mark.parametrize("channel", ["{{ detectors }}:STRAIN", "STRAIN", None])
 def test_parts_that_write_every_detector_to_one_file_add_up(workspace, channel):
@@ -415,6 +422,7 @@ def test_parts_that_write_every_detector_to_one_file_add_up(workspace, channel):
     _assert_same_frames(Path("output-shared-split/signal"), whole)
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_parts_of_a_continuous_wave_stream_in_one_gwf_file_add_up(tmp_path, monkeypatch):
     """Every part writes every frame, with both detectors in each."""
@@ -465,6 +473,56 @@ def test_the_record_names_the_channels_that_are_in_each_file(workspace, shared, 
 
 
 @pytest.mark.requires_lalsuite
+def test_parts_name_a_shared_frame_the_same_when_the_start_times_are_rounded(tmp_path, monkeypatch):
+    """Frames of 0.2 s: added up frame by frame, the start times differ in the last bit from start + index * 0.2."""
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"), (5.0, 7.0))
+    config = _config("fine")
+    config["globals"]["simulator-arguments"].update(
+        {"duration": 0.2, "total-duration": 7.2, "sampling-frequency": 4000}
+    )
+    config["orchestration"]["signal"]["minimum-frequency"] = 60
+    for index in (1, 2):
+        _run("simulate", _write("fine.yaml", config), "--part", f"{index}/2")
+    records = _part_records(Path("metadata-fine"))
+    names = [
+        {record["batch_index"]: [Path(output["path"]).name for output in record["outputs"]] for record in part}
+        for part in records.values()
+    ]
+    shared = names[0].keys() & names[1].keys()
+    assert min(names[1]) >= 3  # where the two ways of adding up differ
+    assert shared
+    assert all(names[0][index] == names[1][index] for index in shared)
+    load_split_stream(Path("metadata-fine"))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path, monkeypatch):
+    """The second run is shorter, so it has no record of the last frames to replace the old one with."""
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"))
+    config = _config("again")
+    _run("simulate", _write("again.yaml", config), "--part", "1/1")
+    config["globals"]["simulator-arguments"]["total-duration"] = _DURATION * (_SEGMENTS - 2)
+    _run("simulate", _write("again.yaml", config), "--part", "1/1", "--overwrite")
+    (records,) = _part_records(Path("metadata-again")).values()
+    assert [record["batch_index"] for record in records] == list(range(_SEGMENTS - 2))
+    assert len(load_split_stream(Path("metadata-again")).frames) == 2 * (_SEGMENTS - 2)
+
+
+def test_records_of_one_frame_from_two_parts_are_not_reproduced_together(workspace, caplog):
+    """A plan holds each batch once, and would drop one of them."""
+    first, second = (
+        sorted(Path(f"metadata-split/parts/000{index}-of-0003").glob("orchestration-*.metadata.json"))
+        for index in (1, 2)
+    )
+    shared = {file.name for file in first} & {file.name for file in second}
+    files = [str(file) for file in (*first, *second) if file.name in shared]
+    assert len(files) >= 2
+    assert "one at a time" in _fails(caplog, "simulate", *files, "--output-dir", "together")
+
+
+@pytest.mark.requires_lalsuite
 def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
     record = Path("metadata-split/parts/0002-of-0003")
     first = min(record.glob("*.metadata.json"), key=lambda file: json.loads(file.read_text())["batch_index"])
@@ -477,6 +535,7 @@ def test_a_part_s_frame_is_reproduced_from_its_record(workspace):
         np.testing.assert_array_equal(strain, original[name])
 
 
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_a_stream_of_a_multi_stream_file_is_split_inside_its_own_directories(workspace):
     config = _config("multi")
@@ -530,7 +589,7 @@ def _with_an_absolute_file_name(config: dict[str, Any]) -> None:
         (_with_noise, "noise"),
         (_only_noise, "would repeat or change the noise"),
         (_with_a_duty_cycle, "duty cycle"),
-        (_with_an_absolute_file_name, "absolute file name"),
+        (_with_an_absolute_file_name, "leads out of it"),
     ],
 )
 def test_a_run_whose_parts_could_not_add_up_is_refused(change, reason):
@@ -539,6 +598,38 @@ def test_a_run_whose_parts_could_not_add_up_is_refused(change, reason):
     whole = Config(**config)  # valid as it is; only splitting it is refused
     with pytest.raises(ValueError, match=reason):
         config_for_part(whole, PopulationPart(index=1, count=2))
+
+
+@pytest.mark.parametrize("name", ["../shared-{{ counter }}.hdf5", "a/../../shared.hdf5", "/shared.hdf5"])
+def test_a_file_name_that_leads_out_of_the_part_s_directory_is_refused(name):
+    config = _config()
+    config["orchestration"]["signal"]["output"]["file_name"] = name
+    with pytest.raises(ValueError, match="leads out of it"):
+        config_for_part(Config(**config), PopulationPart(index=1, count=2))
+
+
+def test_a_stream_without_an_output_section_is_split():
+    """The section has defaults, so a configuration may leave it out."""
+    config = _config()
+    del config["orchestration"]["signal"]["output"]
+    whole = Config(**config).orchestration.signal.output
+    output = config_for_part(Config(**config), PopulationPart(index=1, count=2)).orchestration.signal.output
+    assert output.output_directory == "signal/parts/0001-of-0002"
+    assert (output.file_name, output.arguments) == (whole.file_name, whole.arguments)
+
+
+def test_a_configuration_that_sets_the_part_itself_is_refused(workspace, caplog):
+    """Without --part it would write one part's events where the whole stream goes."""
+    config = _config("own-part")
+    config["orchestration"]["population"]["part"] = {"index": 1, "count": 3}
+    assert "use --part" in _fails(caplog, "simulate", _write("own-part.yaml", config))
+    assert not Path("output-own-part").exists()
+
+
+@pytest.mark.requires_lalsuite
+def test_the_record_of_a_run_that_is_not_split_says_so(workspace):
+    record = json.loads(next(Path("metadata-whole").glob("*.metadata.json")).read_text())
+    assert record["population"]["part"] is None
 
 
 def test_part_is_refused_without_one_stream_or_the_records(workspace, caplog):
@@ -656,6 +747,14 @@ def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog
     assert not list(Path("elsewhere/signal").glob("*.hdf5"))
 
 
+@pytest.mark.requires_lalsuite
+def test_a_missing_part_file_is_found_before_anything_is_written(workspace, caplog):
+    sorted(Path("output-split/signal/parts").rglob("*.hdf5"))[-1].unlink()
+    assert "are missing" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_merged_files_are_replaced_only_when_asked(workspace, caplog):
     _run("merge", "--parts", "metadata-split")
@@ -801,6 +900,23 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
 
     script = Path("slurm/submit/few.submit").read_text().splitlines()
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
+
+
+def test_streams_whose_jobs_would_have_one_name_are_refused(tmp_path, monkeypatch):
+    """Both would be a-b-c: the second submit file would replace the first."""
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    streams = {
+        name: {
+            "batch": {"scheduler": "slurm", "job-name": job, "resources": {"mem": "1GB"}},
+            "globals": {"metadata-directory": f"metadata-{name}", "output-directory": f"output-{name}"},
+            "orchestration": config["orchestration"],
+        }
+        for name, job in (("b-c", "a"), ("c", "a-b"))
+    }
+    with pytest.raises(ValueError, match="b-c and c would both write"):
+        _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "streams": streams})))
+    assert not Path("slurm").exists()
 
 
 def test_batch_refuses_a_split_the_jobs_would_refuse_and_writes_nothing(tmp_path, monkeypatch):

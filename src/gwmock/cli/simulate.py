@@ -381,6 +381,11 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                 if len(runs) > 1:
                     raise ValueError("--part splits one stream; name it with --stream.")
                 runs = [(stream, config_for_part(config, selected_part)) for stream, config in runs]
+            elif any(config.orchestration.population and config.orchestration.population.part for _, config in runs):
+                raise ValueError(
+                    "orchestration.population.part is set by --part, which also gives the part directories of its own. "
+                    "Remove it from the configuration and use --part."
+                )
             logger.debug("Configuration loaded successfully from %s", config_file_names_list[0])
             for stream, config in runs:
                 require_population_path_found(config, config_path)

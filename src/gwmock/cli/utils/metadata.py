@@ -460,6 +460,9 @@ def save_metadata_record(
     # Unknown is a value here, not an absence: a shareable host says "no model reported" as null.
     if "cpu_model" in record.host.model_fields_set and record.host.cpu_model is None:
         document["host"]["cpu_model"] = None
+    # A run that is not split says so.
+    if record.population is not None and record.population.part is None:
+        document["population"]["part"] = None
     save_metadata_with_external_state(
         metadata=_normalize_json_value(document),
         metadata_file=metadata_file,

@@ -75,7 +75,7 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
 
     Raises:
         ValueError: If the configuration cannot be split: it generates noise, has no population, has a duty
-            cycle or no seed, names an absolute output file, or is itself a part.
+            cycle or no seed, names an output file outside its directory, or is itself a part.
     """
     orchestration = config.orchestration
     if orchestration.population is None or orchestration.signal is None:
@@ -88,16 +88,16 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
         raise ValueError("--part was given, but the configuration already sets orchestration.population.part.")
     output = orchestration.signal.output
     names = [output.file_name] if isinstance(output.file_name, str) else output.file_name
-    absolute = [str(name) for name in names if Path(str(name)).is_absolute()]
-    if absolute:
+    outside = [str(name) for name in names if Path(str(name)).is_absolute() or ".." in Path(str(name)).parts]
+    if outside:
         raise ValueError(
-            f"--part gives each part an output directory of its own, which the absolute file name {absolute[0]!r} "
-            "would ignore; every part would write the same file. Put the directory in 'output-directory'."
+            f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "
+            "it; every part would write the same file. Put the directory in 'output-directory'."
         )
     # Through the model again, so that its checks see the part.
     payload = config.model_dump(by_alias=True, exclude_unset=True)
     payload["orchestration"]["population"]["part"] = part.model_dump()
-    payload["orchestration"]["signal"]["output"]["output_directory"] = str(
+    payload["orchestration"]["signal"].setdefault("output", output.model_dump(by_alias=True))["output_directory"] = str(
         part_directory(output.output_directory or "signal", part)
     )
     payload.setdefault("globals", {}).pop("metadata_directory", None)

@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
-from astropy.units import Quantity
 from gwmock_data import TimeSeries as ChannelSeries
 from gwmock_noise import SimulationResult
 from gwmock_pop import GWPopSimulator
@@ -1501,7 +1500,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         """
         first = self._part_plan().first_segment
         self.counter = first
-        self.start_time = Quantity(self.segment_layout.epoch(first), unit="s")
+        # Added up as `update_state` does: with a duration such as 0.2 s, `segment_layout.epoch` can differ in the
+        # last bit, and two parts would then name the same frame differently.
+        for _ in range(first):
+            self.start_time += self.duration + self.segment_gap
         return first
 
     def part_ends_with(self, segment_index: int) -> bool:
