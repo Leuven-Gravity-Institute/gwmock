@@ -59,6 +59,9 @@ _NOISE_KEYS = frozenset({SEED_KEY, "backend", "arguments"})
 _GLITCH_KEYS = frozenset({SEED_KEY, "models"})
 _OUTPUT_KEYS = frozenset({"file_name", "arguments"})
 
+#: Characters of a refused value that its message repeats.
+_LONGEST_SHOWN = 60
+
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _COMPONENT_VARIABLE = re.compile(r"\{\{\s*component\s*\}\}")
 
@@ -139,22 +142,33 @@ def _arguments(settings: Mapping[str, Any], where: str, seed_belongs: str) -> di
     return arguments
 
 
+def _seconds(value: Any, where: str) -> float:
+    """*value* as a run reads it, with ``float``, so that text such as ``1e9``, which YAML does not read as a number, works.
+
+    A whole number is returned as an integer.
+    """
+    try:
+        number = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if not math.isfinite(number):
+        shown = repr(value) if len(str(value)) <= _LONGEST_SHOWN else f"{str(value)[:_LONGEST_SHOWN]}..."
+        raise ValueError(f"{where} must be a number of seconds, got {shown}.")
+    return int(number) if number.is_integer() else number
+
+
 def _span(raw_globals: Mapping[str, Any]) -> tuple[float, float]:
     """GPS start and end of the run's data. A run without a start time starts at 0, so its span does."""
     given = next((value for key, value in raw_globals.items() if _folded(key) == "simulator_arguments"), None) or {}
     settings = {"start_time": 0, "duration": 4, **{_folded(key): value for key, value in given.items()}}
     for key in ("start_time", "duration"):
-        value = settings[key]
-        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-            raise ValueError(
-                f"'{key.replace('_', '-')}' in 'globals.simulator-arguments' must be a number of seconds, got {value!r}."
-            )
+        settings[key] = _seconds(settings[key], f"'{key.replace('_', '-')}' in 'globals.simulator-arguments'")
     if settings["duration"] <= 0:
         raise ValueError(f"'duration' in 'globals.simulator-arguments' must be positive, got {settings['duration']!r}.")
     try:
         count = resolve_max_samples({}, settings)
         span = count * float(settings["duration"]) + (count - 1) * resolve_segment_gap({}, settings)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"'globals.simulator-arguments' does not give the span of the data: {error}") from error
     start = settings["start_time"]
     return start, start + (int(span) if span.is_integer() else span)

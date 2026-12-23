@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 import yaml
 
+from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.batch import batch_command
 from gwmock.cli.merge import merge_command
 from gwmock.cli.seal import bookkeeping_reason
@@ -251,6 +252,19 @@ def test_a_run_without_a_start_time_starts_at_zero_and_so_does_the_population(ch
     assert (arguments["start_time"], arguments["end_time"]) == (0, _SEGMENTS * _DURATION)
 
 
+def test_numbers_that_yaml_reads_as_text_give_the_span_the_run_covers(tmp_path, challenge):
+    """YAML reads ``1e9`` as text. A run converts it, so the population's span must be that of the run's data."""
+    challenge["globals"]["simulator-arguments"] |= {"start-time": "1e9", "duration": "8"}
+    path = tmp_path / "mdc.yaml"
+    path.write_text(yaml.safe_dump(challenge).replace("'1e9'", "1e9"))
+    config = load_streams(path)["triangle-burst"]
+    assert config.globals.simulator_arguments["start-time"] == "1e9"
+    arguments = config.orchestration.population.arguments
+    run = AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+    assert float(run.start_time.value) == arguments["start_time"] == _START
+    assert arguments["end_time"] == _START + _SEGMENTS * _DURATION
+
+
 def test_an_empty_signal_section_means_the_defaults(challenge):
     challenge["sources"]["burst"]["signal"] = {}
     streams, by_hand = _streams(challenge), _by_hand()
@@ -360,7 +374,17 @@ def _drop(path: str):
             (_set("networks.hanford.sources", empty), "'sources' of network 'hanford' must be a list")
             for empty in ("", {}, 0, False)
         ),
-        (_set("globals.simulator-arguments.start-time", "1000000000"), "'start-time' .*a number of seconds, got '1000"),
+        (_set("globals.simulator-arguments.start-time", "soon"), "'start-time' .*a number of seconds, got 'soon'"),
+        (_set("globals.simulator-arguments.start-time", True), "'start-time' .*a number of seconds, got True"),
+        (_set("globals.simulator-arguments.start-time", float("nan")), "'start-time' .*a number of seconds, got nan"),
+        *(
+            (_set(f"globals.simulator-arguments.{key}", 10**400), message)
+            for key, message in {
+                "start-time": r"'start-time' .*a number of seconds, got 10+\.\.\.",
+                "duration": r"'duration' .*a number of seconds, got 10+\.\.\.",
+                "total-duration": "'globals.simulator-arguments' does not give the span",
+            }.items()
+        ),
         (_set("globals.simulator-arguments.start-time", None), "'start-time' .*a number of seconds, got None"),
         (_set("globals.simulator-arguments.duration", None), "'duration' .*a number of seconds, got None"),
         (_set("globals.simulator-arguments.duration", [8]), r"'duration' .*a number of seconds, got \[8\]"),
@@ -447,7 +471,20 @@ def test_seal_recognises_the_layout_as_a_configuration(tmp_path, challenge, kept
     path = tmp_path / "notes.txt"
     path.write_text(yaml.safe_dump({key: challenge[key] for key in kept}))
     assert "configuration" in bookkeeping_reason(path)
-    path.write_text(yaml.safe_dump({"sources": {"a": "b"}, "networks": ["H1"]}))
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        {"sources": {"a": "b"}, "networks": ["H1"]},
+        {"sources": {"census": {"population": 100}}},
+        {"sources": {"census": {"population": {"year": 2020}}}},
+        {"networks": {"triangle": {"detectors": ["ET1", "ET2", "ET3"]}}},
+    ],
+)
+def test_seal_leaves_unrelated_files_with_the_same_keys_alone(tmp_path, unrelated):
+    path = tmp_path / "notes.txt"
+    path.write_text(yaml.safe_dump(unrelated))
     assert bookkeeping_reason(path) is None
 
 

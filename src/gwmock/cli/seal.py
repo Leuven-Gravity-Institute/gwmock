@@ -200,7 +200,7 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
 def _looks_like_gwmock_config(path: Path) -> bool:
     # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
     # mapping with an ``orchestration`` section, its own or a stream's, or with ``networks`` that name their
-    # detectors, or ``sources`` with a population. A NUL byte marks a binary data file, skipped unparsed.
+    # detectors and what they generate, or ``sources`` whose population names its backend. A NUL byte marks a binary data file, skipped unparsed.
     if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
         return False  # refused by `unchecked_text_reason` unless explicitly allowed
     data = path.read_bytes()
@@ -218,11 +218,16 @@ def _looks_like_gwmock_config(path: Path) -> bool:
     sections = [document, *(streams.values() if isinstance(streams, dict) else ())]
     if any(isinstance(section, dict) and "orchestration" in section for section in sections):
         return True
-    return any(
-        isinstance(component, dict) and mark in component
-        for key, mark in (("networks", "detectors"), ("sources", "population"))
-        for component in (document[key].values() if isinstance(document.get(key), dict) else ())
+    networks, sources = (
+        [component for component in section.values() if isinstance(component, dict)]
+        if isinstance(section, dict)
+        else []
+        for section in (document.get("networks"), document.get("sources"))
     )
+    # What every network and every source of the layout must have, so no valid configuration is missed.
+    return any(
+        "detectors" in network and not {"noise", "glitches", "sources"}.isdisjoint(network) for network in networks
+    ) or any(isinstance(source.get("population"), dict) and "backend" in source["population"] for source in sources)
 
 
 def unchecked_text_reason(path: Path) -> str | None:
