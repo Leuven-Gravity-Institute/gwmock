@@ -1,17 +1,17 @@
 {
   "environment": {
-    "astropy": "8.0.2",
-    "astropy-iers-data": "0.2026.11.9.0.35.9",
-    "gwmock": "0.23.0-post.15+c108750",
-    "gwmock-noise": "0.23.0",
-    "gwmock-pop": "0.19.0",
-    "gwmock-signal": "0.24.0",
-    "jax": "0.12.0.1",
-    "jaxlib": "0.12.0.1",
-    "lalsuite": "8.0.0",
-    "numpy": "2.5.4",
+    "astropy": "8.0.3",
+    "astropy-iers-data": "0.2026.12.14.0.39.43",
+    "gwmock": "0.25.0-post.2+138614e",
+    "gwmock-noise": "0.24.1",
+    "gwmock-pop": "0.22.0",
+    "gwmock-signal": "0.25.1",
+    "jax": "0.12.1",
+    "jaxlib": "0.12.1",
+    "lalsuite": "8.0.2",
+    "numpy": "2.5.5",
     "pyerfa": "2.0.1.5",
-    "ripplegw": "0.5.0",
+    "ripplegw": "0.5.1",
     "scipy": "1.18.1"
   },
   "fingerprint": {
@@ -33,24 +33,24 @@
       "signed_peak": 7.46204717672043e-23
     },
     "output/noise/E-ET1_SARD_STRAIN_NOISE-1577491222-4.hdf5": {
-      "argmax": 609,
-      "content_hash": "sha256:a1b8d18e6494a6fb0180e95f20cddf9adba80582c7aa315c5e12a78cc642e8db",
-      "mean": -6.926994381522069e-26,
+      "argmax": 2653,
+      "content_hash": "sha256:8f77d9e2f68403b3747ca1730f64f84c3fa3c72ff9e3d1e0856f586c32f15318",
+      "mean": -1.019524617960993e-25,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 1.0891317942878302e-22,
-      "rms": 3.379459927674463e-23,
-      "signed_peak": 1.0891317942878302e-22
+      "peak": 1.2550174323135224e-22,
+      "rms": 4.6956754749496494e-23,
+      "signed_peak": 1.2550174323135224e-22
     },
     "output/noise/E-ET1_SARD_STRAIN_NOISE-1577491226-4.hdf5": {
-      "argmax": 1901,
-      "content_hash": "sha256:37941689c3e3ceaaa5989072170b0d3e7879cb1f778cec7b494fddf2a9055e5f",
-      "mean": 1.314838386264541e-25,
+      "argmax": 16,
+      "content_hash": "sha256:2b296e8053c112971d3bb914c642b386ac14542469a1664d8a65a39d0bca189c",
+      "mean": -9.958194477222695e-26,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 9.332886515046793e-23,
-      "rms": 3.2959328276700935e-23,
-      "signed_peak": 9.332886515046793e-23
+      "peak": 1.1236104564606592e-22,
+      "rms": 3.08384184806977e-23,
+      "signed_peak": -1.1236104564606592e-22
     },
     "output/noise/E-ET2_SARD_STRAIN_NOISE-1577491218-4.hdf5": {
       "argmax": 2760,
@@ -63,24 +63,24 @@
       "signed_peak": 8.712806006188942e-23
     },
     "output/noise/E-ET2_SARD_STRAIN_NOISE-1577491222-4.hdf5": {
-      "argmax": 3545,
-      "content_hash": "sha256:31fe2f6671d7300bcc4eae002582a88e3354831989d9cf6864ce4514696dcbae",
-      "mean": -6.962159816364958e-26,
+      "argmax": 573,
+      "content_hash": "sha256:4b85e802ac7a84685fffb73f0515ba5e683ee2eb7a7cd87f2f50ac6a43a8d82d",
+      "mean": -1.0614843895020364e-25,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 7.781023841776675e-23,
-      "rms": 2.285266923663933e-23,
-      "signed_peak": -7.781023841776675e-23
+      "peak": 6.912125266289162e-23,
+      "rms": 2.0951226426723743e-23,
+      "signed_peak": 6.912125266289162e-23
     },
     "output/noise/E-ET2_SARD_STRAIN_NOISE-1577491226-4.hdf5": {
-      "argmax": 4088,
-      "content_hash": "sha256:6e9e9a0e3ab1ee61ade18f7303dd7dfc422b7458a0b475fc6471acc0098db4d2",
-      "mean": 1.530155378274284e-26,
+      "argmax": 3749,
+      "content_hash": "sha256:23f67a399d9bde7c2efb647961636398f5ab3e951377b01e309af794db82725e",
+      "mean": 2.8019298396919066e-25,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 8.573969936593619e-23,
-      "rms": 2.6943806633562787e-23,
-      "signed_peak": -8.573969936593619e-23
+      "peak": 1.0664170738475097e-22,
+      "rms": 4.194798154069537e-23,
+      "signed_peak": 1.0664170738475097e-22
     },
     "output/noise/E-ET3_SARD_STRAIN_NOISE-1577491218-4.hdf5": {
       "argmax": 2854,
@@ -93,24 +93,24 @@
       "signed_peak": 1.4138720937292373e-22
     },
     "output/noise/E-ET3_SARD_STRAIN_NOISE-1577491222-4.hdf5": {
-      "argmax": 1962,
-      "content_hash": "sha256:c7e0452a947eb220461503a219bc490b9727e6002f7fb7d7fdb5c9c5b3cbda8f",
-      "mean": 3.405968653509105e-26,
+      "argmax": 534,
+      "content_hash": "sha256:69998a0440d2d4efdfcb4e8c7cc215455046fea033c9db47f9a4ba7571e88cf6",
+      "mean": -9.484693717364841e-26,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 8.138703425052388e-23,
-      "rms": 2.386888303706749e-23,
-      "signed_peak": 8.138703425052388e-23
+      "peak": 9.712974670502176e-23,
+      "rms": 2.9829091871639925e-23,
+      "signed_peak": -9.712974670502176e-23
     },
     "output/noise/E-ET3_SARD_STRAIN_NOISE-1577491226-4.hdf5": {
-      "argmax": 136,
-      "content_hash": "sha256:500176db25a4b5697deafa955ea69908a254346e7d74c3334ae60c4fa17c0ee0",
-      "mean": -4.965103855214945e-26,
+      "argmax": 1672,
+      "content_hash": "sha256:33c049f00fa1f7ad7a4641b9423158dcd90149996e57cebf86df6292da0660ec",
+      "mean": 1.8889729203677884e-25,
       "n": 4096,
       "nonzero": 4096,
-      "peak": 6.815522168585328e-23,
-      "rms": 2.073510128959862e-23,
-      "signed_peak": 6.815522168585328e-23
+      "peak": 8.469894963335396e-23,
+      "rms": 2.8906959445940667e-23,
+      "signed_peak": -8.469894963335396e-23
     }
   }
 }
