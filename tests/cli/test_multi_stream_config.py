@@ -832,10 +832,10 @@ def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp
     monkeypatch.chdir(work)
     real_process_batch = simulate_utils.process_batch
 
-    def fail_the_glitch_stream_from_batch_1(simulator, batch_data, batch, output_directory, overwrite):
+    def fail_the_glitch_stream_from_batch_1(simulator, batch_data, batch, *args, **kwargs):
         if batch.globals_config.metadata_directory == "metadata/glitch" and batch.batch_index >= 1:
             raise RuntimeError("interrupted")
-        return real_process_batch(simulator, batch_data, batch, output_directory, overwrite)
+        return real_process_batch(simulator, batch_data, batch, *args, **kwargs)
 
     monkeypatch.setattr(simulate_utils, "process_batch", fail_the_glitch_stream_from_batch_1)
     with pytest.raises(typer.Exit):
