@@ -28,7 +28,7 @@ import typer
 import yaml
 
 from gwmock.cli.utils.config import BatchConfig, PopulationPart
-from gwmock.cli.utils.networks import NETWORKS_KEY, SOURCES_KEY, seal_paths
+from gwmock.cli.utils.networks import NETWORKS_KEY, NOISE, SOURCES_KEY, seal_paths
 from gwmock.cli.utils.streams import load_network_strain, load_streams_and_components, merge_globals
 
 if TYPE_CHECKING:
@@ -255,6 +255,12 @@ class Pipeline:
 
         if self.seal is None or not self.left(self.jobs[SEAL]):
             return
+        for network, strain in self.strains.items():
+            if len(strain.streams) < 2 or f"{network}-{NOISE}" not in strain.streams:  # noqa: PLR2004
+                raise PipelineError(
+                    f"Network '{network}' would be released as {' and '.join(strain.streams)} alone, which shows what "
+                    "the data holds. A sealed release needs noise and something else in every network."
+                )
         refuse_guessable_seeds([self.config])
         release, archive = self._release_paths()
         if archive.exists():
