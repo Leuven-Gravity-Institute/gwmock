@@ -535,6 +535,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return noise_arguments, detector_network, detector_resolution, resolved_detectors
 
     @classmethod
+    def count_events(cls, population_config: Any, seed: int) -> int:
+        """Draw the population of a run with this seed and return its number of events."""
+        return len(cls._build_population_context(population_config, derive_seed(seed, "population"))[0])
+
+    @classmethod
     def _build_population_context(
         cls,
         population_config: Any,
@@ -1548,13 +1553,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             "segment": segment,
             "first_segment": plan.first_segment,
             "last": self.part_ends_with(segment),
-            "population_sha256": self._population_digest,
+            "population_sha256": self.events_digest,
             "file_name": self.orchestration_config.signal.output.file_name,
         }
 
     @cached_property
-    def _population_digest(self) -> str:
-        """SHA-256 of every event of the whole population, by which parts prove they drew the same one."""
+    def events_digest(self) -> str:
+        """SHA-256 of every event of the whole population, by which two runs prove they drew the same one."""
         digest = hashlib.sha256()
         for event in self._population_events:
             digest.update(repr(sorted((str(key), _plain_value(value)) for key, value in event.items())).encode())

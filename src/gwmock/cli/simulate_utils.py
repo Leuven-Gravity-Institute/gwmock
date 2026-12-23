@@ -370,6 +370,7 @@ def _build_population_section(simulator: Simulator, batch: SimulationBatch) -> d
             "backend": batch.simulator_config.population.backend,
             "source_type": simulator_metadata["orchestration"]["source_type"],
             "n_events": len(simulator._population_events),
+            "events_sha256": simulator.events_digest,
             "parameter_names": list(simulator._population_events[0].keys()) if simulator._population_events else [],
             "metadata": simulator_metadata["orchestration"]["population"]["metadata"],
             "part": simulator.part_record(),
