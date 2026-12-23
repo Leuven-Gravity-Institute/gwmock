@@ -9,12 +9,18 @@ microseconds.
 
 from __future__ import annotations
 
+import codecs
+import functools
+import itertools
 import json
+import logging
 import re
 import tarfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("gwmock")
 
 #: Text files larger than this are not parsed: a configuration or a record is small, and parsing a large data
 #: file in a text format would only cost time.
@@ -25,62 +31,135 @@ SCAN_LIMIT_BYTES = 16 * 1024 * 1024
 MASTER_SEED_BITS = 64
 SEED_BITS = 56
 
-#: What a producer runs for a new master seed.
+#: What a producer runs for a new master seed, and for the seed of one component. The second always has 63 bits.
 DRAW_MASTER_SEED = 'python -c "import secrets; print(secrets.randbits(128))"'
+DRAW_SEED = 'python -c "import secrets; print(2**62 + secrets.randbits(62))"'
 
-#: The first bytes of the compressed and archive formats a file's contents cannot be checked through.
+#: The first bytes of the compressed and archive formats a file's contents cannot be checked through. The list
+#: names them for the message: a binary file of any format not in ``_DATA_FORMATS`` is refused all the same.
 _CONTAINERS = {
     b"\x1f\x8b": "gzip",
     b"BZh": "bzip2",
     b"\xfd7zXZ\x00": "xz",
     b"\x28\xb5\x2f\xfd": "Zstandard",
     b"\x04\x22\x4d\x18": "LZ4",
+    b"LZIP": "lzip",
     b"PK\x03\x04": "zip",
+    b"PK\x05\x06": "zip",
     b"7z\xbc\xaf\x27\x1c": "7-Zip",
     b"Rar!\x1a\x07": "RAR",
 }
 
-#: A line of gwmock's own log: a level, and the gwmock module and line that wrote it.
-_LOG_LINE = re.compile(r"\b(?:INFO|WARNING|ERROR|DEBUG)\b.*\b(?:simulate|simulate_utils|simulation_plan|merge)\.py:\d+")
+#: The first bytes of the binary formats a release may hold, and the suffix its contents are read by, if they are.
+_DATA_FORMATS = {
+    b"\x89HDF\r\n\x1a\n": ".hdf5",
+    b"IGWD\x00": ".gwf",
+    b"\x93NUMPY": ".npy",
+    b"SIMPLE  =": None,  # FITS
+    b"\x89PNG\r\n\x1a\n": None,
+    b"\xff\xd8\xff": None,  # JPEG
+    b"%PDF-": None,
+}
+
+_READ_CHUNK = 1 << 20
+
+#: The endings of the frame files a truth index lists.
+_FRAME_SUFFIXES = (".gwf", ".hdf5", ".h5")
+
+
+@functools.cache
+def _log_line() -> re.Pattern[str]:
+    """A line of gwmock's own log: a level, with the logger's name or the gwmock module and line that wrote it."""
+    package = Path(__file__).parents[1]
+    modules = "|".join(sorted({re.escape(path.stem) for path in package.rglob("*.py")} - {"__init__", "__main__"}))
+    level = r"\b(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b"
+    return re.compile(rf"{level}.*\b(?:{modules})\.py:\d+|\bgwmock {level}|{level}\s+gwmock:")
+
+
+def is_text(path: Path) -> bool:
+    """Whether a whole file is text: valid UTF-8 without a NUL byte. Reads a binary file only until that shows."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    with path.open("rb") as handle:
+        while block := handle.read(_READ_CHUNK):
+            if b"\x00" in block:
+                return False
+            try:
+                decoder.decode(block)
+            except UnicodeDecodeError:
+                return False
+    try:
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False  # ends inside a multi-byte sequence
+    return True
+
+
+def _is_blank(path: Path) -> bool:
+    """Whether a file holds nothing but NUL bytes."""
+    with path.open("rb") as handle:
+        return not any(block.strip(b"\x00") for block in iter(lambda: handle.read(_READ_CHUNK), b""))
+
+
+def _data_format(path: Path) -> tuple[bool, str | None]:
+    """Whether a file starts as a data format does, and the suffix its contents are read by."""
+    with path.open("rb") as handle:
+        head = handle.read(16)
+    return next(((True, suffix) for magic, suffix in _DATA_FORMATS.items() if head.startswith(magic)), (False, None))
 
 
 def read_text(path: Path) -> str | None:
     """The text of a small text file, or None for a binary file or one over the scan limit."""
-    if path.stat().st_size > SCAN_LIMIT_BYTES:
+    if path.stat().st_size > SCAN_LIMIT_BYTES or not is_text(path):
         return None
-    data = path.read_bytes()
-    if b"\x00" in data:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+    return path.read_text(encoding="utf-8")
 
 
-def parse_mapping(text: str) -> dict[Any, Any] | None:
-    """The mapping a JSON or YAML text holds, or None if it holds none."""
+def parse_document(text: str) -> Any:
+    """What a JSON or YAML text holds, a list if it is several YAML documents, or None if it is neither."""
     import yaml
 
     try:
-        document = json.loads(text)
-    except ValueError:
+        return json.loads(text)
+    except (ValueError, RecursionError):
         try:
             # libyaml where it is built in: a merged record takes seconds in pure Python.
-            document = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+            documents = list(yaml.load_all(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)))
         except (yaml.YAMLError, ValueError, RecursionError):
             return None
-    return document if isinstance(document, dict) else None
+    return documents[0] if len(documents) == 1 else documents
+
+
+def _mappings(document: Any) -> Iterator[dict[Any, Any]]:
+    """Every mapping in a document, the outer before the inner. One that YAML aliases repeat is given once."""
+    level, seen = [document], set()
+    while level:
+        inner: list[Any] = []
+        for node in level:
+            if not isinstance(node, dict | list) or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, dict):
+                yield node
+                inner.extend(node.values())
+            else:
+                inner.extend(node)
+        level = inner
 
 
 def is_configuration(document: Mapping[Any, Any]) -> bool:
     """Whether a document is a gwmock configuration, by the sections one must have.
 
-    That is an ``orchestration`` section, its own or a stream's; ``networks`` that name their detectors and what
-    they generate; or ``sources`` whose population names its backend.
+    That is an ``orchestration`` section with noise, a population or a signal, its own or a stream's; ``networks``
+    that name their detectors and what they generate; or ``sources`` whose population names its backend.
     """
     streams = document.get("streams")
     sections = [document, *(streams.values() if isinstance(streams, dict) else ())]
-    if any(isinstance(section, dict) and "orchestration" in section for section in sections):
+    if any(
+        isinstance(section, dict)
+        and isinstance(run := section.get("orchestration"), dict)
+        and not {"noise", "population", "signal"}.isdisjoint(run)
+        for section in sections
+    ):
         return True
     networks, sources = (
         [component for component in section.values() if isinstance(component, dict)]
@@ -98,16 +177,23 @@ def _is_record(document: Mapping[Any, Any]) -> bool:
     """Whether a document is the metadata record of a run or of a merge."""
     if document.get("type") == "merged" and "source_files" in document:
         return True
-    return isinstance(document.get("config"), dict) and not {"config_sha256", "output_files", "outputs"}.isdisjoint(
-        document
+    config = document.get("config")
+    return isinstance(config, dict) and (
+        "config_sha256" in document
+        or (is_configuration(config) and not {"output_files", "outputs"}.isdisjoint(document))
     )
 
 
-def _is_truth_index(document: Mapping[Any, Any]) -> bool:
-    """Whether a document is a truth index: entries that name the frames an event lies in."""
-    entry = next(iter(document.values()), None)
-    batches = entry.get("batches") if isinstance(entry, dict) else None
-    return isinstance(batches, list) and any(isinstance(batch, dict) and "frames" in batch for batch in batches)
+def _is_private_details(document: Mapping[Any, Any]) -> bool:
+    from gwmock.cli.utils.metadata import PRIVATE_METADATA_KIND
+
+    return document.get("kind") == PRIVATE_METADATA_KIND
+
+
+def _names_frames(document: Mapping[Any, Any]) -> bool:
+    """Whether a mapping is part of a truth index: an event, or one batch of it, with the frame files it lies in."""
+    frames = document.get("frames")
+    return isinstance(frames, list) and any(str(frame).lower().endswith(_FRAME_SUFFIXES) for frame in frames)
 
 
 def described_run_reason(path: Path) -> str | None:
@@ -115,15 +201,18 @@ def described_run_reason(path: Path) -> str | None:
     text = read_text(path)
     if text is None:
         return None
-    if _LOG_LINE.search(text):
+    if _log_line().search(text):
         return "a gwmock run log, which can name events and their times"
-    document = parse_mapping(text) or {}
     kinds = (
-        (is_configuration, "a gwmock configuration, which holds the seeds"),
         (_is_record, "a gwmock metadata record, which holds the configuration and the seeds"),
-        (_is_truth_index, "a gwmock truth index, which lists the injections"),
+        (is_configuration, "a gwmock configuration, which holds the seeds"),
+        (_is_private_details, "a gwmock private details file, which names the author and the host"),
+        (_names_frames, "a gwmock truth index, which lists the injections"),
     )
-    return next((reason for matches, reason in kinds if matches(document)), None)
+    # At any depth: a record under a key of its own, or in a list of records, says as much.
+    return next(
+        (reason for part in _mappings(parse_document(text)) for matches, reason in kinds if matches(part)), None
+    )
 
 
 def container_reason(path: Path, salt_member: str) -> tuple[str, bool] | None:
@@ -138,15 +227,24 @@ def container_reason(path: Path, salt_member: str) -> tuple[str, bool] | None:
     with path.open("rb") as handle:
         head = handle.read(8)
     kind = next((name for magic, name in _CONTAINERS.items() if head.startswith(magic)), None)
-    return None if kind is None else (f"a {kind} file, whose contents are not checked", False)
+    if kind is not None:
+        return f"a {kind} file, whose contents are not checked", False
+    if _data_format(path)[0] or is_text(path) or _is_blank(path):
+        return None
+    # Any compressed or encrypted file is one of these, also those of formats that have no first bytes of their own.
+    return "a binary file of an unknown format, whose contents are not checked", False
 
 
 def _withheld_documents(paths: Iterable[Path]) -> Iterator[tuple[Path, dict[Any, Any]]]:
     for path in paths:
         text = read_text(path)
-        document = None if text is None else parse_mapping(text)
-        if document is not None:
+        document = None if text is None else parse_document(text)
+        if isinstance(document, dict):
             yield path, document
+
+
+#: Noise arguments that make no noise of their own.
+_NOT_NOISE = {"glitches", "detectors", "seed", "low_frequency_cutoff", "high_frequency_cutoff", "fill_below_cutoff"}
 
 
 def _contents(record: Mapping[Any, Any]) -> set[str]:
@@ -165,7 +263,8 @@ def _contents(record: Mapping[Any, Any]) -> set[str]:
         keys = {str(key).replace("-", "_") for key in arguments} if isinstance(arguments, dict) else set()
         if "glitches" in keys:
             contents.add("glitches")
-        if noise.get("backend") or keys - {"glitches", "detectors", "seed", "low_frequency_cutoff"}:
+        # Glitches with nothing else that makes noise are written alone; without glitches it can only be noise.
+        if "glitches" not in keys or noise.get("backend") or keys - _NOT_NOISE:
             contents.add("noise")
     return contents
 
@@ -212,6 +311,8 @@ class WithheldRun:
         self.streams: dict[str, str] = {}
         #: Digests of the merged files that hold signal and noise, which need no look at their contents.
         self.complete: set[str] = set()
+        #: The channels each recorded file holds, to recognise its data under other channel names.
+        self.channels: set[tuple[str, ...]] = set()
         self.guessable: list[str] = []
         records: list[tuple[Path, dict[Any, Any]]] = []
         configured = False
@@ -232,6 +333,10 @@ class WithheldRun:
         for record in _records(document):
             # A run writes its signal and its noise to files of their own. Only a merge brings them together.
             merged = isinstance(record.get("source_files"), dict)
+            outputs = record.get("outputs")
+            for output in outputs if isinstance(outputs, list) else ():
+                if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
+                    self.channels.add(tuple(sorted(map(str, channels))))
             for digest, contents in _strain_digests(record):
                 if merged and {"signal", "noise"} <= contents:
                     self.complete.add(digest)
@@ -250,13 +355,34 @@ class WithheldRun:
         """Say why a file is one stream's own output, or return None."""
         if not self.streams or f"sha256:{sha256}" in self.complete:
             return None
-        from gwmock.cli.utils.hash import compute_content_hash
-
         # The contents too: a frame written again, or copied through another tool, has other bytes.
-        contents = self.streams.get(f"sha256:{sha256}") or self.streams.get(compute_content_hash(path) or "")
+        digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(path))
+        contents = next((self.streams[digest] for digest in digests if digest in self.streams), None)
         if contents is None:
             return None
         return f"a stream's own output ({contents} alone); the strain minus it leaves the rest"
+
+    def _content_digests(self, path: Path) -> Iterator[str]:
+        """The digests of a file's data, under its own channel names and under those of the recorded files."""
+        from gwmock._optional import MissingExtraError
+        from gwmock.cli.utils.hash import hash_content_items, read_content_items
+
+        # By the first bytes: a frame can have any name.
+        _, suffix = _data_format(path)
+        if suffix is None:
+            return
+        try:
+            items = read_content_items(path, suffix)
+        except MissingExtraError:
+            raise
+        except Exception as error:
+            logger.debug("Could not read %s: %s", path, error)
+            return
+        yield hash_content_items(items)
+        own = tuple(label for label, _, _ in items)
+        for channels in sorted(self.channels - {own}):
+            if len(channels) == len(own):
+                yield hash_content_items([(name, *item[1:]) for name, item in zip(channels, items, strict=True)])
 
 
 def _seeds(node: Any, where: Sequence[str] = ()) -> Iterator[tuple[str, int]]:

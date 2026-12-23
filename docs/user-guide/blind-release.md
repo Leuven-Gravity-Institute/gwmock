@@ -48,8 +48,13 @@ python -c "import secrets; print(secrets.randbits(128))"
 Use the result as the master seed, `seed` at the top level of a configuration
 with `sources` and `networks` (see [Configuration](configuration.md)), and leave
 the components' own seeds out, so that they are derived from it. Without a
-master seed, draw each seed with `secrets.randbits(63)`, the most every backend
-takes. Changing the seed later means generating the data again.
+master seed, draw each seed with the command below. It gives a number of exactly
+63 bits, the most every backend takes. Changing a seed later means generating
+the data again.
+
+```bash
+python -c "import secrets; print(2**62 + secrets.randbits(62))"
+```
 
 ### 2. Generate the data without a record inside the files
 
@@ -86,18 +91,18 @@ This writes `withheld.tar` (readable by its owner only) and
 layout inside the archive (`metadata/...`). Members carry no user or group name
 and no modification time.
 
-Sealing refuses a release that would give the answers away by mistake, and
-writes nothing when it does. Configurations, metadata records, logs, truth
-indexes, copies, archives and stream outputs are recognised by what they hold,
-whatever their name. Withhold the metadata records of every stream and of the
-merged files: the stream outputs are recognised by the digests in them.
+Sealing looks for files that would give the answers away by mistake, and writes
+nothing when it finds one. It goes by what a file holds as well as by its name,
+and [cannot recognise everything](#what-the-checks-miss). Withhold the metadata
+records of every stream and of the merged files: the stream outputs are
+recognised by the digests in them, also under another file or channel name.
 
 | Refused in the release directory                                                                                                                                                                    | Override                  |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | a file that describes the run: a configuration, a metadata record, a run log, a truth or output index, saved generator state, a private file, a checkpoint, a lock file, the resource-usage summary | `--allow-bookkeeping`     |
 | a file with the same bytes as a withheld one, or an archive written by `gwmock seal`                                                                                                                | `--allow-bookkeeping`     |
 | one stream's own output, or a merge without noise or without signal, by the digests in the withheld records                                                                                         | `--allow-stream-output`   |
-| a compressed or archive file (gzip, zip, tar and others), whose contents are not checked                                                                                                            | `--allow-archives`        |
+| a file whose contents cannot be checked: compressed or archived (gzip, zip, tar and others), or binary in a format other than HDF5, GWF, NumPy `.npy`, FITS, PNG, JPEG and PDF                      | `--allow-unchecked`       |
 | a text file over 16 MiB, too large to check for a configuration                                                                                                                                     | `--allow-large-text`      |
 | an HDF5 file that carries its run's record, or cannot be read to check for one                                                                                                                      | `--allow-embedded-record` |
 
@@ -124,9 +129,21 @@ paths) found among the withheld files are left out of the archive, since it is
 published at the reveal; pass `--include-private` to pack them. The shareable
 metadata records need none of them.
 
-Some files no check can catch: a population file in a format of its own, such as
-`bbh_population.csv`, a merge that leaves out one source, and a value typed into
-a data file by hand. Look at the release directory before publishing it.
+#### What the checks miss
+
+Look at the release directory before publishing it. The checks do not catch:
+
+- a population or a list of events in a format of its own, such as
+  `bbh_population.csv`, or an array or HDF5 file with such values;
+- a stream's output whose samples were changed: rescaled, resampled, cut, or put
+  with other data; and any stream's output whose record is not withheld;
+- a merge that leaves out one source but has noise and signal;
+- a description of the run that is not JSON or YAML as a whole, such as a
+  configuration quoted in a text page, or one so cut down that nothing of a
+  configuration, a record or a truth index is left;
+- log lines without gwmock's name or the module that wrote them;
+- anything put into an image, a PDF, a FITS file or a data file: of these, only
+  the record gwmock itself writes into an HDF5 file is looked for.
 
 ### 5. Publish
 

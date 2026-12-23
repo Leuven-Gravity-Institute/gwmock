@@ -15,7 +15,6 @@ archive. ``gwmock unseal`` checks a revealed archive against the published diges
 
 from __future__ import annotations
 
-import codecs
 import fnmatch
 import functools
 import hashlib
@@ -201,7 +200,7 @@ def unchecked_text_reason(path: Path) -> str | None:
     A configuration is recognised by parsing it, which a file over the scan limit is not; and padded with
     comments, or written as one line of JSON, a configuration can be that large. Such a file is refused
     unless the producer passes ``--allow-large-text``. A large file counts as text by the rule that decides
-    what a small file could be (:func:`gwmock.cli.seal_checks.read_text`): no NUL byte and valid UTF-8, here over
+    what a small file could be (:func:`gwmock.cli.seal_checks.is_text`): no NUL byte and valid UTF-8, here over
     the whole file. So a binary file whose first block happens to be text (a FITS image behind a long
     ASCII header) is not refused; its first byte that is NUL or not UTF-8 ends the read, so a binary file
     is rarely read far, and a text file is read once.
@@ -214,19 +213,8 @@ def unchecked_text_reason(path: Path) -> str | None:
     """
     if path.stat().st_size <= seal_checks.SCAN_LIMIT_BYTES:
         return None
-    decoder = codecs.getincrementaldecoder("utf-8")()
-    with path.open("rb") as handle:
-        while block := handle.read(_READ_CHUNK):
-            if b"\x00" in block:
-                return None
-            try:
-                decoder.decode(block)
-            except UnicodeDecodeError:
-                return None
-    try:
-        decoder.decode(b"", final=True)
-    except UnicodeDecodeError:
-        return None  # ends inside a multi-byte sequence
+    if not seal_checks.is_text(path):
+        return None
     return f"a text file over {seal_checks.SCAN_LIMIT_BYTES // (1024 * 1024)} MiB, too large to check for a gwmock configuration"
 
 
@@ -356,7 +344,7 @@ def _refuse_leaks(
     allow_embedded_record: bool,
     allow_large_text: bool,
     allow_stream_output: bool,
-    allow_archives: bool,
+    allow_unchecked: bool,
 ) -> None:
     """Refuse public files that would tell participants what the data holds."""
     leaks: list[str] = []
@@ -369,7 +357,7 @@ def _refuse_leaks(
                 leaks.append(f"{name}: the same bytes as the withheld {copies[path]}")
         if container := seal_checks.container_reason(path, SALT_MEMBER):
             reason, sealed = container
-            if not (allow_bookkeeping if sealed else allow_archives):
+            if not (allow_bookkeeping if sealed else allow_unchecked):
                 leaks.append(f"{name}: {reason}")
         if not allow_stream_output and (reason := run.stream_reason(path, digest)):
             leaks.append(f"{name}: {reason}")
@@ -381,7 +369,7 @@ def _refuse_leaks(
         raise SealError(
             "These files would tell participants what the data holds; move them out of the release "
             "directory (and withhold them), or override with --allow-bookkeeping, --allow-embedded-record, "
-            "--allow-large-text, --allow-stream-output or --allow-archives if they are meant to be published:\n  "
+            "--allow-large-text, --allow-stream-output or --allow-unchecked if they are meant to be published:\n  "
             + "\n  ".join(leaks)
         )
 
@@ -392,8 +380,8 @@ def _refuse_guessable_seeds(run: seal_checks.WithheldRun) -> None:
             "Whoever knows one event can find these seeds by trying, and rebuild every injection from them. Draw "
             f"a master seed with\n  {seal_checks.DRAW_MASTER_SEED}\nand generate the data again: a new seed in the "
             "file alone changes nothing. A seed set for one component can be left out, to be derived from the "
-            "master seed, or be drawn with secrets.randbits(63). Override with --allow-guessable-seed:\n  "
-            + "\n  ".join(run.guessable)
+            "master seed, or be drawn with\n  "
+            f"{seal_checks.DRAW_SEED}\nOverride with --allow-guessable-seed:\n  " + "\n  ".join(run.guessable)
         )
 
 
@@ -420,7 +408,7 @@ def seal_release(  # noqa: PLR0913
     allow_embedded_record: bool = False,
     allow_large_text: bool = False,
     allow_stream_output: bool = False,
-    allow_archives: bool = False,
+    allow_unchecked: bool = False,
     allow_guessable_seed: bool = False,
     include_private: bool = False,
 ) -> SealResult:
@@ -438,7 +426,7 @@ def seal_release(  # noqa: PLR0913
         allow_embedded_record: Publish HDF5 files that carry their run's record.
         allow_large_text: Publish text files too large to check for a configuration.
         allow_stream_output: Publish files that the withheld records list as one stream's own output.
-        allow_archives: Publish compressed and archive files, whose contents are not checked.
+        allow_unchecked: Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.
         allow_guessable_seed: Seal although a withheld configuration has a seed that can be found by trying.
         include_private: Pack the private details files (``*.private.*``: author, host name, absolute
             paths) found among the withheld files. Left out by default, since the archive is published
@@ -485,7 +473,7 @@ def seal_release(  # noqa: PLR0913
         allow_embedded_record=allow_embedded_record,
         allow_large_text=allow_large_text,
         allow_stream_output=allow_stream_output,
-        allow_archives=allow_archives,
+        allow_unchecked=allow_unchecked,
     )
     if not allow_guessable_seed:
         _refuse_guessable_seeds(run)
@@ -654,9 +642,12 @@ def seal_command(  # noqa: PLR0913, PLR0917
             help="Publish files the withheld records list as one stream's own output, such as the noise alone.",
         ),
     ] = False,
-    allow_archives: Annotated[
+    allow_unchecked: Annotated[
         bool,
-        typer.Option("--allow-archives", help="Publish compressed and archive files, whose contents are not checked."),
+        typer.Option(
+            "--allow-unchecked",
+            help="Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.",
+        ),
     ] = False,
     allow_guessable_seed: Annotated[
         bool,
@@ -699,7 +690,7 @@ def seal_command(  # noqa: PLR0913, PLR0917
             allow_embedded_record=allow_embedded_record,
             allow_large_text=allow_large_text,
             allow_stream_output=allow_stream_output,
-            allow_archives=allow_archives,
+            allow_unchecked=allow_unchecked,
             allow_guessable_seed=allow_guessable_seed,
             include_private=include_private,
         )

@@ -26,9 +26,9 @@ _SEED = 0x5D3A_91C7_E2B8_4F61
 _MASTER = 312557250818143700825682929581371331202
 
 
-def _strain(path: Path, scale: float) -> Path:
+def _strain(path: Path, scale: float, channel: str = "E1:STRAIN") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    hdf5.write(hdf5.Group({"E1:STRAIN": hdf5.Dataset(scale * np.arange(8.0), {"t0": 100.0, "dt": 0.25})}), str(path))
+    hdf5.write(hdf5.Group({channel: hdf5.Dataset(scale * np.arange(8.0), {"t0": 100.0, "dt": 0.25})}), str(path))
     return path
 
 
@@ -37,7 +37,7 @@ def _record(orchestration: dict, *files: tuple[Path, str]) -> dict:
     return {
         "config": {"globals": {}, "orchestration": orchestration},
         "config_sha256": "sha256:0",
-        "outputs": [{"path": f"output/{path.name}", "kind": kind} for path, kind in files],
+        "outputs": [{"path": f"output/{path.name}", "kind": kind, "channels": ["E1:STRAIN"]} for path, kind in files],
         "file_hashes": {path.name: compute_file_hash(path) for path, _ in files},
         "content_hashes": {path.name: compute_content_hash(path) for path, _ in files},
     }
@@ -120,6 +120,44 @@ class TestStreamOutputs:
         with pytest.raises(SealError, match="noise alone"):
             run.seal()
 
+    @pytest.mark.parametrize("name", ["again.dat", "again", "again.gwf"])
+    def test_a_stream_written_again_is_recognised_under_any_ending(self, run, name):
+        _strain(run.root / "again.hdf5", 1.0).rename(run.release / name)
+        with (run.release / name).open("ab") as handle:
+            handle.write(b"\x00" * 64)
+        with pytest.raises(SealError, match="noise alone"):
+            run.seal()
+
+    @pytest.mark.parametrize("ending", ["hdf5", "gwf", "dat"])
+    def test_a_stream_under_another_channel_name_is_recognised(self, run, ending):
+        copy = run.release / f"other.{ending}"
+        if ending == "hdf5":
+            _strain(copy, 1.0, channel="E1:OTHER")
+        else:
+            timeseries = pytest.importorskip("gwpy.timeseries")
+            series = timeseries.TimeSeries(np.arange(8.0), t0=100.0, dt=0.25, name="E1:OTHER", channel="E1:OTHER")
+            series.write(str(copy.with_suffix(".gwf")), format="gwf")
+            copy.with_suffix(".gwf").rename(copy)
+        with pytest.raises(SealError, match="noise alone"):
+            run.seal()
+
+    @pytest.mark.parametrize(
+        ("arguments", "held"),
+        [
+            ({}, "noise"),
+            ({"low-frequency-cutoff": 2.5}, "noise"),
+            ({"glitches": [{}], "high-frequency-cutoff": 900.0, "fill-below-cutoff": True}, "glitches"),
+            ({"glitches": [{}], "spectral-lines": [{}]}, "glitches and noise"),
+        ],
+    )
+    def test_the_noise_arguments_say_what_a_stream_holds(self, run, arguments, held):
+        orchestration = {"noise": {"arguments": {"detectors": ["E1"], "seed": _SEED, **arguments}}}
+        record = _record(orchestration, (run.streams["noise"], "noise"))
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(record))
+        shutil.copy(run.streams["noise"], run.release / "x.hdf5")
+        with pytest.raises(SealError, match=rf"x\.hdf5: a stream's own output \({held} alone\)"):
+            run.seal()
+
     def test_a_merge_without_noise_or_without_signal_is_refused(self, run):
         for name, sources, held in (("a", ("noise", "glitch"), "glitches and noise"), ("b", ("bbh",), "signal")):
             merged = _strain(run.root / "output" / f"{name}.hdf5", 10.0 + len(name + held))
@@ -164,15 +202,59 @@ class TestDescriptionsOfTheRun:
         with pytest.raises(SealError, match="times: a gwmock truth index"):
             run.seal()
 
-    def test_a_run_log_is_refused(self, run):
-        log = "14:53 INFO     Config mode: mdc.yaml            simulate.py:383\n14:54 WARNING  coa_time 104.2 x.py:4\n"
+    @pytest.mark.parametrize(
+        "log",
+        [
+            "14:53 INFO     Config mode: mdc.yaml            simulate.py:383\n14:54 WARNING  coa_time 104.2 x.py:4\n",
+            "14:53 CRITICAL no frame for the event at 104.2   adapter_orchestration.py:2364\n",
+            "14:53 gwmock INFO    : coa_time 104.2\n",
+        ],
+    )
+    def test_a_run_log_is_refused(self, run, log):
         (run.release / "readme").write_text(log)
         with pytest.raises(SealError, match="readme: a gwmock run log"):
             run.seal()
 
+    @pytest.mark.parametrize(
+        ("wrap", "reason"),
+        [
+            (lambda record: {"record": record}, "metadata record"),
+            (lambda record: {"runs": [record]}, "metadata record"),
+            (lambda record: [record], "metadata record"),
+            (lambda record: {"config": record["config"]}, "configuration"),
+            (lambda _: {"signals": {"0": {"batches": [{"frames": ["a.gwf"]}]}}}, "truth index"),
+            (lambda _: {"0": {"batches": []}, "1": {"batches": [{"frames": ["a.gwf"]}]}}, "truth index"),
+            (lambda _: {"0": {"metadata": "x", "frames": ["a.hdf5"]}}, "truth index"),
+            (lambda _: {"kind": "gwmock-private-metadata", "author": "someone"}, "private details file"),
+        ],
+    )
+    def test_a_description_inside_another_document_is_refused(self, run, wrap, reason):
+        (run.release / "notes").write_text(json.dumps(wrap(run.records["noise"])))
+        with pytest.raises(SealError, match=f"notes: a gwmock {reason}"):
+            run.seal()
+
+    def test_a_configuration_in_the_second_yaml_document_is_refused(self, run):
+        (run.release / "notes").write_text("title: x\n---\n" + run.config.read_text())
+        with pytest.raises(SealError, match="notes: a gwmock configuration"):
+            run.seal()
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "orchestration: {service: local, steps: [a, b]}\n",
+            '{"config": {"name": "x"}, "outputs": [{"path": "a"}]}',
+            '{"video": {"frames": ["one.png", "two.png"]}}',
+            "10:01 INFO  another program  main_loop.py:12\n",
+            "PK is not always a zip file\n",
+        ],
+    )
+    def test_an_ordinary_text_file_is_published(self, run, text):
+        (run.release / "notes").write_text(text)
+        assert "notes" in run.seal().public_files
+
     def test_a_copy_of_a_withheld_file_is_refused(self, run):
-        (run.metadata / "state.bin").write_bytes(b"\x00\x01state")
-        (run.release / "data.bin").write_bytes(b"\x00\x01state")
+        (run.metadata / "state.bin").write_bytes(b"\x93NUMPY state")
+        (run.release / "data.bin").write_bytes(b"\x93NUMPY state")
         with pytest.raises(SealError, match=r"data\.bin: the same bytes as the withheld metadata/state\.bin"):
             run.seal()
         assert "data.bin" in run.seal(allow_bookkeeping=True).public_files
@@ -186,7 +268,7 @@ class TestDescriptionsOfTheRun:
         run.seal("first.tar")
         (run.root / "first.tar").rename(run.release / "more-data")
         with pytest.raises(SealError, match="more-data: an archive written by gwmock seal"):
-            run.seal(allow_archives=True)
+            run.seal(allow_unchecked=True)
         assert "more-data" in run.seal(allow_bookkeeping=True).public_files
 
     @pytest.mark.parametrize("kind", ["gzip", "bzip2", "xz", "zip", "tar", "tar.gz"])
@@ -206,7 +288,20 @@ class TestDescriptionsOfTheRun:
         (run.release / "part.dat").write_bytes(buffer.getvalue())
         with pytest.raises(SealError, match=rf"part\.dat: a {kind.split('.')[0]} .*contents are not checked"):
             run.seal()
-        assert "part.dat" in run.seal(allow_archives=True).public_files
+        assert "part.dat" in run.seal(allow_unchecked=True).public_files
+
+    @pytest.mark.parametrize("data", [b"\x0b\x02\x80seed: 7\x03", b"LZIP\x01\x0c\xff", b"PK\x05\x06" + bytes(18)])
+    def test_a_binary_file_of_an_unknown_format_is_refused(self, run, data):
+        """Such as a Brotli file, which starts with no fixed bytes."""
+        (run.release / "part.dat").write_bytes(data)
+        with pytest.raises(SealError, match=r"part\.dat: a .*contents are not checked"):
+            run.seal()
+        assert "part.dat" in run.seal(allow_unchecked=True).public_files
+
+    @pytest.mark.parametrize("head", [b"\x89PNG\r\n\x1a\n", b"%PDF-1.7\n", b"\xff\xd8\xff\xe0", b"\x93NUMPY"])
+    def test_figures_and_arrays_are_published(self, run, head):
+        (run.release / "part.dat").write_bytes(head + b"\x00\xff")
+        assert "part.dat" in run.seal().public_files
 
     def test_a_file_of_zeros_is_no_archive(self, run):
         (run.release / "blank.dat").write_bytes(bytes(2048))
@@ -243,6 +338,19 @@ class TestSeeds:
         with pytest.raises(SealError, match=r"noise\.metadata\.json: .*seed' has 11 bits"):
             seal_release(run.release, [run.metadata], run.root / "withheld.tar")
 
+    @pytest.mark.parametrize("draw", [0, 2**62 - 1])
+    def test_every_seed_drawn_as_advised_is_accepted(self, run, draw, monkeypatch, capsys):
+        import secrets
+
+        from gwmock.cli.seal_checks import DRAW_SEED
+
+        monkeypatch.setattr(secrets, "randbits", lambda _: draw)
+        exec(DRAW_SEED.split('"')[1])  # noqa: S102
+        seed = int(capsys.readouterr().out)
+        assert seed < 2**63  # the most every backend takes
+        run.configure(sources={"bbh": {"seed": seed, "population": {"backend": "file"}}})
+        assert run.seal().public_files
+
     def test_the_seed_itself_is_not_shown(self, run):
         run.configure(seed=20250101)
         with pytest.raises(SealError) as error:
@@ -258,7 +366,7 @@ def test_the_overrides_reach_the_command(run):
     command = ["seal", str(run.release), "--withhold", str(run.config), "--withhold", str(run.metadata)]
     command += ["--archive", str(run.root / "withheld.tar")]
     runner = CliRunner()
-    for option in ("--allow-stream-output", "--allow-archives", "--allow-guessable-seed"):
+    for option in ("--allow-stream-output", "--allow-unchecked", "--allow-guessable-seed"):
         refused = runner.invoke(app, command)
         assert refused.exit_code == 1
         assert option in refused.output

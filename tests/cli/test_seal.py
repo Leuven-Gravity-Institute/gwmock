@@ -235,7 +235,7 @@ class TestSealRefusals:
 
     def test_a_binary_file_is_not_parsed_as_a_configuration(self, layout):
         (layout["release"] / "blob.dat").write_bytes(b"orchestration: {}\n\x00")
-        assert "blob.dat" in _seal(layout).public_files
+        assert "blob.dat" in _seal(layout, allow_unchecked=True).public_files
 
     def test_a_yaml_file_that_is_not_a_configuration_is_published(self, layout):
         (layout["release"] / "segments.yaml").write_text("segments: [[1000, 5096]]\n")
@@ -654,7 +654,7 @@ class TestLargeTextFiles:
 
     def test_a_large_binary_file_is_published_without_the_override(self, layout):
         (layout["release"] / "frames.bin").write_bytes(b"\x00binary" * 100)
-        assert "frames.bin" in _seal(layout).public_files
+        assert "frames.bin" in _seal(layout, allow_unchecked=True).public_files
 
 
 class TestLargeFilesAtTheRealLimits:
@@ -664,7 +664,7 @@ class TestLargeFilesAtTheRealLimits:
     def _fits_like(header_bytes: int, payload: bytes) -> bytes:
         # A FITS-shaped file: 80-character ASCII header cards in 2880-byte blocks, then binary data.
         card = b"COMMENT " + b"x" * 72
-        header = card * (header_bytes // 80) + b"END".ljust(80)
+        header = b"SIMPLE  =".ljust(29) + b"T".ljust(51) + card * (header_bytes // 80) + b"END".ljust(80)
         header += b" " * (-len(header) % 2880)
         return header + payload
 
@@ -700,7 +700,7 @@ class TestLargeFilesAtTheRealLimits:
         # Valid UTF-8 up to a final cut character: what a UTF-8 parser would refuse, so it cannot be a configuration.
         data = ("a" * (17 * 1024 * 1024)).encode() + "✓".encode()[:2]
         (layout["release"] / "cut.txt").write_bytes(data)
-        assert "cut.txt" in _seal(layout).public_files
+        assert "cut.txt" in _seal(layout, allow_unchecked=True).public_files
 
 
 class TestMoreArchiveNames:
