@@ -160,6 +160,39 @@ class TestStreamOutputs:
         with pytest.raises(SealError, match=r"x\.hdf5: a stream's own output \(noise alone\)"):
             run.seal()
 
+    def test_a_file_of_many_channels_is_published_only_as_a_recorded_merge(self, run):
+        """Too many to try every pairing of names and data: renamed, refused; the merge itself, accepted."""
+
+        def write(path: Path, scale: float, prefix: str = "D") -> Path:
+            meta = {"t0": 100.0, "dt": 0.25}
+            data = {f"{prefix}{i}:STRAIN": hdf5.Dataset(np.arange(8.0) * scale + i, meta) for i in range(5)}
+            hdf5.write(hdf5.Group(data), str(path))
+            return path
+
+        stream = write(run.root / "output" / "five.hdf5", 1.0)
+        record = _record(_NOISE, (stream, "noise"))
+        record["outputs"][0]["channels"] = [f"D{i}:STRAIN" for i in range(5)]
+        (run.metadata / "five.metadata.json").write_text(json.dumps(record))
+        renamed = write(run.release / "renamed.hdf5", 1.0, prefix="Z")
+        with pytest.raises(SealError, match=r"renamed\.hdf5: a file of 5 channels"):
+            run.seal()
+        assert "renamed.hdf5" in run.seal(allow_stream_output=True).public_files
+        renamed.unlink()
+        merged = write(run.release / "merged.hdf5", 3.0)
+        with pytest.raises(SealError, match=r"merged\.hdf5: a file of 5 channels"):
+            run.seal()
+        run.merge("merged5", merged, "noise", "bbh")
+        assert "merged.hdf5" in run.seal().public_files
+
+    @pytest.mark.parametrize("name", ["x.hdf5", "x.dat"])
+    @pytest.mark.parametrize("attribute", ["other", RUN_METADATA_ATTRIBUTE])
+    def test_an_attribute_that_is_not_text_is_refused_without_a_crash(self, run, name, attribute):
+        h5py = pytest.importorskip("h5py")
+        with h5py.File(run.release / name, "w") as file:
+            file.attrs[attribute] = np.bytes_(b"\xff\xfe\xfd")
+        with pytest.raises(SealError, match="embedded run record"):
+            run.seal()
+
     @pytest.mark.parametrize("name", ["x.hdf5", "x.dat", "x.gwf"])
     def test_a_record_inside_an_hdf5_file_is_found_under_any_ending(self, run, name):
         data = {"E1:STRAIN": hdf5.Dataset(np.ones(8), {"t0": 100.0, "dt": 0.25})}

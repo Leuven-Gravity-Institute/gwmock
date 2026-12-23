@@ -251,7 +251,7 @@ def embedded_record_reason(path: Path) -> str | None:
         return None
     try:
         attributes = hdf5.read(path, members=[], data=False).attrs
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # the second for an attribute that is not UTF-8
         raise SealError(f"{path}: cannot be read as HDF5 to check for an embedded run record: {exc}") from exc
     if RUN_METADATA_ATTRIBUTE not in attributes:
         return None

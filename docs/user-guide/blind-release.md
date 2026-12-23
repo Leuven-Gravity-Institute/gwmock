@@ -95,8 +95,9 @@ Sealing looks for files that would give the answers away by mistake, and writes
 nothing when it finds one. It goes by what a file holds as well as by its name,
 and [cannot recognise everything](#what-the-checks-miss). Withhold the metadata
 records of every stream and of the merged files: the stream outputs are
-recognised by the digests in them, also under another file name, and under other
-channel names in a file of up to four channels.
+recognised by the digests in them, also under other file and channel names. A
+file of more than four channels, as many as a stream's file has, is refused
+unless the record of its merge is withheld.
 
 | Refused in the release directory                                                                                                                                                                    | Override                  |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
@@ -143,7 +144,10 @@ Look at the release directory before publishing it. The checks do not catch:
 - a description of the run that is not JSON or YAML as a whole, such as a
   configuration quoted in a text page, or one so cut down that nothing of a
   configuration, a record or a truth index is left;
-- log lines without gwmock's name or that of a module only gwmock has;
+- log lines that name neither gwmock nor `simulate.py`, `merge.py` or a gwmock
+  module with a name of several words, such as `time_series.py`. Another
+  program's log that names one of these is refused, and needs
+  `--allow-bookkeeping`;
 - anything put into an image, a PDF, a FITS file or a data file: of these, only
   the record gwmock itself writes into an HDF5 file is looked for.
 

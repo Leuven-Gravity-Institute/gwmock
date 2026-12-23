@@ -32,7 +32,7 @@ MASTER_SEED_BITS = 64
 SEED_BITS = 56
 
 #: Most channels of a file whose data are looked for under other channel names: every pairing of data and names is
-#: hashed, 24 of them for four channels.
+#: hashed, 24 of them for four channels. A file of more, as many as a stream's file has, must be a recorded merge.
 MOST_CHANNELS = 4
 
 #: What a producer runs for a new master seed, and for the seed of one component. The second always has 63 bits.
@@ -325,7 +325,7 @@ class WithheldRun:
         self.streams: dict[str, str] = {}
         #: Digests of the merged files that hold signal and noise, which need no look at their contents.
         self.complete: set[str] = set()
-        #: The channels each recorded file holds, to recognise its data under other channel names.
+        #: The channels each file of a stream holds, to recognise its data under other channel names.
         self.channels: set[tuple[str, ...]] = set()
         self.guessable: list[str] = []
         records: list[tuple[Path, dict[Any, Any]]] = []
@@ -347,15 +347,17 @@ class WithheldRun:
         for record in _records(document):
             # A run writes its signal and its noise to files of their own. Only a merge brings them together.
             merged = isinstance(record.get("source_files"), dict)
-            outputs = record.get("outputs")
-            for output in outputs if isinstance(outputs, list) else ():
-                if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
-                    self.channels.add(tuple(sorted(set(map(str, channels)))))
+            of_a_stream = False
             for digest, contents in _strain_digests(record):
                 if merged and {"signal", "noise"} <= contents:
                     self.complete.add(digest)
                 else:
+                    of_a_stream = True
                     self.streams.setdefault(digest, " and ".join(sorted(contents)))
+            outputs = record.get("outputs")
+            for output in outputs if of_a_stream and isinstance(outputs, list) else ():
+                if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
+                    self.channels.add(tuple(sorted(set(map(str, channels)))))
 
     def _check_seeds(self, name: str, document: Mapping[Any, Any]) -> None:
         layout = isinstance(document.get("networks"), dict) or isinstance(document.get("sources"), dict)
@@ -370,27 +372,43 @@ class WithheldRun:
         if not self.streams or f"sha256:{sha256}" in self.complete:
             return None
         # The contents too: a frame written again, or copied through another tool, has other bytes.
-        digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(path))
+        items = self._items(path)
+        digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(items))
         contents = next((self.streams[digest] for digest in digests if digest in self.streams), None)
-        if contents is None:
-            return None
-        return f"a stream's own output ({contents} alone); the strain minus it leaves the rest"
+        if contents is not None:
+            return f"a stream's own output ({contents} alone); the strain minus it leaves the rest"
+        if len(items) > MOST_CHANNELS and len(items) in map(len, self.channels):
+            from gwmock.cli.utils.hash import hash_content_items
 
-    def _content_digests(self, path: Path) -> Iterator[str]:
-        """The digests of a file's data, under its own channel names and under those of the recorded files."""
+            if hash_content_items(items) not in self.complete:
+                return (
+                    f"a file of {len(items)} channels, as a stream's output has, too many to tell whether it is one with "
+                    "its channels renamed; withhold the record of its merge if it is a merged file"
+                )
+        return None
+
+    def _items(self, path: Path) -> list[Any]:
+        """The channels of a data file, or nothing when it holds none that can be read."""
         from gwmock._optional import MissingExtraError
-        from gwmock.cli.utils.hash import hash_content_items, read_content_items
+        from gwmock.cli.utils.hash import read_content_items
 
         # By the first bytes: a frame can have any name.
         _, suffix = _data_format(path)
         if suffix is None:
-            return
+            return []
         try:
-            items = read_content_items(path, suffix)
+            return list(read_content_items(path, suffix) or [])
         except MissingExtraError:
             raise
         except Exception as error:
             logger.debug("Could not read %s: %s", path, error)
+            return []
+
+    def _content_digests(self, items: list[Any]) -> Iterator[str]:
+        """The digests of the data, under their own channel names and under those of the streams' files."""
+        from gwmock.cli.utils.hash import hash_content_items
+
+        if not items:
             return
         yield hash_content_items(items)
         if len(items) > MOST_CHANNELS:
