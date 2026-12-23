@@ -31,6 +31,10 @@ SCAN_LIMIT_BYTES = 16 * 1024 * 1024
 MASTER_SEED_BITS = 64
 SEED_BITS = 56
 
+#: Most channels of a file whose data are looked for under other channel names: every pairing of data and names is
+#: hashed, 24 of them for four channels.
+MOST_CHANNELS = 4
+
 #: What a producer runs for a new master seed, and for the seed of one component. The second always has 63 bits.
 DRAW_MASTER_SEED = 'python -c "import secrets; print(secrets.randbits(128))"'
 DRAW_SEED = 'python -c "import secrets; print(2**62 + secrets.randbits(62))"'
@@ -69,11 +73,21 @@ _FRAME_SUFFIXES = (".gwf", ".hdf5", ".h5")
 
 @functools.cache
 def _log_line() -> re.Pattern[str]:
-    """A line of gwmock's own log: a level, with the logger's name or the gwmock module and line that wrote it."""
+    """A line of gwmock's own log: a level, with the logger's name or the gwmock module and line that wrote it.
+
+    Of the modules, only ``simulate``, ``merge`` and those with a name of several words, which other programs hardly
+    have; any program can have a ``config.py``.
+    """
     package = Path(__file__).parents[1]
-    modules = "|".join(sorted({re.escape(path.stem) for path in package.rglob("*.py")} - {"__init__", "__main__"}))
+    stems = {path.stem for path in package.rglob("*.py")}
+    modules = "|".join(sorted({stem for stem in stems if "_" in stem.strip("_")} | {"simulate", "merge"}))
     level = r"\b(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b"
     return re.compile(rf"{level}.*\b(?:{modules})\.py:\d+|\bgwmock {level}|{level}\s+gwmock:")
+
+
+def is_hdf5(path: Path) -> bool:
+    """Whether a file is HDF5, by its first bytes."""
+    return _data_format(path)[1] == ".hdf5"
 
 
 def is_text(path: Path) -> bool:
@@ -336,7 +350,7 @@ class WithheldRun:
             outputs = record.get("outputs")
             for output in outputs if isinstance(outputs, list) else ():
                 if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
-                    self.channels.add(tuple(sorted(map(str, channels))))
+                    self.channels.add(tuple(sorted(set(map(str, channels)))))
             for digest, contents in _strain_digests(record):
                 if merged and {"signal", "noise"} <= contents:
                     self.complete.add(digest)
@@ -379,10 +393,14 @@ class WithheldRun:
             logger.debug("Could not read %s: %s", path, error)
             return
         yield hash_content_items(items)
-        own = tuple(label for label, _, _ in items)
-        for channels in sorted(self.channels - {own}):
-            if len(channels) == len(own):
-                yield hash_content_items([(name, *item[1:]) for name, item in zip(channels, items, strict=True)])
+        if len(items) > MOST_CHANNELS:
+            return
+        for channels in sorted(self.channels):
+            if len(channels) != len(items):
+                continue
+            # Which of the data went by which name is not known, and the names decide the order that is hashed.
+            for order in itertools.permutations(items):
+                yield hash_content_items([(name, *item[1:]) for name, item in zip(channels, order, strict=True)])
 
 
 def _seeds(node: Any, where: Sequence[str] = ()) -> Iterator[tuple[str, int]]:

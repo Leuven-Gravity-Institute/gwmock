@@ -95,7 +95,8 @@ Sealing looks for files that would give the answers away by mistake, and writes
 nothing when it finds one. It goes by what a file holds as well as by its name,
 and [cannot recognise everything](#what-the-checks-miss). Withhold the metadata
 records of every stream and of the merged files: the stream outputs are
-recognised by the digests in them, also under another file or channel name.
+recognised by the digests in them, also under another file name, and under other
+channel names in a file of up to four channels.
 
 | Refused in the release directory                                                                                                                                                                    | Override                  |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
@@ -136,12 +137,13 @@ Look at the release directory before publishing it. The checks do not catch:
 - a population or a list of events in a format of its own, such as
   `bbh_population.csv`, or an array or HDF5 file with such values;
 - a stream's output whose samples were changed: rescaled, resampled, cut, or put
-  with other data; and any stream's output whose record is not withheld;
+  with other data; and any stream's output whose record is not withheld, or does
+  not list the channels when those were renamed;
 - a merge that leaves out one source but has noise and signal;
 - a description of the run that is not JSON or YAML as a whole, such as a
   configuration quoted in a text page, or one so cut down that nothing of a
   configuration, a record or a truth index is left;
-- log lines without gwmock's name or the module that wrote them;
+- log lines without gwmock's name or that of a module only gwmock has;
 - anything put into an image, a PDF, a FITS file or a data file: of these, only
   the record gwmock itself writes into an HDF5 file is looked for.
 

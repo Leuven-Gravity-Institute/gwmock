@@ -242,17 +242,18 @@ def embedded_record_reason(path: Path) -> str | None:
     Returns:
         A short reason, or None when the file carries no record (or cannot carry one).
     """
-    from gwmock.strain_schema import carries_strain_schema, read_run_metadata
+    from gwmock_data import hdf5
 
-    if not carries_strain_schema(path):
+    from gwmock.strain_schema import RUN_METADATA_ATTRIBUTE, carries_strain_schema
+
+    # By its first bytes too: a renamed file is read all the same.
+    if not (carries_strain_schema(path) or seal_checks.is_hdf5(path)):
         return None
     try:
-        record = read_run_metadata(path)
-    except ValueError:
-        return "an HDF5 file carrying a run-metadata attribute"
+        attributes = hdf5.read(path, members=[], data=False).attrs
     except OSError as exc:
         raise SealError(f"{path}: cannot be read as HDF5 to check for an embedded run record: {exc}") from exc
-    if record is None:
+    if RUN_METADATA_ATTRIBUTE not in attributes:
         return None
     return (
         "an HDF5 file carrying its run's record (configuration and seeds); write it with "

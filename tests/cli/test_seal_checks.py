@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from gwmock.cli.main import app
 from gwmock.cli.seal import SealError, seal_release
 from gwmock.cli.utils.hash import compute_content_hash, compute_file_hash
+from gwmock.strain_schema import RUN_METADATA_ATTRIBUTE
 
 _SEED = 0x5D3A_91C7_E2B8_4F61
 _MASTER = 312557250818143700825682929581371331202
@@ -141,6 +142,34 @@ class TestStreamOutputs:
         with pytest.raises(SealError, match="noise alone"):
             run.seal()
 
+    @pytest.mark.parametrize("names", [("E1:A", "L1:A"), ("Z1:A", "L1:STRAIN"), ("L1:STRAIN", "E1:STRAIN")])
+    def test_a_stream_of_several_channels_is_recognised_under_any_names(self, run, names):
+        """Renamed in their order, in another one, and with the two names exchanged."""
+
+        def write(path: Path, *channels: str) -> Path:
+            data = zip(channels, (np.arange(8.0), np.ones(8)), strict=True)
+            meta = {"t0": 100.0, "dt": 0.25}
+            hdf5.write(hdf5.Group({name: hdf5.Dataset(values, meta) for name, values in data}), str(path))
+            return path
+
+        stream = write(run.root / "output" / "pair.hdf5", "E1:STRAIN", "L1:STRAIN")
+        record = _record(_NOISE, (stream, "noise"))
+        record["outputs"][0]["channels"] = ["E1:STRAIN", "L1:STRAIN"]
+        (run.metadata / "pair.metadata.json").write_text(json.dumps(record))
+        write(run.release / "x.hdf5", *names)
+        with pytest.raises(SealError, match=r"x\.hdf5: a stream's own output \(noise alone\)"):
+            run.seal()
+
+    @pytest.mark.parametrize("name", ["x.hdf5", "x.dat", "x.gwf"])
+    def test_a_record_inside_an_hdf5_file_is_found_under_any_ending(self, run, name):
+        data = {"E1:STRAIN": hdf5.Dataset(np.ones(8), {"t0": 100.0, "dt": 0.25})}
+        document = json.dumps(run.records["noise"])
+        hdf5.write(hdf5.Group(data, {RUN_METADATA_ATTRIBUTE: document}), str(run.root / "x.hdf5"))
+        (run.root / "x.hdf5").rename(run.release / name)
+        with pytest.raises(SealError, match=f"{name}: an HDF5 file carrying its run's record"):
+            run.seal()
+        assert name in run.seal(allow_embedded_record=True).public_files
+
     @pytest.mark.parametrize(
         ("arguments", "held"),
         [
@@ -247,6 +276,7 @@ class TestDescriptionsOfTheRun:
             '{"config": {"name": "x"}, "outputs": [{"path": "a"}]}',
             '{"video": {"frames": ["one.png", "two.png"]}}',
             "10:01 INFO  another program  main_loop.py:12\n",
+            "10:01 INFO  another program  config.py:12 loaded\n",
             "PK is not always a zip file\n",
         ],
     )
