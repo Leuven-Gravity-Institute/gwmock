@@ -245,6 +245,22 @@ def test_the_span_covers_the_gaps_and_reads_durations_in_words(challenge):
     assert arguments["end_time"] == _START + 60
 
 
+def test_a_run_without_a_start_time_starts_at_zero_and_so_does_the_population(challenge):
+    del challenge["globals"]["simulator-arguments"]["start-time"]
+    arguments = _streams(challenge)["triangle-burst"].orchestration.population.arguments
+    assert (arguments["start_time"], arguments["end_time"]) == (0, _SEGMENTS * _DURATION)
+
+
+def test_an_empty_signal_section_means_the_defaults(challenge):
+    challenge["sources"]["burst"]["signal"] = {}
+    streams, by_hand = _streams(challenge), _by_hand()
+    for name in ("triangle-burst", "hanford-burst"):
+        signal = by_hand["streams"][name]["orchestration"]["signal"]
+        by_hand["streams"][name]["orchestration"]["signal"] = {key: signal[key] for key in ("detectors", "output")}
+        expected = expand_streams(by_hand)[name]
+        assert streams[name].model_dump(by_alias=True) == expected.model_dump(by_alias=True)
+
+
 def test_a_span_the_population_gives_itself_is_kept_and_one_it_cannot_take_is_not_given(challenge):
     challenge["sources"]["burst"]["population"]["arguments"]["end_time"] = _START + 4
     streams = _streams(challenge)
@@ -340,6 +356,20 @@ def _drop(path: str):
         (_set("networks.hanford.sources", [{"burst": None}]), "'hanford' consumes the source {'burst': None}"),
         (_set("sources.unused", {"waveform": 1}), r"Source 'unused' has unrecognised key\(s\) waveform"),
         (_set("networks.hanford.sources", "burst"), "'sources' of network 'hanford' must be a list"),
+        *(
+            (_set("networks.hanford.sources", empty), "'sources' of network 'hanford' must be a list")
+            for empty in ("", {}, 0, False)
+        ),
+        (_set("globals.simulator-arguments.start-time", "1000000000"), "'start-time' .*a number of seconds, got '1000"),
+        (_set("globals.simulator-arguments.start-time", None), "'start-time' .*a number of seconds, got None"),
+        (_set("globals.simulator-arguments.duration", None), "'duration' .*a number of seconds, got None"),
+        (_set("globals.simulator-arguments.duration", [8]), r"'duration' .*a number of seconds, got \[8\]"),
+        (_set("globals.simulator-arguments.duration", 0), "'duration' .* must be positive, got 0"),
+        (
+            _set("globals.simulator-arguments.total-duration", [1]),
+            "'globals.simulator-arguments' does not give the span",
+        ),
+        (_set("sources.burst.population.seed", 1), "'population' of source 'burst' sets 'seed'.*'sources.burst.seed'"),
         (_set("networks.hanford.sources", ["burst", "burst"]), "both be the stream 'hanford-burst'"),
         (_set("sources.noise", {}), "cannot be named 'noise'"),
         (_set("sources.glitch", {}), "cannot be named 'glitch'"),
@@ -362,7 +392,10 @@ def _drop(path: str):
         (_set("networks.triangle.noise.arguments.seed", 1), "noise of network 'triangle' sets 'seed'"),
         (_set("networks.triangle.noise.arguments.detectors", ["H1"]), "noise of network 'triangle' sets 'detectors'"),
         (_set("networks.triangle.noise.arguments.glitches", []), "noise of network 'triangle' sets 'glitches'"),
-        (_set("sources.burst.population.arguments.seed", 1), "population of source 'burst' sets 'seed'"),
+        (
+            _set("sources.burst.population.arguments.seed", 1),
+            "population of source 'burst' sets 'seed'.*'sources.burst.seed', beside",
+        ),
         (_set("sources.burst.signal.detectors", ["H1"]), "'signal' of source 'burst' sets 'detectors'"),
         (_set("sources.burst.signal.output", {}), "'signal' of source 'burst' sets 'output'"),
         (_drop("sources.burst.signal"), "Source 'burst' needs a 'signal' section"),

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -132,21 +133,30 @@ def _refuse_keys(settings: Mapping[str, Any], where: str, reasons: Mapping[str, 
             raise ValueError(f"{where} sets '{key}': {reason}")
 
 
-def _arguments(settings: Mapping[str, Any], where: str) -> dict[str, Any]:
+def _arguments(settings: Mapping[str, Any], where: str, seed_belongs: str) -> dict[str, Any]:
     arguments = _section(settings.get("arguments"), f"'arguments' of {where}")
-    _refuse_keys(arguments, f"'arguments' of {where}", {SEED_KEY: "give it as 'seed' beside 'arguments'."})
+    _refuse_keys(arguments, f"'arguments' of {where}", {SEED_KEY: seed_belongs})
     return arguments
 
 
-def _span(raw_globals: Mapping[str, Any]) -> tuple[float, float] | None:
-    """GPS start and end of the run's data, or None when the globals do not give a start time."""
+def _span(raw_globals: Mapping[str, Any]) -> tuple[float, float]:
+    """GPS start and end of the run's data. A run without a start time starts at 0, so its span does."""
     given = next((value for key, value in raw_globals.items() if _folded(key) == "simulator_arguments"), None) or {}
-    settings = {_folded(key): value for key, value in given.items()}
-    start = settings.get("start_time")
-    if start is None:
-        return None
-    count = resolve_max_samples({}, settings)
-    span = count * float(settings.get("duration", 4)) + (count - 1) * resolve_segment_gap({}, settings)
+    settings = {"start_time": 0, "duration": 4, **{_folded(key): value for key, value in given.items()}}
+    for key in ("start_time", "duration"):
+        value = settings[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            raise ValueError(
+                f"'{key.replace('_', '-')}' in 'globals.simulator-arguments' must be a number of seconds, got {value!r}."
+            )
+    if settings["duration"] <= 0:
+        raise ValueError(f"'duration' in 'globals.simulator-arguments' must be positive, got {settings['duration']!r}.")
+    try:
+        count = resolve_max_samples({}, settings)
+        span = count * float(settings["duration"]) + (count - 1) * resolve_segment_gap({}, settings)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"'globals.simulator-arguments' does not give the span of the data: {error}") from error
+    start = settings["start_time"]
     return start, start + (int(span) if span.is_integer() else span)
 
 
@@ -154,22 +164,23 @@ def _folded(key: Any) -> str:
     return str(key).replace("-", "_")
 
 
-def _population(name: str, settings: dict[str, Any], seed: int, span: tuple[float, float] | None) -> dict[str, Any]:
+def _population(name: str, settings: dict[str, Any], seed: int, span: tuple[float, float]) -> dict[str, Any]:
     """The source's population, given the seed and the run's span where its backend takes them."""
     where = f"the population of source '{name}'"
     if not settings.get("backend"):
         raise ValueError(f"Source '{name}' needs a population with a 'backend'.")
-    arguments = _arguments(settings, where)
+    seed_belongs = f"give it as '{SOURCES_KEY}.{name}.{SEED_KEY}', beside 'population'."
+    _refuse_keys(settings, f"'population' of source '{name}'", {SEED_KEY: seed_belongs})
+    arguments = _arguments(settings, where, seed_belongs)
     try:
         accepted = inspect.signature(resolve_backend_class("population", settings["backend"])).parameters
     except (ImportError, AttributeError, TypeError, ValueError) as error:
         raise ValueError(f"The backend of {where} cannot be used: {error}") from error
     if SEED_KEY in accepted:
         arguments[SEED_KEY] = seed
-    if span is not None:
-        for key, value in zip(("start_time", "end_time"), span, strict=True):
-            if key in accepted:
-                arguments.setdefault(key, value)
+    for key, value in zip(("start_time", "end_time"), span, strict=True):
+        if key in accepted:
+            arguments.setdefault(key, value)
     return {**settings, "arguments": arguments}
 
 
@@ -264,7 +275,8 @@ def _read_network(expansion: _Expansion, name: str, network: dict[str, Any], sou
     detectors = network.get("detectors")
     if not isinstance(detectors, list) or not detectors:
         raise ValueError(f"Network '{name}' needs 'detectors', a non-empty list.")
-    consumed = network.get(SOURCES_KEY) or []
+    consumed = network.get(SOURCES_KEY)
+    consumed = [] if consumed is None else consumed
     if not isinstance(consumed, list):
         raise ValueError(f"'sources' of network '{name}' must be a list of names from the top-level 'sources'.")
     if NOISE not in network and "glitches" not in network and not consumed:
@@ -274,7 +286,9 @@ def _read_network(expansion: _Expansion, name: str, network: dict[str, Any], sou
 
     if NOISE in network:
         settings = _section(network[NOISE], f"'noise' of network '{name}'", _NOISE_KEYS)
-        arguments = _arguments(settings, f"the noise of network '{name}'")
+        arguments = _arguments(
+            settings, f"the noise of network '{name}'", f"give it as '{NETWORKS_KEY}.{name}.{NOISE}.{SEED_KEY}'."
+        )
         _refuse_keys(arguments, f"The noise of network '{name}'", owned)
         if "glitches" in arguments:
             raise ValueError(f"The noise of network '{name}' sets 'glitches': give them as 'glitches' of the network.")
@@ -317,9 +331,9 @@ def _read_network(expansion: _Expansion, name: str, network: dict[str, Any], sou
                 f"{', '.join(sources) or 'none'}."
             )
         settings = sources[source]
-        signal = _section(settings.get("signal"), f"'signal' of source '{source}'")
-        if not signal:
+        if settings.get("signal") is None:
             raise ValueError(f"Source '{source}' needs a 'signal' section.")
+        signal = _section(settings["signal"], f"'signal' of source '{source}'")
         _refuse_keys(signal, f"'signal' of source '{source}'", owned)
         population = _section(settings.get("population"), f"'population' of source '{source}'")
         component = f"{SOURCES_KEY}/{source}"
