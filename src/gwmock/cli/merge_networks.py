@@ -284,6 +284,13 @@ def _check_configuration(stream: str, config: Config, records: Iterable[tuple[Ma
             )
 
 
+def _flat(names: Any) -> list[str]:
+    """The file names of an output section: one, or lists of them in lists."""
+    if isinstance(names, list):
+        return [name for entry in names for name in _flat(entry)]
+    return [] if names is None else [str(names)]
+
+
 class _Records:
     """Reads the records of one stream, with the paths they were written with.
 
@@ -318,18 +325,26 @@ class _Records:
         settings = config.globals
         given = {"working-directory": settings.working_directory, "output-directory": settings.output_directory}
         recorded.setdefault("globals", {}).update({key: value for key, value in given.items() if value is not None})
+        names: dict[str, list[str]] = {}
         for name in ("signal", "noise", "duty_cycle"):
             section = getattr(config.orchestration, name, None)
             output = (sections.get(name) or sections.get(name.replace("_", "-")) or {}).get("output")
+            names[name.replace("_", "-")] = _flat((output or {}).get("file_name"))
             if output and section is not None and section.output.output_directory is not None:
                 output["output_directory"] = section.output.output_directory
         base = Path(settings.working_directory or ".")
         for output in copy.get("outputs") or []:
             kind = str(output.get("kind"))
-            directory = directories.get(_STATE_VECTOR if kind.startswith(_STATE_VECTOR) else kind)
-            # Within the working directory the recorded path is relative to it; elsewhere, the file name alone.
+            kind = _STATE_VECTOR if kind.startswith(_STATE_VECTOR) else kind
+            directory = directories.get(kind)
+            # Within the working directory the recorded path is relative to it; elsewhere, the file name alone,
+            # which the recorded configuration has with any directories the name starts with.
             if directory is not None and not directory.is_relative_to(base):
-                output["path"] = str(directory / Path(output["path"]).name)
+                own = Path(output["path"]).name
+                full = next((name for name in names.get(kind, []) if Path(name).name == own), own)
+                if full in names.get(kind, []):
+                    names[kind].remove(full)  # files of one name in two directories are listed in the same order
+                output["path"] = str(directory / full)
         return copy
 
     def _written_to(self, part: dict[str, Any] | None) -> tuple[Config, dict[str, Path]]:
