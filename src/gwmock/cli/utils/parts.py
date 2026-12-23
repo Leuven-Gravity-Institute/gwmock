@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,9 @@ _MERGEABLE = frozenset({".gwf", ".hdf5", ".h5"})
 
 _PART_OPTION = re.compile(r"(\d+)/(\d+)")
 _PART_LABEL = re.compile(r"(\d+)-of-(\d+)")
+
+
+_Complete = Callable[[Path, dict[str, Any]], dict[str, Any]]
 
 
 def parse_part(text: str) -> PopulationPart:
@@ -157,14 +160,14 @@ class SplitStream:
                     )
 
 
-def _read_part_records(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
+def _read_part_records(directory: Path, complete: _Complete) -> list[tuple[Path, dict[str, Any]]]:
     records = []
     for file in directory.glob("*.metadata.json"):
         try:
             record = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise ValueError(f"{file} cannot be read as a metadata record: {error}") from error
-        records.append((file, with_private_details(file, record)))
+        records.append((file, complete(file, record)))
     return records
 
 
@@ -236,11 +239,12 @@ def _check_same_run(label: str, record: Mapping[str, Any], reference: tuple[str,
         )
 
 
-def load_split_stream(metadata_directory: Path) -> SplitStream:
+def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_private_details) -> SplitStream:
     """Read the records of a split stream's parts and check that they are one complete set.
 
     Args:
         metadata_directory: The metadata directory of the whole stream, holding ``parts/``.
+        complete: Gives a record its full paths, from the record's file and the record as read.
 
     Returns:
         The stream's output files, each with the part files that add up to it.
@@ -258,7 +262,7 @@ def load_split_stream(metadata_directory: Path) -> SplitStream:
     segment_files: dict[int, dict[str, frozenset[Path]]] = {}
     for index, directory in directories.items():
         by_segment: dict[int, dict[str, Any]] = {}
-        for file, record in _read_part_records(directory):
+        for file, record in _read_part_records(directory, complete):
             part = (record.get("population") or {}).get("part")
             if not part or (part["index"], part["count"]) != (index, count):
                 raise ValueError(f"{file} is not a record of part {index} of {count}, the directory it is in.")

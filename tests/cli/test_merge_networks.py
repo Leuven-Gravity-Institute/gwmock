@@ -371,6 +371,40 @@ def test_a_changed_path_or_template_is_refused(paths, tmp_path, setting, value, 
     assert not Path("output/single/strain").exists()
 
 
+@pytest.mark.parametrize("directory", ["working-directory", "output-directory"])
+def test_a_run_in_an_absolute_directory_is_merged_without_its_private_details(tmp_path, monkeypatch, directory):
+    """Run and merged from another directory, with a source in parts and a duty cycle; records hold no full path."""
+    root = tmp_path / "elsewhere"
+    root.mkdir()
+    challenge = json.loads(json.dumps(CHALLENGE))
+    del challenge["networks"]["single"]
+    challenge["globals"][directory] = str(root)
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 2 * _DURATION
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    Path("mdc.yaml").write_text(yaml.safe_dump(challenge, sort_keys=False))
+    _simulate_impl("mdc.yaml", streams=[name for name in load_streams(Path("mdc.yaml")) if name != "pair-burst"])
+    for part in range(1, _PARTS + 1):
+        _simulate_impl("mdc.yaml", streams=["pair-burst"], part=f"{part}/{_PARTS}")
+    merge_command(config=Path("mdc.yaml"))
+    strain = next(root.rglob("strain"))
+    expected = {file.name: _read(file, f"{file.name[2:4]}:RAW") for file in sorted(strain.glob("*.gwf"))}
+    assert list(expected) == _names(["H1", "L1"], range(2))
+    for whole in [strain, *root.rglob("pair/burst"), *here.rglob("pair/burst")]:
+        for file in whole.glob("*") if "metadata" not in str(whole.relative_to(tmp_path)) else ():
+            if file.is_file():
+                file.unlink()
+    private = [file for file in tmp_path.rglob("*private*") if file.is_file()]
+    assert private
+    for file in private:
+        file.unlink()
+    merge_command(config=Path("mdc.yaml"))
+    for file in strain.glob("*.gwf"):
+        np.testing.assert_array_equal(_read(file, f"{file.name[2:4]}:RAW"), expected.pop(file.name))
+    assert not expected
+
+
 def test_another_seed_in_the_configuration_is_refused(run):
     """Of a stream run whole, and of one run in parts."""
     raw = yaml.safe_load(run.read_text())

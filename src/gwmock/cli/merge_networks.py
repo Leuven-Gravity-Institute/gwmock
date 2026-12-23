@@ -284,13 +284,65 @@ def _check_configuration(stream: str, config: Config, records: Iterable[tuple[Ma
             )
 
 
-def _complete_record(file: Path) -> tuple[dict[str, Any], bool]:
-    """A record with its private details where they are there, and whether its paths are the shortened ones."""
-    from gwmock.cli.utils.metadata import load_private_metadata, with_private_details
+class _Records:
+    """Reads the records of one stream, with the paths they were written with.
 
-    record = json.loads(file.read_text(encoding="utf-8"))
-    shortened = bool(record.get("private_metadata")) and load_private_metadata(file, record) is None
-    return with_private_details(file, record), shortened
+    From the private details where they are there. Without them a record's paths are shortened, and those of its
+    directories and files are taken from the configuration instead.
+    """
+
+    def __init__(self, config: Config) -> None:
+        self._config = config
+        self._directories: dict[str, tuple[Config, dict[str, Path]]] = {}
+        #: The records read whose other settings hold shortened paths still.
+        self.shortened: set[Path] = set()
+
+    def read(self, file: Path) -> dict[str, Any]:
+        return self.complete(file, json.loads(file.read_text(encoding="utf-8")))
+
+    def complete(self, file: Path, record: dict[str, Any]) -> dict[str, Any]:
+        """The *record* of *file* with its paths."""
+        from gwmock.cli.utils.metadata import load_private_metadata, with_private_details
+
+        if not record.get("private_metadata") or load_private_metadata(file, record) is not None:
+            return with_private_details(file, record)
+        self.shortened.add(file)
+        return self._with_directories(record)
+
+    def _with_directories(self, record: dict[str, Any]) -> dict[str, Any]:
+        """A copy of *record* that names its directories as the configuration does."""
+        copy = json.loads(json.dumps(record))
+        recorded = copy.get("config") or {}
+        sections = recorded.get("orchestration") or {}
+        config, directories = self._written_to((sections.get("population") or {}).get("part"))
+        settings = config.globals
+        given = {"working-directory": settings.working_directory, "output-directory": settings.output_directory}
+        recorded.setdefault("globals", {}).update({key: value for key, value in given.items() if value is not None})
+        for name in ("signal", "noise", "duty_cycle"):
+            section = getattr(config.orchestration, name, None)
+            output = (sections.get(name) or sections.get(name.replace("_", "-")) or {}).get("output")
+            if output and section is not None and section.output.output_directory is not None:
+                output["output_directory"] = section.output.output_directory
+        base = Path(settings.working_directory or ".")
+        for output in copy.get("outputs") or []:
+            kind = str(output.get("kind"))
+            directory = directories.get(_STATE_VECTOR if kind.startswith(_STATE_VECTOR) else kind)
+            # Within the working directory the recorded path is relative to it; elsewhere, the file name alone.
+            if directory is not None and not directory.is_relative_to(base):
+                output["path"] = str(directory / Path(output["path"]).name)
+        return copy
+
+    def _written_to(self, part: dict[str, Any] | None) -> tuple[Config, dict[str, Path]]:
+        """The configuration of the whole stream or of one *part*, and the directory of each kind of file."""
+        from gwmock.cli.utils.config import PopulationPart
+        from gwmock.cli.utils.parts import config_for_part
+        from gwmock.cli.utils.streams import output_directories
+
+        key = json.dumps(part, sort_keys=True)
+        if key not in self._directories:
+            config = self._config if part is None else config_for_part(self._config, PopulationPart(**part))
+            self._directories[key] = config, output_directories(config)
+        return self._directories[key]
 
 
 def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitStream | None]:
@@ -298,6 +350,7 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
     from gwmock.cli.utils.parts import PARTS_DIRECTORY, load_split_stream
 
     directory = Path(config.globals.working_directory or ".") / (config.globals.metadata_directory or "metadata")
+    reader = _Records(config)
     records = sorted(directory.glob("*.metadata.json"))
     if (directory / PARTS_DIRECTORY).is_dir():
         if records:
@@ -306,21 +359,21 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
                 "with its frames."
             )
         try:
-            split = load_split_stream(directory)
+            split = load_split_stream(directory, complete=reader.complete)
         except ValueError as error:
             raise ValueError(f"Stream '{stream}': {error}") from error
         # The parts have been compared with each other, so one record speaks for all.
         first = next(record for _, sources in split.frames.values() for _, record in sources)
-        _check_configuration(stream, config, [_complete_record(first)])
+        _check_configuration(stream, config, [(reader.read(first), first in reader.shortened)])
         return [
             _Output(whole, whole.with_suffix(".metadata.yaml"), "signal", _only(whole, channels), *split.spans[whole])
             for whole, (channels, _) in split.frames.items()
         ], split
     if not records:
         raise ValueError(f"Stream '{stream}' has not been run: {directory} holds no record. Nothing was merged.")
-    documents = {file: _complete_record(file) for file in records}
-    _check_configuration(stream, config, documents.values())
-    return [output for file, (document, _) in documents.items() for output in _record_outputs(file, document)], None
+    documents = {file: reader.read(file) for file in records}
+    _check_configuration(stream, config, ((document, file in reader.shortened) for file, document in documents.items()))
+    return [output for file, document in documents.items() for output in _record_outputs(file, document)], None
 
 
 def _only(path: Path, channels: list[str]) -> str:

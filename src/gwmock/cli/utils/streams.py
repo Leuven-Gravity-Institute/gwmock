@@ -265,6 +265,11 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
     return targets
 
 
+def output_directories(config: Config) -> dict[str, Path]:
+    """The directory each kind of output file of a stream goes to: ``signal``, ``noise`` and ``duty-cycle``."""
+    return {label: directory for label, directory, _, _ in _output_targets(config)}
+
+
 def _section_detectors(config: Config) -> dict[str, list[str]]:
     """The interferometer tokens each writing section names its files after, resolved as gwmock does.
 
