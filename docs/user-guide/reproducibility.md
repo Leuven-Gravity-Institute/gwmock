@@ -30,8 +30,10 @@ Consumers must reject unknown major versions.
         "backend": "module:Class",
         "source_type": "bbh",
         "n_events": 128,
+        "events_sha256": "sha256:...",
         "parameter_names": [],
-        "metadata": {}
+        "metadata": {},
+        "part": null
     },
     "signal": {
         "backend": "module:Class",

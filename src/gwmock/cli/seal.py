@@ -15,7 +15,6 @@ archive. ``gwmock unseal`` checks a revealed archive against the published diges
 
 from __future__ import annotations
 
-import codecs
 import fnmatch
 import functools
 import hashlib
@@ -30,6 +29,8 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 import typer
+
+from gwmock.cli import seal_checks
 
 #: The archive's first member: the salt, as 64 hexadecimal digits and a newline.
 SALT_MEMBER = "SALT"
@@ -75,10 +76,6 @@ def bookkeeping_patterns() -> tuple[str, ...]:
         "*.tmp",
     )
 
-
-#: Configuration files larger than this are not parsed to look for one: a configuration is small, and
-#: parsing a large data file in a text format would only cost time.
-_CONFIG_SCAN_LIMIT_BYTES = 16 * 1024 * 1024
 
 _READ_CHUNK = 1 << 20
 
@@ -197,46 +194,13 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
     return [(path, name) for name, path in sorted(members.items())], sorted(skipped)
 
 
-def _looks_like_gwmock_config(path: Path) -> bool:
-    # Recognised by content whatever the name: any small text file that parses as a YAML (or JSON)
-    # mapping with an ``orchestration`` section, its own or a stream's, or with ``networks`` that name their
-    # detectors and what they generate, or ``sources`` whose population names its backend. A NUL byte marks a binary data file, skipped unparsed.
-    if path.stat().st_size > _CONFIG_SCAN_LIMIT_BYTES:
-        return False  # refused by `unchecked_text_reason` unless explicitly allowed
-    data = path.read_bytes()
-    if b"\x00" in data:
-        return False
-    import yaml
-
-    try:
-        document = yaml.safe_load(data.decode("utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError):
-        return False
-    if not isinstance(document, dict):
-        return False
-    streams = document.get("streams")
-    sections = [document, *(streams.values() if isinstance(streams, dict) else ())]
-    if any(isinstance(section, dict) and "orchestration" in section for section in sections):
-        return True
-    networks, sources = (
-        [component for component in section.values() if isinstance(component, dict)]
-        if isinstance(section, dict)
-        else []
-        for section in (document.get("networks"), document.get("sources"))
-    )
-    # What every network and every source of the layout must have, so no valid configuration is missed.
-    return any(
-        "detectors" in network and not {"noise", "glitches", "sources"}.isdisjoint(network) for network in networks
-    ) or any(isinstance(source.get("population"), dict) and "backend" in source["population"] for source in sources)
-
-
 def unchecked_text_reason(path: Path) -> str | None:
     """Say why a text file too large to check for a configuration must not be published unasked, or return None.
 
     A configuration is recognised by parsing it, which a file over the scan limit is not; and padded with
     comments, or written as one line of JSON, a configuration can be that large. Such a file is refused
     unless the producer passes ``--allow-large-text``. A large file counts as text by the rule that decides
-    what a small file could be (:func:`_looks_like_gwmock_config`): no NUL byte and valid UTF-8, here over
+    what a small file could be (:func:`gwmock.cli.seal_checks.is_text`): no NUL byte and valid UTF-8, here over
     the whole file. So a binary file whose first block happens to be text (a FITS image behind a long
     ASCII header) is not refused; its first byte that is NUL or not UTF-8 ends the read, so a binary file
     is rarely read far, and a text file is read once.
@@ -247,22 +211,11 @@ def unchecked_text_reason(path: Path) -> str | None:
     Returns:
         A short reason, or None.
     """
-    if path.stat().st_size <= _CONFIG_SCAN_LIMIT_BYTES:
+    if path.stat().st_size <= seal_checks.SCAN_LIMIT_BYTES:
         return None
-    decoder = codecs.getincrementaldecoder("utf-8")()
-    with path.open("rb") as handle:
-        while block := handle.read(_READ_CHUNK):
-            if b"\x00" in block:
-                return None
-            try:
-                decoder.decode(block)
-            except UnicodeDecodeError:
-                return None
-    try:
-        decoder.decode(b"", final=True)
-    except UnicodeDecodeError:
-        return None  # ends inside a multi-byte sequence
-    return f"a text file over {_CONFIG_SCAN_LIMIT_BYTES // (1024 * 1024)} MiB, too large to check for a gwmock configuration"
+    if not seal_checks.is_text(path):
+        return None
+    return f"a text file over {seal_checks.SCAN_LIMIT_BYTES // (1024 * 1024)} MiB, too large to check for a gwmock configuration"
 
 
 def bookkeeping_reason(path: Path) -> str | None:
@@ -277,9 +230,7 @@ def bookkeeping_reason(path: Path) -> str | None:
     for pattern in bookkeeping_patterns():
         if fnmatch.fnmatch(path.name, pattern):
             return f"a gwmock bookkeeping file (matches {pattern!r})"
-    if _looks_like_gwmock_config(path):
-        return "a gwmock configuration, which holds the seeds"
-    return None
+    return seal_checks.described_run_reason(path)
 
 
 def embedded_record_reason(path: Path) -> str | None:
@@ -291,17 +242,18 @@ def embedded_record_reason(path: Path) -> str | None:
     Returns:
         A short reason, or None when the file carries no record (or cannot carry one).
     """
-    from gwmock.strain_schema import carries_strain_schema, read_run_metadata
+    from gwmock_data import hdf5
 
-    if not carries_strain_schema(path):
+    from gwmock.strain_schema import RUN_METADATA_ATTRIBUTE, carries_strain_schema
+
+    # By its first bytes too: a renamed file is read all the same.
+    if not (carries_strain_schema(path) or seal_checks.is_hdf5(path)):
         return None
     try:
-        record = read_run_metadata(path)
-    except ValueError:
-        return "an HDF5 file carrying a run-metadata attribute"
-    except OSError as exc:
+        attributes = hdf5.read(path, members=[], data=False).attrs
+    except (OSError, ValueError) as exc:  # the second for an attribute that is not UTF-8
         raise SealError(f"{path}: cannot be read as HDF5 to check for an embedded run record: {exc}") from exc
-    if record is None:
+    if RUN_METADATA_ATTRIBUTE not in attributes:
         return None
     return (
         "an HDF5 file carrying its run's record (configuration and seeds); write it with "
@@ -373,18 +325,42 @@ def _check_locations(
     return sums_file
 
 
+def _same_as_withheld(
+    public: Sequence[Path], digests: Sequence[str], members: Sequence[tuple[Path, str]]
+) -> dict[Path, str]:
+    """Published files whose bytes are a withheld file's, and that file's name. Empty files tell nothing."""
+    sizes = {path.stat().st_size for path in public} - {0}
+    withheld = {file_sha256(path): name for path, name in members if path.stat().st_size in sizes}
+    return {path: withheld[digest] for path, digest in zip(public, digests, strict=True) if digest in withheld}
+
+
 def _refuse_leaks(
     public: Sequence[Path],
     names: Sequence[str],
+    digests: Sequence[str],
+    members: Sequence[tuple[Path, str]],
+    run: seal_checks.WithheldRun,
     *,
     allow_bookkeeping: bool,
     allow_embedded_record: bool,
     allow_large_text: bool,
+    allow_stream_output: bool,
+    allow_unchecked: bool,
 ) -> None:
     """Refuse public files that would tell participants what the data holds."""
     leaks: list[str] = []
-    for path, name in zip(public, names, strict=True):
-        if not allow_bookkeeping and (reason := bookkeeping_reason(path)):
+    copies = {} if allow_bookkeeping else _same_as_withheld(public, digests, members)
+    for path, name, digest in zip(public, names, digests, strict=True):
+        if not allow_bookkeeping:
+            if reason := bookkeeping_reason(path):
+                leaks.append(f"{name}: {reason}")
+            elif path in copies:
+                leaks.append(f"{name}: the same bytes as the withheld {copies[path]}")
+        if container := seal_checks.container_reason(path, SALT_MEMBER):
+            reason, sealed = container
+            if not (allow_bookkeeping if sealed else allow_unchecked):
+                leaks.append(f"{name}: {reason}")
+        if not allow_stream_output and (reason := run.stream_reason(path, digest)):
             leaks.append(f"{name}: {reason}")
         if not allow_embedded_record and (reason := embedded_record_reason(path)):
             leaks.append(f"{name}: {reason}")
@@ -393,8 +369,20 @@ def _refuse_leaks(
     if leaks:
         raise SealError(
             "These files would tell participants what the data holds; move them out of the release "
-            "directory (and withhold them), or override with --allow-bookkeeping, --allow-embedded-record or "
-            "--allow-large-text if they are meant to be published:\n  " + "\n  ".join(leaks)
+            "directory (and withhold them), or override with --allow-bookkeeping, --allow-embedded-record, "
+            "--allow-large-text, --allow-stream-output or --allow-unchecked if they are meant to be published:\n  "
+            + "\n  ".join(leaks)
+        )
+
+
+def _refuse_guessable_seeds(run: seal_checks.WithheldRun) -> None:
+    if run.guessable:
+        raise SealError(
+            "Whoever knows one event can find these seeds by trying, and rebuild every injection from them. Draw "
+            f"a master seed with\n  {seal_checks.DRAW_MASTER_SEED}\nand generate the data again: a new seed in the "
+            "file alone changes nothing. A seed set for one component can be left out, to be derived from the "
+            "master seed, or be drawn with\n  "
+            f"{seal_checks.DRAW_SEED}\nOverride with --allow-guessable-seed:\n  " + "\n  ".join(run.guessable)
         )
 
 
@@ -410,7 +398,7 @@ def _write_sums(sums_file: Path, lines: Sequence[str]) -> None:
         raise
 
 
-def seal_release(
+def seal_release(  # noqa: PLR0913
     release_dir: Path,
     withheld: Sequence[Path],
     archive: Path,
@@ -420,6 +408,9 @@ def seal_release(
     allow_bookkeeping: bool = False,
     allow_embedded_record: bool = False,
     allow_large_text: bool = False,
+    allow_stream_output: bool = False,
+    allow_unchecked: bool = False,
+    allow_guessable_seed: bool = False,
     include_private: bool = False,
 ) -> SealResult:
     """Seal a blind release: pack the withheld files with a salt and write the published checksums.
@@ -431,9 +422,13 @@ def seal_release(
             into it at the reveal; its name is the one ``SHA256SUMS`` lists.
         sums_name: Name of the checksum file written into ``release_dir``.
         overwrite: Replace an existing archive or checksum file.
-        allow_bookkeeping: Publish gwmock bookkeeping files and configurations found in ``release_dir``.
+        allow_bookkeeping: Publish files that describe the run found in ``release_dir``: bookkeeping files,
+            configurations, records and logs under any name, copies of withheld files and sealed archives.
         allow_embedded_record: Publish HDF5 files that carry their run's record.
         allow_large_text: Publish text files too large to check for a configuration.
+        allow_stream_output: Publish files that the withheld records list as one stream's own output.
+        allow_unchecked: Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.
+        allow_guessable_seed: Seal although a withheld configuration has a seed that can be found by trying.
         include_private: Pack the private details files (``*.private.*``: author, host name, absolute
             paths) found among the withheld files. Left out by default, since the archive is published
             at the reveal.
@@ -467,19 +462,28 @@ def seal_release(
             "when it is published beside the data at the reveal."
         )
 
+    run = seal_checks.WithheldRun(path for path, _ in members)
+    digests = [file_sha256(path) for path in public]
     _refuse_leaks(
         public,
         names,
+        digests,
+        members,
+        run,
         allow_bookkeeping=allow_bookkeeping,
         allow_embedded_record=allow_embedded_record,
         allow_large_text=allow_large_text,
+        allow_stream_output=allow_stream_output,
+        allow_unchecked=allow_unchecked,
     )
+    if not allow_guessable_seed:
+        _refuse_guessable_seeds(run)
 
     salt = secrets.token_hex(SALT_BYTES)
     _write_archive(archive, members, salt)
     archive_sha256 = file_sha256(archive)
 
-    lines = [f"{file_sha256(path)}  {name}\n" for path, name in zip(public, names, strict=True)]
+    lines = [f"{digest}  {name}\n" for digest, name in zip(digests, names, strict=True)]
     lines.append(f"{archive_sha256}  {archive.name}\n")
     _write_sums(sums_file, lines)
 
@@ -597,7 +601,7 @@ def _check_members(tar: tarfile.TarFile, archive_name: str, output_dir: Path) ->
     return salt
 
 
-def seal_command(
+def seal_command(  # noqa: PLR0913, PLR0917
     release_dir: Annotated[Path, typer.Argument(help="Directory to publish: every file in it is a public file.")],
     withhold: Annotated[
         list[Path],
@@ -617,7 +621,8 @@ def seal_command(
         bool,
         typer.Option(
             "--allow-bookkeeping",
-            help="Publish gwmock metadata, indexes, saved state or configurations found in the release directory.",
+            help="Publish files that describe the run: metadata, indexes, saved state, configurations, logs, "
+            "copies of withheld files or sealed archives.",
         ),
     ] = False,
     allow_embedded_record: Annotated[
@@ -630,6 +635,24 @@ def seal_command(
             "--allow-large-text",
             help="Publish text files over 16 MiB, too large to check for a gwmock configuration.",
         ),
+    ] = False,
+    allow_stream_output: Annotated[
+        bool,
+        typer.Option(
+            "--allow-stream-output",
+            help="Publish files the withheld records list as one stream's own output, such as the noise alone.",
+        ),
+    ] = False,
+    allow_unchecked: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unchecked",
+            help="Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.",
+        ),
+    ] = False,
+    allow_guessable_seed: Annotated[
+        bool,
+        typer.Option("--allow-guessable-seed", help="Seal although a withheld seed can be found by trying."),
     ] = False,
     include_private: Annotated[
         bool,
@@ -651,9 +674,10 @@ def seal_command(
     The salt is what makes the published digest safe: the withheld files follow from the seeds, and
     without it a guessed seed could be confirmed by rebuilding a file and comparing digests.
 
-    Sealing refuses a release that would leak the answers by mistake: gwmock metadata, private files,
-    saved state, truth indexes, checkpoints or configurations among the public files, and HDF5 data
-    files carrying their run's record. Private details files (``*.private.*``) among the withheld files
+    Sealing refuses a release that would leak the answers by mistake: files that describe the run (metadata,
+    private files, saved state, truth indexes, checkpoints, configurations, logs), one stream's own output,
+    HDF5 data files carrying their run's record, and compressed files it cannot look into. It also refuses a
+    withheld configuration whose seed can be found by trying. Private details files (``*.private.*``) among the withheld files
     are left out of the archive, which is published at the reveal, unless ``--include-private`` is given.
     """
     try:
@@ -666,6 +690,9 @@ def seal_command(
             allow_bookkeeping=allow_bookkeeping,
             allow_embedded_record=allow_embedded_record,
             allow_large_text=allow_large_text,
+            allow_stream_output=allow_stream_output,
+            allow_unchecked=allow_unchecked,
+            allow_guessable_seed=allow_guessable_seed,
             include_private=include_private,
         )
     except SealError as error:
