@@ -329,7 +329,12 @@ class _Records:
         for name in ("signal", "noise", "duty_cycle"):
             section = getattr(config.orchestration, name, None)
             output = (sections.get(name) or sections.get(name.replace("_", "-")) or {}).get("output")
-            names[name.replace("_", "-")] = _flat((output or {}).get("file_name"))
+            # Filled in, then as written: noise files named by a list keep a template as it is.
+            written = (copy.get("simulator_config") or {}).get(name.replace("_", "-")) or {}
+            names[name.replace("_", "-")] = [
+                *_flat((output or {}).get("file_name")),
+                *_flat((written.get("output") or {}).get("file_name")),
+            ]
             if output and section is not None and section.output.output_directory is not None:
                 output["output_directory"] = section.output.output_directory
         base = Path(settings.working_directory or ".")
@@ -341,10 +346,8 @@ class _Records:
             # which the recorded configuration has with any directories the name starts with.
             if directory is not None and not directory.is_relative_to(base):
                 own = Path(output["path"]).name
-                full = next((name for name in names.get(kind, []) if Path(name).name == own), own)
-                if full in names.get(kind, []):
-                    names[kind].remove(full)  # files of one name in two directories are listed in the same order
-                output["path"] = str(directory / full)
+                # A stream has no two files of one name; its configuration is refused before the run.
+                output["path"] = str(directory / next((name for name in names[kind] if Path(name).name == own), own))
         return copy
 
     def _written_to(self, part: dict[str, Any] | None) -> tuple[Config, dict[str, Path]]:

@@ -86,6 +86,7 @@ CHALLENGE: dict[str, Any] = {
     },
 }
 _PARTS = 2
+_LISTED = "one name for each detector"
 
 
 @pytest.fixture(scope="module")
@@ -373,17 +374,29 @@ def test_a_changed_path_or_template_is_refused(paths, tmp_path, setting, value, 
 
 @pytest.mark.parametrize(
     ("directory", "folder"),
-    [("working-directory", ""), ("output-directory", ""), ("output-directory", "{{ detectors }}/data/")],
+    [
+        ("working-directory", ""),
+        ("output-directory", ""),
+        ("output-directory", "{{ detectors }}/data/"),
+        ("output-directory", _LISTED),
+    ],
 )
 def test_a_run_in_an_absolute_directory_is_merged_without_its_private_details(tmp_path, monkeypatch, directory, folder):
     """Run and merged from another directory, with a source in parts and a duty cycle; records hold no full path."""
+    segments = 2
     root = tmp_path / "elsewhere"
     root.mkdir()
     challenge = json.loads(json.dumps(CHALLENGE))
     del challenge["networks"]["single"]
     challenge["globals"][directory] = str(root)
     challenge["output"]["file_name"] = folder + challenge["output"]["file_name"]
-    challenge["globals"]["simulator-arguments"]["total-duration"] = 2 * _DURATION
+    if folder == _LISTED:
+        name = "E-{}_STRAIN_{{{{ component }}}}-{{{{ start_time }}}}-8.gwf"
+        challenge["output"]["file_name"] = [f"of_{detector}/{name.format(detector)}" for detector in ("H1", "L1")]
+        challenge["merge"] = {"file_name": CHALLENGE["output"]["file_name"].replace("_{{ component }}", "")}
+        # Noise files named by a list keep their template, so each frame would be written over the last.
+        segments = 1
+    challenge["globals"]["simulator-arguments"]["total-duration"] = segments * _DURATION
     here = tmp_path / "here"
     here.mkdir()
     monkeypatch.chdir(here)
@@ -394,7 +407,7 @@ def test_a_run_in_an_absolute_directory_is_merged_without_its_private_details(tm
     merge_command(config=Path("mdc.yaml"))
     strain = next(root.rglob("strain"))
     expected = {file.name: _read(file, f"{file.name[2:4]}:RAW") for file in sorted(strain.rglob("*.gwf"))}
-    assert sorted(expected) == _names(["H1", "L1"], range(2))
+    assert sorted(expected) == _names(["H1", "L1"], range(segments))
     for whole in [strain, *root.rglob("pair/burst"), *here.rglob("pair/burst")]:
         for file in whole.rglob("*") if "metadata" not in str(whole.relative_to(tmp_path)) else ():
             if file.is_file() and "parts" not in file.parts:
@@ -407,6 +420,30 @@ def test_a_run_in_an_absolute_directory_is_merged_without_its_private_details(tm
     for file in strain.rglob("*.gwf"):
         np.testing.assert_array_equal(_read(file, f"{file.name[2:4]}:RAW"), expected.pop(file.name))
     assert not expected
+
+
+@pytest.mark.parametrize("key", ["file_name", "channel"])
+def test_a_list_in_output_needs_a_name_under_merge(run, key):
+    raw = yaml.safe_load(run.read_text())
+    output = raw["output"] if key == "file_name" else raw["output"]["arguments"]
+    output[key] = [output[key].replace("{{ detectors }}", detector) for detector in ("H1", "L1")]
+    del raw["networks"]["single"]
+    run.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match=f"'{key}' under 'output' is a list.*Give '{key}' under 'merge'"):
+        merge_command(config=run)
+
+
+def test_files_of_one_name_in_two_directories_are_refused_before_the_run(tmp_path, monkeypatch):
+    """A record holds one hash per file name."""
+    monkeypatch.chdir(tmp_path)
+    challenge = json.loads(json.dumps(CHALLENGE))
+    challenge["output"]["file_name"] = "{{ detectors }}/E-{{ component }}-{{ start_time }}.gwf"
+    Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
+    with pytest.raises(ValueError, match=r"'pair-noise' would write files named .* in two directories"):
+        load_streams(Path("mdc.yaml"))
+    del challenge["networks"]["pair"]
+    Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
+    assert list(load_streams(Path("mdc.yaml"))) == ["single-noise", "single-burst"]
 
 
 def test_another_seed_in_the_configuration_is_refused(run):

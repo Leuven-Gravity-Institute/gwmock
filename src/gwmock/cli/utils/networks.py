@@ -459,10 +459,18 @@ def network_strain(raw: Mapping[str, Any]) -> dict[str, NetworkStrain]:
     expansion = _Expansion(raw)
     given = _section(raw.get(MERGE_KEY), f"'{MERGE_KEY}'", _MERGE_KEYS)
     arguments = expansion.output["arguments"] or {}
-    file_name = given.get("file_name") or _COMPONENT_AND_SEPARATOR.sub("", expansion.output["file_name"])
-    channel = given.get("channel") or arguments.get("channel") or _DEFAULT_OUTPUT["arguments"]["channel"]
-    if not given.get("channel"):
-        channel = _COMPONENT_AND_SEPARATOR.sub("", channel)
+    own = {
+        "file_name": expansion.output["file_name"],
+        "channel": arguments.get("channel") or _DEFAULT_OUTPUT["arguments"]["channel"],
+    }
+    for key, value in own.items():
+        if not given.get(key) and not isinstance(value, str):
+            raise ValueError(
+                f"'{key}' under 'output' is a list, one entry per file, which gives the merged strain no name. Give "
+                f"'{key}' under 'merge', with '{{{{ detectors }}}}' in it. The streams need not be run again."
+            )
+    file_name = given.get("file_name") or _COMPONENT_AND_SEPARATOR.sub("", own["file_name"])
+    channel = given.get("channel") or _COMPONENT_AND_SEPARATOR.sub("", own["channel"])
     for key, value in (("file_name", file_name), ("channel", channel)):
         unknown = sorted(set(_VARIABLE.findall(value)) - {"detectors", "start_time", "duration"})
         if unknown:

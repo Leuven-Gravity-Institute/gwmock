@@ -1395,8 +1395,8 @@ A large run can be merged by a job array: `--part 3/20` merges the third of
 twenty shares of the frames, and `--network triangle` one network.
 
 Merged files are named as in `output`, without the component. To choose the name
-or the channel, add a `merge` section. Both can use `detectors`, `start_time`
-and `duration`:
+or the channel, add a `merge` section, which is needed when `output` gives a
+list of them. Both can use `detectors`, `start_time` and `duration`:
 
 ```yaml
 merge:
