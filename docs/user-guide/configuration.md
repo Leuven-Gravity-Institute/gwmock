@@ -1281,6 +1281,107 @@ reproduced from its records alone, like any other run. The record's
 `config_sha256` is the digest of the multi-stream file it was read from. Stream
 names may hold letters, digits, `.`, `_` and `-`.
 
+### Sources and networks
+
+A mock data challenge often shows the same sources to several detector networks.
+Declare each source once under `sources`, and let each network under `networks`
+name the sources it consumes. gwmock derives every seed from one master seed:
+
+```yaml
+seed: 20250101 # the master seed
+
+globals:
+    simulator-arguments:
+        sampling-frequency: 8192
+        duration: 2048
+        total-duration: 2662400
+        start-time: 1419724818
+
+output: # the name and channel of every frame file
+    file_name:
+        E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}-{{ duration
+        }}.gwf
+    arguments:
+        channel: '{{ detectors }}:STRAIN'
+
+sources:
+    bbh:
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: bbh
+            arguments:
+                catalogues: [...] # by Zenodo DOI, file and SHA-256
+        signal:
+            waveform-model: IMRPhenomXPHM
+            minimum-frequency: 2.5
+
+networks:
+    triangle:
+        detectors: [ET-Triangle-EMR]
+        noise:
+            arguments:
+                psd_file: ET2026a_10km_psd
+        glitches:
+            models:
+                - population: deepextractor-o3-v1
+                  psd_file: ET2026a_10km_psd
+        sources: [bbh]
+    2l:
+        detectors: [ET-2L-Misaligned]
+        noise:
+            arguments:
+                psd_file: ET2026a_15km_psd
+        sources: [bbh]
+```
+
+The file stands for the [streams](#several-streams-in-one-file)
+`triangle-noise`, `triangle-glitch`, `triangle-bbh`, `2l-noise` and `2l-bbh`.
+Everything that applies to streams applies to them: `gwmock simulate --stream`
+and `--part`, `gwmock batch`, and one checkpoint each. A file has either
+`streams` or `networks`.
+
+**Seeds.** Each source, and each network's noise and glitches, has a seed
+derived from the master seed and its name, such as `sources/bbh` or
+`networks/triangle/noise`. Adding, removing or reordering components therefore
+leaves the data of the others unchanged, while renaming one gives it new data.
+To fix one yourself, give it a `seed` beside its other settings, such as
+`sources.bbh.seed` or `networks.triangle.noise.seed`. For a blind challenge,
+keep the master seed private.
+
+**Same events in every network.** A source's seed does not depend on the
+network, so every network that consumes it sees the same events. Each run draws
+them again from the seed, so no job has to wait for another. Every metadata
+record holds the SHA-256 of the event list, in `population.events_sha256`: it is
+equal for two streams that inject the same events.
+
+**What goes where:**
+
+| Key                          | Holds                                                                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sources.<name>.population`  | As `orchestration.population`. `start_time` and `end_time` are filled in with the span of the data, for a backend that takes them, unless you set them |
+| `sources.<name>.signal`      | As `orchestration.signal`, without `detectors` and `output`                                                                                            |
+| `networks.<name>.detectors`  | The interferometers or network aliases, for everything the network generates                                                                           |
+| `networks.<name>.noise`      | `arguments`, as in [Noise arguments](#noise-arguments), without the detectors; and optionally `backend`                                                |
+| `networks.<name>.glitches`   | `models`, the list otherwise given as `glitches` in the noise arguments. The glitches are written to frames of their own                               |
+| `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                          |
+| `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                          |
+| `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5 |
+| `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key       |
+
+Frames go to `output/<network>/<component>/` and records to
+`metadata/<network>/<component>/`. `output-directory` and `metadata-directory`
+under `globals` replace the first part.
+
+**Check the file** before running it:
+
+```bash
+gwmock simulate mdc.yaml --dry-run
+```
+
+This lists every component with its seed and, for a source, its number of
+events. It draws each population once, so it also downloads the catalogues the
+file names.
+
 ## Template Variables
 
 You can use Jinja2-style templates in configuration values such as file names

@@ -194,6 +194,8 @@ class PopulationSection(BaseModel):
     backend: str
     source_type: str | None = None
     n_events: int | None = None
+    #: SHA-256 of the event list: equal for two streams that inject the same sources.
+    events_sha256: str | None = None
     parameter_names: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     part: PartSection | None = None
