@@ -33,6 +33,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from gwmock.cli.utils.backend_resolver import resolve_backend_class
@@ -72,7 +73,9 @@ _LONGEST_SHOWN = 60
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _COMPONENT_VARIABLE = re.compile(r"\{\{\s*component\s*\}\}")
-_COMPONENT_AND_SEPARATOR = re.compile(r"[-_.]?\{\{\s*component\s*\}\}")
+#: The component with the separator before it or, where it comes first in a name or after a colon, the one after it.
+_COMPONENT_AND_SEPARATOR = re.compile(r"[-_.]\{\{\s*component\s*\}\}|\{\{\s*component\s*\}\}[-_.:]?")
+_FRAME_SUFFIXES = (".gwf", ".hdf5", ".h5")
 _VARIABLE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 _DEFAULT_OUTPUT = {
@@ -456,7 +459,7 @@ def network_strain(raw: Mapping[str, Any]) -> dict[str, NetworkStrain]:
     expansion = _Expansion(raw)
     given = _section(raw.get(MERGE_KEY), f"'{MERGE_KEY}'", _MERGE_KEYS)
     arguments = expansion.output["arguments"] or {}
-    file_name = given.get("file_name") or _COMPONENT_AND_SEPARATOR.sub("", expansion.output["file_name"]).lstrip("-_.")
+    file_name = given.get("file_name") or _COMPONENT_AND_SEPARATOR.sub("", expansion.output["file_name"])
     channel = given.get("channel") or arguments.get("channel") or _DEFAULT_OUTPUT["arguments"]["channel"]
     if not given.get("channel"):
         channel = _COMPONENT_AND_SEPARATOR.sub("", channel)
@@ -467,6 +470,14 @@ def network_strain(raw: Mapping[str, Any]) -> dict[str, NetworkStrain]:
                 f"The {key} of the merged strain, {value!r}, uses {', '.join(unknown)}; it can use detectors, "
                 f"start_time and duration. Give '{key}' under 'merge'."
             )
+    path = PurePosixPath(file_name)
+    if path.is_absolute() or ".." in path.parts or path.suffix not in _FRAME_SUFFIXES:
+        raise ValueError(
+            f"The merged strain cannot be named {file_name!r}: it needs a name inside the network's 'strain' "
+            f"directory that ends in {', '.join(_FRAME_SUFFIXES)}. Give 'file_name' under 'merge'."
+        )
+    if not all(part.strip() for part in channel.split(":")):
+        raise ValueError(f"The merged strain cannot have the channel {channel!r}. Give 'channel' under 'merge'.")
     return {
         name: NetworkStrain(
             streams=tuple(

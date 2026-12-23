@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 from pathlib import Path
 from typing import Any
@@ -254,6 +255,92 @@ def test_a_file_that_is_not_the_recorded_one_is_refused(run):
     assert not _strain("single")
 
 
+@pytest.mark.parametrize("network", ["single", "pair"])
+def test_a_wrong_file_of_a_later_frame_leaves_nothing_written(run, network):
+    """The last frame's noise, and in the pair the last part of a split source, checked after everything else."""
+    pattern = "burst/parts/0002-of-0002/*.gwf" if network == "pair" else "noise/*.gwf"
+    files = sorted(Path("output", network).glob(pattern))
+    shutil.copy(files[0], files[-1])
+    with pytest.raises(ValueError, match=f"Hash mismatch for file {files[-1].name}"):
+        merge_command(config=run, network=[network])
+    assert not Path("output", network, "strain").exists()
+    assert not list(Path("output/pair/burst").glob("*.gwf"))
+
+
+def _change_record(pattern: str, *place: str, value: Any = None) -> None:
+    """Set one entry of a record, or remove it."""
+    record = sorted(Path("metadata").glob(pattern))[0]
+    document = json.loads(record.read_text())
+    node = document
+    for key in place[:-1]:
+        node = node[key]
+    if value is None:
+        del node[place[-1]]
+    else:
+        node[place[-1]] = value
+    record.write_text(json.dumps(document))
+
+
+_SIMULATOR = ("config", "globals", "simulator-arguments")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "place", "value"),
+    [
+        ("single/noise/*.metadata.json", ("config", "orchestration", "noise", "arguments", "seed"), 999999),
+        ("single/noise/*.metadata.json", ("config", "orchestration", "noise", "arguments", "psd_file"), "other"),
+        ("single/burst/*.metadata.json", ("config", "orchestration", "signal", "minimum-frequency"), 20.0),
+        ("single/burst/*.metadata.json", (*_SIMULATOR, "sampling-frequency"), 512),
+    ],
+)
+def test_a_stream_run_from_other_settings_is_refused(run, pattern, place, value):
+    _change_record(pattern, *place, value=value)
+    stream, setting = pattern.split("/")[1], place[-1]
+    with pytest.raises(ValueError, match=rf"'single-{stream}' was run from another configuration.*{setting}'"):
+        merge_command(config=run, network=["single"])
+    assert not Path("output/single/strain").exists()
+
+
+def test_another_seed_in_the_configuration_is_refused(run):
+    """Of a stream run whole, and of one run in parts."""
+    raw = yaml.safe_load(run.read_text())
+    run.write_text(yaml.safe_dump({**raw, "seed": 8}))
+    with pytest.raises(ValueError, match="'single-noise' was run from another configuration"):
+        merge_command(config=run, network=["single"])
+    raw["sources"]["burst"]["seed"] = 8
+    run.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="'pair-burst' was run from another configuration"):
+        merge_command(config=run, network=["pair"])
+
+
+def test_settings_that_do_not_change_the_data_can_change(run):
+    """Names of the merged files, the batch system, and a default that an older version did not record."""
+    raw = yaml.safe_load(run.read_text())
+    run.write_text(
+        yaml.safe_dump({**raw, "merge": {"channel": "{{ detectors }}:DATA"}, "batch": {"scheduler": "slurm"}})
+    )
+    _change_record("single/noise/*.metadata.json", "config", "orchestration", "include-injection-parameters")
+    merge_command(config=run, network=["single"])
+    assert len(list(Path("output/single/strain").glob("*.gwf"))) == _SEGMENTS
+
+
+def test_a_missing_state_vector_is_refused(run):
+    (record, *_) = sorted(Path("metadata/pair/noise").glob("*.metadata.json"))
+    document = json.loads(record.read_text())
+    document["outputs"] = [entry for entry in document["outputs"] if entry["channels"] != ["H1:STATE_VECTOR"]]
+    record.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match=rf"'pair-noise'.* 1 state vector\(s\) are missing, such as H1 from {_START}"):
+        merge_command(config=run, network=["pair"])
+    assert not Path("output/pair/strain").exists()
+
+
+def test_a_share_refuses_a_name_that_another_share_s_frames_would_take(run):
+    raw = yaml.safe_load(run.read_text())
+    run.write_text(yaml.safe_dump({**raw, "merge": {"file_name": "{{ detectors }}.gwf"}}))
+    with pytest.raises(ValueError, match="would share a name"):
+        merge_command(config=run, network=["single"], part=f"1/{_SEGMENTS}")
+
+
 def test_merged_files_are_replaced_only_when_asked(run):
     merge_command(config=run, network=["single"])
     with pytest.raises(FileExistsError, match="--overwrite"):
@@ -279,6 +366,7 @@ def test_the_name_and_channel_can_be_given(run):
             "E-{{ detectors }}_STRAIN-{{ start_time }}.gwf",
         ),
         ("{{ component }}-{{ detectors }}-{{ start_time }}.gwf", "{{ detectors }}-{{ start_time }}.gwf"),
+        ("{{ component }}{{ start_time }}.gwf", "{{ start_time }}.gwf"),
         ("{{ detectors }}-{{ start_time }}.gwf", "{{ detectors }}-{{ start_time }}.gwf"),
     ],
 )
@@ -289,8 +377,44 @@ def test_the_component_is_left_out_of_the_name(file_name, expected):
 
 
 @pytest.mark.parametrize(
+    ("channel", "expected"),
+    [
+        ("{{ detectors }}:{{ component }}:STRAIN", "{{ detectors }}:STRAIN"),
+        ("{{ detectors }}:{{ component }}_STRAIN", "{{ detectors }}:STRAIN"),
+        ("{{ detectors }}:STRAIN_{{ component }}", "{{ detectors }}:STRAIN"),
+    ],
+)
+def test_the_component_is_left_out_of_the_channel(channel, expected):
+    raw = copy.deepcopy(CHALLENGE)
+    raw["output"]["arguments"]["channel"] = channel
+    assert network_strain(raw)["pair"].channel == expected
+
+
+@pytest.mark.parametrize("file_name", ["{{ component }}.gwf", "{{ component }}"])
+def test_a_name_that_is_only_the_component_needs_one_of_its_own(file_name):
+    raw = copy.deepcopy(CHALLENGE)
+    raw["output"]["file_name"] = file_name
+    with pytest.raises(ValueError, match=r"cannot be named .*Give 'file_name' under 'merge'"):
+        network_strain(raw)
+    network_strain({**raw, "merge": {"file_name": "{{ detectors }}-{{ start_time }}.gwf"}})
+
+
+@pytest.mark.parametrize("channel", ["{{ detectors }}:{{ component }}", "{{ component }}"])
+def test_a_channel_that_is_only_the_component_needs_one_of_its_own(channel):
+    raw = copy.deepcopy(CHALLENGE)
+    raw["output"]["arguments"]["channel"] = channel
+    with pytest.raises(ValueError, match=r"cannot have the channel .*Give 'channel' under 'merge'"):
+        network_strain(raw)
+
+
+@pytest.mark.parametrize(
     ("change", "message"),
     [
+        ({"merge": {"file_name": "../{{ start_time }}.gwf"}}, "cannot be named"),
+        ({"merge": {"file_name": "/data/{{ start_time }}.gwf"}}, "cannot be named"),
+        ({"merge": {"file_name": ".gwf"}}, "cannot be named"),
+        ({"merge": {"file_name": "{{ start_time }}.txt"}}, "cannot be named"),
+        ({"merge": {"channel": "{{ detectors }}:"}}, "cannot have the channel"),
         ({"merge": {"name": "x"}}, "'merge' has unrecognised"),
         ({"merge": {"file_name": "{{ counter }}.gwf"}}, "file_name of the merged strain.*uses counter"),
     ],

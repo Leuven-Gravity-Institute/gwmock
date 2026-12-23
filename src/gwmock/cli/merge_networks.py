@@ -10,7 +10,7 @@ and sources into one file per detector and frame, with nothing named on the comm
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +38,11 @@ class _Frame:
     files: list[tuple[Path, Path]] = field(default_factory=list)
     state_vectors: dict[str, tuple[Path, Path]] = field(default_factory=dict)
 
+    @property
+    def sources(self) -> list[tuple[Path, Path]]:
+        """Every file read for the frame, with its record."""
+        return [*self.files, *dict.fromkeys(self.state_vectors.values())]
+
 
 @dataclass(frozen=True)
 class _Output:
@@ -61,8 +66,8 @@ def merge_networks(
 ) -> None:
     """Write the combined strain of every network of a configuration, or of the ones named.
 
-    Each network is checked before its first file is written: every stream must have written every frame. Files are
-    compared with the hashes in their records as they are read.
+    Each network is checked before its first file is written: every stream must have been run from this
+    configuration and have written every frame, and every file that is read must be the one its record describes.
 
     Args:
         config: The configuration the streams were run from.
@@ -72,7 +77,8 @@ def merge_networks(
         options: The options of a merge that concern its record.
 
     Raises:
-        ValueError: If the file declares no networks, a name is not one of them, or a stream is incomplete.
+        ValueError: If the file declares no networks, a name is not one of them, or a stream is incomplete, was run
+            from another configuration, or has a file that is not the recorded one.
         FileExistsError: If a merged file exists and *overwrite* is off.
     """
     from gwmock.cli.utils.parts import parse_part
@@ -114,7 +120,7 @@ def _merge_network(
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
-    from gwmock.cli.merge import _merge_files
+    from gwmock.cli.merge import _check_hashes, _merge_files, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
 
     outputs = {}
@@ -123,18 +129,17 @@ def _merge_network(
         outputs[stream], split = _stream_outputs(stream, streams[stream])
         if split is not None:
             splits[stream] = split
-    frames = [frame for frame in _frames(name, outputs, segments) if float(frame.t0) in chosen]
-    targets = {
-        Path(streams[strain.streams[0]].globals.working_directory or ".")
-        / strain.directory
-        / _rendered(strain, frame)[0]: frame
-        for frame in frames
-    }
+    masked = [stream for stream in strain.streams if streams[stream].orchestration.duty_cycle is not None]
+    frames = _frames(name, outputs, segments, masked=masked)
+    directory = Path(streams[strain.streams[0]].globals.working_directory or ".") / strain.directory
+    targets = {directory / _rendered(strain, frame)[0]: frame for frame in frames}
+    # Of every frame, not of this share's only: two jobs would otherwise write one file each after the other.
     if len(targets) < len(frames):
         raise ValueError(
             f"The merged files of network '{name}' would share a name: 'file_name' under 'merge' needs "
             "{{ detectors }} and {{ start_time }}."
         )
+    targets = {target: frame for target, frame in targets.items() if float(frame.t0) in chosen}
     written = {path for target in targets for path in (target, target.with_suffix(".metadata.yaml"))}
     if options["split_metadata"]:
         written |= {private_metadata_path(target.with_suffix(".metadata.yaml")) for target in targets}
@@ -142,20 +147,29 @@ def _merge_network(
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
 
-    for stream, split in splits.items():
-        _merge_missing_parts(split, chosen, options=options)
+    missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
+    unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
+    sources = {
+        source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
+    }
+    typer.echo(f"Network {name}: checking the streams' files...")
+    # All of them before anything is written, so a file that is refused leaves no half-merged network.
+    _check_hashes([path for path, _ in sorted(sources)], [str(record) for _, record in sorted(sources)])
+    for stream, frames_to_add in missing.items():
+        if frames_to_add:
+            write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
         typer.echo(f"{stream}: the parts are added up.")
     for target, frame in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         channel = _rendered(strain, frame)[1]
-        sources = [*frame.files, *dict.fromkeys(frame.state_vectors.values())]
         _merge_files(
-            file_names=[path for path, _ in sources],
+            file_names=[path for path, _ in frame.sources],
             channels=[frame.channel],
             output=str(target),
             output_channel=None if channel == frame.channel else channel,
-            metadata=[str(record) for _, record in sources],
+            metadata=[str(record) for _, record in frame.sources],
             copy_channel=list(frame.state_vectors),
+            checked=True,
             **options,
         )
     typer.echo(f"Network {name}: merged {len(strain.streams)} streams into {len(targets)} files.")
@@ -191,6 +205,75 @@ def _record_outputs(file: Path, record: Mapping[str, Any]) -> list[_Output]:
     return outputs
 
 
+def _settings(config: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings of a stream that decide its data: the simulator arguments and the orchestration.
+
+    Not where its files go, which a record holds filled in for its own frames, nor which part of a split it is.
+    """
+    orchestration = json.loads(json.dumps(config.get("orchestration") or {}))
+    for section in orchestration.values():
+        if isinstance(section, dict):
+            section.pop("output", None)
+    (orchestration.get("population") or {}).pop("part", None)
+    return {
+        "simulator-arguments": (config.get("globals") or {}).get("simulator-arguments") or {},
+        "orchestration": orchestration,
+    }
+
+
+def _difference(given: Any, recorded: Any, where: str = "") -> str | None:
+    """The first setting that a configuration and a record do not share, or None."""
+    if isinstance(given, dict) and isinstance(recorded, dict):
+        for key in sorted({*given, *recorded}):
+            place = f"{where}.{key}" if where else str(key)
+            if found := _difference(given.get(key), recorded.get(key), place):
+                return found
+        return None
+    if isinstance(given, list) and isinstance(recorded, list) and len(given) == len(recorded):
+        pairs = enumerate(zip(given, recorded, strict=True))
+        return next((found for i, (a, b) in pairs if (found := _difference(a, b, f"{where}.{i}"))), None)
+    if given == recorded or (isinstance(given, str) and _reads_as(given, recorded)):
+        return None
+    return where
+
+
+def _reads_as(given: str, recorded: Any) -> bool:
+    """Whether a record may hold *recorded* for *given*: a template filled in, or an absolute path cut short."""
+    if "{{" in given:
+        return True
+    return isinstance(recorded, str) and Path(given).is_absolute() and Path(given).match(recorded)
+
+
+def _check_configuration(stream: str, config: Config, records: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a stream whose records were made from other settings than the configuration gives it."""
+    from gwmock.cli.utils.config import OrchestrationConfig
+
+    given = _settings(config.model_dump(mode="json", by_alias=True, exclude_none=True))
+    seen: list[dict[str, Any]] = []
+    for record in records:
+        recorded = _settings(record.get("config") or {})
+        if recorded in seen:
+            continue
+        seen.append(recorded)
+        try:
+            # Read as this version reads it, so a default the record's version did not write is no difference.
+            read = OrchestrationConfig.model_validate(recorded["orchestration"])
+        except ValueError:
+            read = None
+        if read is not None:
+            recorded = _settings(
+                {
+                    "globals": {"simulator-arguments": recorded["simulator-arguments"]},
+                    "orchestration": read.model_dump(mode="json", by_alias=True, exclude_none=True),
+                }
+            )
+        if where := _difference(given, recorded):
+            raise ValueError(
+                f"Stream '{stream}' was run from another configuration: its records have another '{where}'. Merge it "
+                "with the file it was run from, or run it again. Nothing was merged for this network."
+            )
+
+
 def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitStream | None]:
     """The files of one stream, those of a split stream as they are once its parts are added up."""
     from gwmock.cli.utils.metadata import with_private_details
@@ -208,17 +291,19 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
             split = load_split_stream(directory)
         except ValueError as error:
             raise ValueError(f"Stream '{stream}': {error}") from error
+        # The parts have been compared with each other, so one record speaks for all.
+        first = next(record for _, sources in split.frames.values() for _, record in sources)
+        document = with_private_details(first, json.loads(first.read_text(encoding="utf-8")))
+        _check_configuration(stream, config, [document])
         return [
             _Output(whole, whole.with_suffix(".metadata.yaml"), "signal", _only(whole, channels), *split.spans[whole])
             for whole, (channels, _) in split.frames.items()
         ], split
     if not records:
         raise ValueError(f"Stream '{stream}' has not been run: {directory} holds no record. Nothing was merged.")
-    outputs = []
-    for file in records:
-        record = json.loads(file.read_text(encoding="utf-8"))
-        outputs += _record_outputs(file, with_private_details(file, record))
-    return outputs, None
+    documents = {file: with_private_details(file, json.loads(file.read_text(encoding="utf-8"))) for file in records}
+    _check_configuration(stream, config, documents.values())
+    return [output for file, document in documents.items() for output in _record_outputs(file, document)], None
 
 
 def _only(path: Path, channels: list[str]) -> str:
@@ -227,10 +312,16 @@ def _only(path: Path, channels: list[str]) -> str:
     return channels[0]
 
 
-def _frames(name: str, outputs: Mapping[str, list[_Output]], segments: list[float]) -> list[_Frame]:
-    """Group a network's files by detector and segment, refusing a stream that lacks one of them."""
+def _frames(
+    name: str, outputs: Mapping[str, list[_Output]], segments: list[float], *, masked: Sequence[str] = ()
+) -> list[_Frame]:
+    """Group a network's files by detector and segment, refusing a stream that lacks one of them.
+
+    The *masked* streams have a duty cycle, so they must have a state vector for every frame too.
+    """
     frames: dict[tuple[str, float], _Frame] = {}
     held: dict[str, set[tuple[str, float]]] = {stream: set() for stream in outputs}
+    observed: dict[str, set[tuple[str, float]]] = {stream: set() for stream in outputs}
     wanted = set(segments)
     vectors: list[tuple[str, _Output]] = []
     for stream, files in outputs.items():
@@ -245,6 +336,7 @@ def _frames(name: str, outputs: Mapping[str, list[_Output]], segments: list[floa
                 )
             if file.kind == _STATE_VECTOR:
                 vectors.append((detector, file))
+                observed[stream].add((detector, float(file.t0)))
                 continue
             key = detector, float(file.t0)
             frame = frames.setdefault(key, _Frame(detector, file.channel, file.t0, file.duration))
@@ -259,12 +351,14 @@ def _frames(name: str, outputs: Mapping[str, list[_Output]], segments: list[floa
             frame.files.append((file.path, file.record))
     detectors = {detector for detector, _ in frames}
     expected = {(detector, start) for detector in detectors for start in segments}
-    for stream, found in held.items():
+    needed = [(stream, "frame", held[stream]) for stream in outputs]
+    needed += [(stream, "state vector", observed[stream]) for stream in masked]
+    for stream, what, found in needed:
         missing = sorted(expected - found, key=lambda key: key[::-1])
         if missing or not detectors:
             shown = ", ".join(f"{detector} from {start:.0f}" for detector, start in missing[:5])
             raise ValueError(
-                f"Stream '{stream}' of network '{name}' has not finished: {len(missing)} frame(s) are missing"
+                f"Stream '{stream}' of network '{name}' has not finished: {len(missing)} {what}(s) are missing"
                 f"{', such as ' + shown if shown else ''}. Nothing was merged for this network."
             )
     for detector, file in vectors:
@@ -273,17 +367,13 @@ def _frames(name: str, outputs: Mapping[str, list[_Output]], segments: list[floa
     return sorted(frames.values(), key=lambda frame: (frame.t0, frame.detector))
 
 
-def _merge_missing_parts(split: SplitStream, segments: set[float], *, options: dict[str, Any]) -> None:
-    """Add up the parts of the frames in *segments* that have no merged file made of these parts."""
-    from gwmock.cli.merge import write_split_frames
-
-    frames = {
+def _missing_frames(split: SplitStream, segments: set[float]) -> dict[Path, tuple[list[str], list[tuple[Path, Path]]]]:
+    """The frames in *segments* that have no file made by adding up these parts yet."""
+    return {
         whole: sources
         for whole, sources in split.frames.items()
         if float(split.spans[whole][0]) in segments and not _is_merged(whole, sources[1])
     }
-    if frames:
-        write_split_frames({whole: whole for whole in frames}, frames, options=options)
 
 
 def _is_merged(whole: Path, sources: list[tuple[Path, Path]]) -> bool:

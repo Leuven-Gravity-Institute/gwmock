@@ -605,6 +605,7 @@ def write_split_frames(
     frames: Mapping[Path, tuple[list[str], list[tuple[Path, Path]]]],
     *,
     options: dict,
+    checked: bool = False,
 ) -> None:
     """Add up the part files of each of *frames*, as :class:`~gwmock.cli.utils.parts.SplitStream` holds them.
 
@@ -614,10 +615,12 @@ def write_split_frames(
         targets: Where each frame is written.
         frames: The channels of each frame, and its part files with their records.
         options: The options about the record, passed to each merge.
+        checked: Whether the caller has compared the part files with their records.
     """
-    typer.echo("Validating files...")
-    for _, sources in frames.values():
-        _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
+    if not checked:
+        typer.echo("Validating files...")
+        for _, sources in frames.values():
+            _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
     for whole, (channels, sources) in sorted(frames.items()):
         targets[whole].parent.mkdir(parents=True, exist_ok=True)
         _merge_files(
