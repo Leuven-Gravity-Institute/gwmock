@@ -152,8 +152,10 @@ class TestStreamOutputs:
     )
     def test_the_noise_arguments_say_what_a_stream_holds(self, run, arguments, held):
         orchestration = {"noise": {"arguments": {"detectors": ["E1"], "seed": _SEED, **arguments}}}
-        record = _record(orchestration, (run.streams["noise"], "noise"))
-        (run.metadata / "noise.metadata.json").write_text(json.dumps(record))
+        run.records["noise"] = _record(orchestration, (run.streams["noise"], "noise"))
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        # The merged file's record quotes the streams' records, so it changes with them.
+        run.merge("strain", run.root / "output" / "strain.hdf5", *run.records)
         shutil.copy(run.streams["noise"], run.release / "x.hdf5")
         with pytest.raises(SealError, match=rf"x\.hdf5: a stream's own output \({held} alone\)"):
             run.seal()
