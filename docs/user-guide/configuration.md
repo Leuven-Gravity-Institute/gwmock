@@ -1356,17 +1356,17 @@ equal for two streams that inject the same events.
 
 **What goes where:**
 
-| Key                          | Holds                                                                                                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sources.<name>.population`  | As `orchestration.population`. `start_time` and `end_time` are filled in with the span of the data, for a backend that takes them, unless you set them |
-| `sources.<name>.signal`      | As `orchestration.signal`, without `detectors` and `output`                                                                                            |
-| `networks.<name>.detectors`  | The interferometers or network aliases, for everything the network generates                                                                           |
-| `networks.<name>.noise`      | `arguments`, as in [Noise arguments](#noise-arguments), without the detectors; and optionally `backend`                                                |
-| `networks.<name>.glitches`   | `models`, the list otherwise given as `glitches` in the noise arguments. The glitches are written to frames of their own                               |
-| `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                          |
-| `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                          |
-| `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5 |
-| `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key       |
+| Key                          | Holds                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sources.<name>.population`  | As `orchestration.population`. `start_time` and `end_time` (or `gps_start` and `gps_end`) are filled in with the span of the data, for a backend that takes them, unless you set them |
+| `sources.<name>.signal`      | As `orchestration.signal`, without `detectors` and `output`                                                                                                                           |
+| `networks.<name>.detectors`  | The interferometers or network aliases, for everything the network generates                                                                                                          |
+| `networks.<name>.noise`      | `arguments`, as in [Noise arguments](#noise-arguments), without the detectors; and optionally `backend`                                                                               |
+| `networks.<name>.glitches`   | `models`, the list otherwise given as `glitches` in the noise arguments. The glitches are written to frames of their own                                                              |
+| `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                                                         |
+| `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                                                         |
+| `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5                                |
+| `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key                                      |
 
 Frames go to `output/<network>/<component>/` and records to
 `metadata/<network>/<component>/`. `output-directory` and `metadata-directory`

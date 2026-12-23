@@ -265,8 +265,9 @@ def test_numbers_that_yaml_reads_as_text_give_the_span_the_run_covers(tmp_path, 
     assert arguments["end_time"] == _START + _SEGMENTS * _DURATION
 
 
-def test_an_empty_signal_section_means_the_defaults(challenge):
-    challenge["sources"]["burst"]["signal"] = {}
+@pytest.mark.parametrize("empty", [{}, None])
+def test_an_empty_signal_section_means_the_defaults(challenge, empty):
+    challenge["sources"]["burst"]["signal"] = empty
     streams, by_hand = _streams(challenge), _by_hand()
     for name in ("triangle-burst", "hanford-burst"):
         signal = by_hand["streams"][name]["orchestration"]["signal"]
@@ -281,6 +282,13 @@ def test_a_span_the_population_gives_itself_is_kept_and_one_it_cannot_take_is_no
     arguments = streams["triangle-burst"].orchestration.population.arguments
     assert (arguments["start_time"], arguments["end_time"]) == (_START, _START + 4)
     assert streams["triangle-bbh"].orchestration.population.arguments == {"path": "bbh.csv"}
+
+
+def test_a_backend_that_calls_its_span_gps_start_and_gps_end_is_given_it(challenge):
+    challenge["sources"]["bbh"]["population"] = {"backend": "cbc_prior", "source-type": "bbh", "n-samples": 3}
+    arguments = _streams(challenge)["triangle-bbh"].orchestration.population.arguments
+    assert (arguments["gps_start"], arguments["gps_end"]) == (_START, _START + _SEGMENTS * _DURATION)
+    assert "start_time" not in arguments
 
 
 # ---------------------------------------------------------------- seeds
@@ -424,6 +432,10 @@ def _drop(path: str):
         (_set("sources.burst.signal.output", {}), "'signal' of source 'burst' sets 'output'"),
         (_drop("sources.burst.signal"), "Source 'burst' needs a 'signal' section"),
         (_drop("sources.burst.population"), "Source 'burst' needs a population"),
+        (
+            _set("sources.burst.batch", {"job-name": "first", "job_name": "second"}),
+            "'batch' of sources/burst: 'job-name' and 'job_name' are two spellings of one key",
+        ),
         (_set("sources.burst.population.backend", "no_such"), "backend of the population of source 'burst'"),
     ],
 )

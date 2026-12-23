@@ -59,6 +59,9 @@ _NOISE_KEYS = frozenset({SEED_KEY, "backend", "arguments"})
 _GLITCH_KEYS = frozenset({SEED_KEY, "models"})
 _OUTPUT_KEYS = frozenset({"file_name", "arguments"})
 
+#: What population backends call the start and the end of the span they draw events in.
+_SPAN_ARGUMENTS = (("start_time", "gps_start"), ("end_time", "gps_end"))
+
 #: Characters of a refused value that its message repeats.
 _LONGEST_SHOWN = 60
 
@@ -192,9 +195,10 @@ def _population(name: str, settings: dict[str, Any], seed: int, span: tuple[floa
         raise ValueError(f"The backend of {where} cannot be used: {error}") from error
     if SEED_KEY in accepted:
         arguments[SEED_KEY] = seed
-    for key, value in zip(("start_time", "end_time"), span, strict=True):
-        if key in accepted:
-            arguments.setdefault(key, value)
+    for names, value in zip(_SPAN_ARGUMENTS, span, strict=True):
+        for key in names:
+            if key in accepted:
+                arguments.setdefault(key, value)
     return {**settings, "arguments": arguments}
 
 
@@ -263,7 +267,9 @@ class _Expansion:
             own_globals["simulator-arguments"] = {SEED_KEY: seed[0]}
         declared: dict[str, Any] = {"globals": own_globals, "orchestration": orchestration}
         if batch is not None:
-            declared["batch"] = _merged(_section(self.batch, "'batch'"), _section(batch, f"'batch' of {name}"))
+            own = _section(batch, f"'batch' of {name}")
+            _refuse_two_spellings(own, f"'batch' of {name}")
+            declared["batch"] = _merged(_section(self.batch, "'batch'"), own)
         self.streams[stream] = declared
         known = self._components.get(name)
         self._components[name] = Component(name, *seed, streams=(*(known.streams if known else ()), stream))
@@ -276,6 +282,12 @@ class _Expansion:
     def components(self) -> tuple[Component, ...]:
         """Every component, in the order the networks use them."""
         return tuple(self._components.values())
+
+
+def _refuse_two_spellings(batch: Mapping[str, Any], where: str) -> None:
+    from gwmock.cli.utils.streams import refuse_two_spellings  # noqa: PLC0415  # streams imports this module
+
+    refuse_two_spellings(batch, where, "")
 
 
 def _merged(shared: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
@@ -345,7 +357,7 @@ def _read_network(expansion: _Expansion, name: str, network: dict[str, Any], sou
                 f"{', '.join(sources) or 'none'}."
             )
         settings = sources[source]
-        if settings.get("signal") is None:
+        if "signal" not in settings:
             raise ValueError(f"Source '{source}' needs a 'signal' section.")
         signal = _section(settings["signal"], f"'signal' of source '{source}'")
         _refuse_keys(signal, f"'signal' of source '{source}'", owned)

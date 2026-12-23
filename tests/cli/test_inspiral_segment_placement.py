@@ -595,7 +595,8 @@ class TestWhatAConsumerSees:
         records the processor model and the host name of the machine that wrote the record, the
         shareable record withholding the host name. 1.10.0: the record describes the run's duty
         cycle, and flags each injection and glitch with whether its interferometers observed. 1.11.0:
-        the record says which part of a split signal stream it belongs to.
+        the record says which part of a split signal stream it belongs to. 1.12.0: it carries the
+        digest of its population's event list.
 
         A consumer reading an old record and a new one sees the same shape while ``injections``
         means something different in each. The version is the only signal available, so it has to
@@ -603,7 +604,7 @@ class TestWhatAConsumerSees:
         """
         from gwmock.cli.utils.metadata import SCHEMA_VERSION
 
-        assert SCHEMA_VERSION == "1.11.0"
+        assert SCHEMA_VERSION == "1.12.0"
 
     def test_an_older_record_still_loads(self):
         """Bumping the minor must not orphan archived runs: the major is what gates parsing."""

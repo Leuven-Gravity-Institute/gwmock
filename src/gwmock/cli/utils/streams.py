@@ -109,7 +109,7 @@ _KEYS_HANDED_ON = frozenset(
 _KEYS_FOLDED = {"signal": {"arguments", "waveform-backend-arguments"}, "noise": {"arguments"}}
 
 
-def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
+def refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
     """Refuse a mapping that spells one key with ``-`` and again with ``_``, at any depth.
 
     gwmock reads the two as one key and keeps one of the values. Where it hands the keys on as written they
@@ -132,22 +132,22 @@ def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str |
             continue
         name = _same_key(key)
         if section is None or name not in _KEYS_HANDED_ON:
-            _refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
+            refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
         elif name in _KEYS_FOLDED.get(section, ()):
-            _refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
+            refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
 
 
 def _refuse_two_spellings_in_stream(stream: Mapping[str, Any]) -> None:
     for part, section in (("globals", None), ("batch", "")):
         if isinstance(stream.get(part), Mapping):
-            _refuse_two_spellings(stream[part], part, section)
+            refuse_two_spellings(stream[part], part, section)
     orchestration = stream["orchestration"]
     if not isinstance(orchestration, Mapping):
         return
-    _refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
+    refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
     for section, settings in orchestration.items():
         if isinstance(settings, Mapping):
-            _refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
+            refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
 
 
 def _mapping(value: Any, what: str) -> Mapping[str, Any]:
