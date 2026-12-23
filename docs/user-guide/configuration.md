@@ -1288,7 +1288,7 @@ Declare each source once under `sources`, and let each network under `networks`
 name the sources it consumes. gwmock derives every seed from one master seed:
 
 ```yaml
-seed: 20250101 # the master seed
+seed: 20250101 # the master seed; draw it at random for a blind challenge
 
 globals:
     simulator-arguments:
@@ -1346,7 +1346,8 @@ derived from the master seed and its name, such as `sources/bbh` or
 leaves the data of the others unchanged, while renaming one gives it new data.
 To fix one yourself, give it a `seed` beside its other settings, such as
 `sources.bbh.seed` or `networks.triangle.noise.seed`. For a blind challenge,
-keep the master seed private.
+draw the master seed at random and keep it private: see
+[Releasing Blind Data](blind-release.md).
 
 **Same events in every network.** A source's seed does not depend on the
 network, so every network that consumes it sees the same events. Each run draws

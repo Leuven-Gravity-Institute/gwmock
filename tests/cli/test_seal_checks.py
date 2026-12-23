@@ -1,0 +1,267 @@
+"""What seal finds in a release by its contents, and in the seeds of the withheld configuration."""
+
+from __future__ import annotations
+
+import bz2
+import gzip
+import io
+import json
+import lzma
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from gwmock_data import hdf5
+from typer.testing import CliRunner
+
+from gwmock.cli.main import app
+from gwmock.cli.seal import SealError, seal_release
+from gwmock.cli.utils.hash import compute_content_hash, compute_file_hash
+
+_SEED = 0x5D3A_91C7_E2B8_4F61
+_MASTER = 312557250818143700825682929581371331202
+
+
+def _strain(path: Path, scale: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdf5.write(hdf5.Group({"E1:STRAIN": hdf5.Dataset(scale * np.arange(8.0), {"t0": 100.0, "dt": 0.25})}), str(path))
+    return path
+
+
+def _record(orchestration: dict, *files: tuple[Path, str]) -> dict:
+    """A run's record of *files*, each with its kind of output."""
+    return {
+        "config": {"globals": {}, "orchestration": orchestration},
+        "config_sha256": "sha256:0",
+        "outputs": [{"path": f"output/{path.name}", "kind": kind} for path, kind in files],
+        "file_hashes": {path.name: compute_file_hash(path) for path, _ in files},
+        "content_hashes": {path.name: compute_content_hash(path) for path, _ in files},
+    }
+
+
+_NOISE = {"noise": {"arguments": {"psd-file": "ET2026a_10km_psd", "detectors": ["E1"], "seed": _SEED}}}
+_GLITCH = {"noise": {"arguments": {"glitches": [{"kind": "blip"}], "detectors": ["E1"], "seed": _SEED}}}
+_BBH = {"population": {"backend": "file", "arguments": {"seed": _SEED}}, "signal": {"detectors": ["E1"]}}
+
+
+class _Run:
+    """A producer's run of three streams and their merge, and a release holding the merged file."""
+
+    def __init__(self, root: Path) -> None:
+        self.root, self.release, self.metadata = root, root / "release", root / "metadata"
+        self.release.mkdir()
+        self.metadata.mkdir()
+        self.streams = {name: _strain(root / "output" / f"{name}.hdf5", n + 1.0) for n, name in enumerate(_KINDS)}
+        records = {
+            name: _record(orchestration, (self.streams[name], kind)) for name, (orchestration, kind) in _KINDS.items()
+        }
+        for name, record in records.items():
+            (self.metadata / f"{name}.metadata.json").write_text(json.dumps(record))
+        self.records = records
+        merged = _strain(root / "output" / "strain.hdf5", 6.0)
+        self.merge("strain", merged, *records)
+        shutil.copy(merged, self.release)
+        self.config = root / "mdc.yaml"
+        self.configure(seed=_MASTER)
+
+    def merge(self, name: str, path: Path, *sources: str) -> None:
+        document = {
+            "type": "merged",
+            "source_files": {f"output/{source}.hdf5": self.records[source] for source in sources},
+            "file_hashes": {path.name: compute_file_hash(path)},
+        }
+        (self.metadata / f"{name}.metadata.yaml").write_text(yaml.safe_dump(document))
+
+    def configure(self, **changes) -> dict:
+        document = {
+            "seed": _MASTER,
+            "sources": {"bbh": {"population": {"backend": "file"}}},
+            "networks": {"et": {"detectors": ["E1"], "noise": {}, "sources": ["bbh"]}},
+            **changes,
+        }
+        self.config.write_text(yaml.safe_dump(document))
+        return document
+
+    def seal(self, archive: str = "withheld.tar", **options):
+        return seal_release(self.release, [self.config, self.metadata], self.root / archive, overwrite=True, **options)
+
+
+_KINDS = {"noise": (_NOISE, "noise"), "glitch": (_GLITCH, "noise"), "bbh": (_BBH, "signal")}
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> _Run:
+    """A run whose release seals."""
+    return _Run(tmp_path)
+
+
+class TestStreamOutputs:
+    """One stream's data beside the strain leaves the rest by subtraction."""
+
+    def test_the_merged_strain_is_published(self, run):
+        assert run.seal().public_files == ("strain.hdf5",)
+
+    @pytest.mark.parametrize(("stream", "held"), [("noise", "noise"), ("glitch", "glitches"), ("bbh", "signal")])
+    def test_one_streams_output_is_refused_whatever_its_name(self, run, stream, held):
+        shutil.copy(run.streams[stream], run.release / "extra.hdf5")
+        with pytest.raises(SealError, match=rf"extra\.hdf5: a stream's own output \({held} alone\)"):
+            run.seal()
+        assert not (run.release / "SHA256SUMS").exists()
+        assert "extra.hdf5" in run.seal(allow_stream_output=True).public_files
+
+    def test_a_stream_written_again_is_recognised_by_its_contents(self, run):
+        _strain(run.release / "again.hdf5", 1.0)
+        with (run.release / "again.hdf5").open("ab") as handle:
+            handle.write(b"\x00" * 64)
+        with pytest.raises(SealError, match="noise alone"):
+            run.seal()
+
+    def test_a_merge_without_noise_or_without_signal_is_refused(self, run):
+        for name, sources, held in (("a", ("noise", "glitch"), "glitches and noise"), ("b", ("bbh",), "signal")):
+            merged = _strain(run.root / "output" / f"{name}.hdf5", 10.0 + len(name + held))
+            run.merge(name, merged, *sources)
+            shutil.copy(merged, run.release)
+            with pytest.raises(SealError, match=rf"{name}\.hdf5: a stream's own output \({held} alone\)"):
+                run.seal()
+            (run.release / merged.name).unlink()
+
+    def test_a_run_that_writes_signal_and_noise_apart_publishes_neither(self, run):
+        both = _record({**_NOISE, **_BBH}, (run.streams["noise"], "noise"), (run.streams["bbh"], "signal"))
+        for old in run.metadata.iterdir():
+            old.unlink()
+        (run.metadata / "orchestration-0.metadata.json").write_text(json.dumps(both))
+        for stream, held in (("noise", "noise"), ("bbh", "signal")):
+            shutil.copy(run.streams[stream], run.release / "x.hdf5")
+            with pytest.raises(SealError, match=f"{held} alone"):
+                run.seal()
+
+    def test_the_times_without_data_are_published(self, run):
+        segments = run.release / "E1-SEGMENTS.txt"
+        segments.write_text("0 1000 1100\n")
+        record = _record(_NOISE, (run.streams["noise"], "noise"), (segments, "duty-cycle-segments"))
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(record))
+        assert "E1-SEGMENTS.txt" in run.seal().public_files
+
+
+class TestDescriptionsOfTheRun:
+    """Files recognised by what they hold."""
+
+    @pytest.mark.parametrize("name", ["noise.metadata.json", "strain.metadata.yaml"])
+    def test_a_renamed_metadata_record_is_refused(self, run, name):
+        text = (run.metadata / name).read_text() + "\n"  # one byte more, so it is no copy of the withheld file
+        (run.release / "notes.txt").write_text(text)
+        with pytest.raises(SealError, match=r"notes\.txt: a gwmock metadata record"):
+            run.seal()
+        assert "notes.txt" in run.seal(allow_bookkeeping=True).public_files
+
+    def test_a_renamed_truth_index_is_refused(self, run):
+        index = {"0": {"batches": [{"frames": ["output/bbh.hdf5"], "metadata": "x"}], "coa_time": 104.2}}
+        (run.release / "times").write_text(yaml.safe_dump(index))
+        with pytest.raises(SealError, match="times: a gwmock truth index"):
+            run.seal()
+
+    def test_a_run_log_is_refused(self, run):
+        log = "14:53 INFO     Config mode: mdc.yaml            simulate.py:383\n14:54 WARNING  coa_time 104.2 x.py:4\n"
+        (run.release / "readme").write_text(log)
+        with pytest.raises(SealError, match="readme: a gwmock run log"):
+            run.seal()
+
+    def test_a_copy_of_a_withheld_file_is_refused(self, run):
+        (run.metadata / "state.bin").write_bytes(b"\x00\x01state")
+        (run.release / "data.bin").write_bytes(b"\x00\x01state")
+        with pytest.raises(SealError, match=r"data\.bin: the same bytes as the withheld metadata/state\.bin"):
+            run.seal()
+        assert "data.bin" in run.seal(allow_bookkeeping=True).public_files
+
+    def test_empty_files_are_not_copies_of_each_other(self, run):
+        (run.metadata / "empty").touch()
+        (run.release / "marker").touch()
+        assert "marker" in run.seal().public_files
+
+    def test_an_earlier_seals_archive_is_refused(self, run):
+        run.seal("first.tar")
+        (run.root / "first.tar").rename(run.release / "more-data")
+        with pytest.raises(SealError, match="more-data: an archive written by gwmock seal"):
+            run.seal(allow_archives=True)
+        assert "more-data" in run.seal(allow_bookkeeping=True).public_files
+
+    @pytest.mark.parametrize("kind", ["gzip", "bzip2", "xz", "zip", "tar", "tar.gz"])
+    def test_a_file_that_cannot_be_looked_into_is_refused(self, run, kind):
+        data = run.config.read_bytes() + b" "
+        buffer = io.BytesIO()
+        if kind == "zip":
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("mdc.yaml", data)
+        elif kind.startswith("tar"):
+            with tarfile.open(fileobj=buffer, mode="w:gz" if kind.endswith("gz") else "w") as archive:
+                info = tarfile.TarInfo("mdc.yaml")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        else:
+            buffer.write({"gzip": gzip.compress, "bzip2": bz2.compress, "xz": lzma.compress}[kind](data))
+        (run.release / "part.dat").write_bytes(buffer.getvalue())
+        with pytest.raises(SealError, match=rf"part\.dat: a {kind.split('.')[0]} .*contents are not checked"):
+            run.seal()
+        assert "part.dat" in run.seal(allow_archives=True).public_files
+
+    def test_a_file_of_zeros_is_no_archive(self, run):
+        (run.release / "blank.dat").write_bytes(bytes(2048))
+        assert "blank.dat" in run.seal().public_files
+
+
+class TestSeeds:
+    """A seed that can be found by trying gives every injection to whoever knows one."""
+
+    @pytest.mark.parametrize("seed", [0, 7, 20250101, 2**32 - 1, 2**63 - 1])
+    def test_a_guessable_master_seed_is_refused(self, run, seed):
+        run.configure(seed=seed)
+        with pytest.raises(SealError, match=rf"mdc\.yaml: 'seed' has {seed.bit_length()} bits, fewer than 64") as error:
+            run.seal()
+        assert "secrets.randbits(128)" in str(error.value)
+        assert not (run.root / "withheld.tar").exists()
+        assert run.seal(allow_guessable_seed=True).public_files
+
+    def test_a_guessable_seed_set_for_one_component_is_refused(self, run):
+        run.configure(sources={"bbh": {"seed": 42, "population": {"backend": "file"}}})
+        with pytest.raises(SealError, match=r"'sources\.bbh\.seed' has 6 bits, fewer than 56"):
+            run.seal()
+
+    def test_a_streams_file_is_checked_too(self, run):
+        streams = {"noise": {"orchestration": {"noise": {"arguments": {"glitches": [{"seed": "12"}], "seed": _SEED}}}}}
+        run.config.write_text(yaml.safe_dump({"streams": streams}))
+        with pytest.raises(SealError, match=r"arguments\.glitches\.0\.seed' has 4 bits"):
+            run.seal()
+
+    def test_the_records_are_checked_when_no_configuration_is_withheld(self, run):
+        guessable = {"noise": {"arguments": {"psd-file": "x", "seed": 1103}}}
+        record = _record(guessable, (run.streams["noise"], "noise"))
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(record))
+        with pytest.raises(SealError, match=r"noise\.metadata\.json: .*seed' has 11 bits"):
+            seal_release(run.release, [run.metadata], run.root / "withheld.tar")
+
+    def test_the_seed_itself_is_not_shown(self, run):
+        run.configure(seed=20250101)
+        with pytest.raises(SealError) as error:
+            run.seal()
+        assert "20250101" not in str(error.value)
+
+
+def test_the_overrides_reach_the_command(run):
+    """Each check can be turned off on the command line, by the option its message names."""
+    run.configure(seed=7)
+    shutil.copy(run.streams["noise"], run.release / "noise.hdf5")
+    (run.release / "x.gz").write_bytes(gzip.compress(b"x"))
+    command = ["seal", str(run.release), "--withhold", str(run.config), "--withhold", str(run.metadata)]
+    command += ["--archive", str(run.root / "withheld.tar")]
+    runner = CliRunner()
+    for option in ("--allow-stream-output", "--allow-archives", "--allow-guessable-seed"):
+        refused = runner.invoke(app, command)
+        assert refused.exit_code == 1
+        assert option in refused.output
+        command.append(option)
+    result = runner.invoke(app, command)
+    assert result.exit_code == 0, result.output

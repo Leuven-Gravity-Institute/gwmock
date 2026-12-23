@@ -38,6 +38,9 @@ runner = CliRunner()
 #: coreutils sha256sum, which participants check a release with.
 SHA256SUM = shutil.which("sha256sum")
 
+#: A seed nobody finds by trying.
+_SEED = 0x5D3A_91C7_E2B8_4F61
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -61,12 +64,12 @@ def layout(tmp_path: Path) -> dict[str, Path]:
     run = tmp_path / "run"
     metadata = run / "metadata"
     metadata.mkdir(parents=True)
-    (metadata / "orchestration-0.metadata.json").write_text('{"config": {"seed": 7}}\n')
+    (metadata / "orchestration-0.metadata.json").write_text(json.dumps({"config": {"seed": _SEED}, "output_files": []}))
     (metadata / "orchestration-0_state_key.npy").write_bytes(b"\x93NUMPY state")
     (metadata / "signal_index.yaml").write_text("events: []\n")
     (metadata / "orchestration-0.private.json").write_text('{"author": "someone", "hostname": "box"}\n')
     config = run / "config.yaml"
-    config.write_text("globals: {}\norchestration:\n  population:\n    seed: 7\n")
+    config.write_text(f"globals: {{}}\norchestration:\n  population:\n    seed: {_SEED}\n")
     return {"tmp": tmp_path, "release": release, "metadata": metadata, "config": config}
 
 
@@ -627,7 +630,7 @@ class TestLargeTextFiles:
     def _small_limit(self, monkeypatch):
         import gwmock.cli.seal as seal_module
 
-        monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
+        monkeypatch.setattr(seal_module.seal_checks, "SCAN_LIMIT_BYTES", 64)
 
     @pytest.mark.parametrize(
         ("name", "text"),
