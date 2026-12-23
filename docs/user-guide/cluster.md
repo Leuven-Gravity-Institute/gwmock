@@ -1,7 +1,8 @@
 # Running Simulations on a Cluster
 
 The `gwmock batch` command allows you to build and submit gwmock simulations as
-batch jobs on a cluster running either **Slurm** or **HTCondor**.
+batch jobs on a cluster running either **Slurm** or **HTCondor**. For a complete
+worked case, see [Generating a Mock Data Challenge](mock-data-challenge.md).
 
 ## Overview
 
@@ -217,7 +218,7 @@ streams:
             scheduler: slurm
             job-name: mdc
             resources: { mem: 16GB, cpus-per-task: 1 }
-            submit: { time: 72:00:00 }
+            submit: { time: '72:00:00' } # quoted: YAML reads 72:00:00 as a number
             chunks:
                 enabled: true
                 n-chunks: 400

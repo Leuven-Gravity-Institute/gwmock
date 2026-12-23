@@ -53,6 +53,7 @@ nav = [
     { "Installation" = "user-guide/installation.md" },
     { "Quick Start" = "user-guide/quickstart.md" },
     { "Generating Data" = "user-guide/generating-data.md" },
+    { "Generating a Mock Data Challenge" = "user-guide/mock-data-challenge.md" },
     { "Reading Data" = "user-guide/reading-data.md" },
     { "Analysing Data with a Duty Cycle" = "user-guide/analysis-pipelines.md" },
     { "Configuration Files" = "user-guide/configuration.md" },

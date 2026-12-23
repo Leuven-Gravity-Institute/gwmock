@@ -69,6 +69,8 @@ streams:
 
     triangle-bns:
         globals:
+            simulator-arguments:
+                seed: &cbc-seed 1101 # gwmock needs it here to split the stream into parts
             output-directory: output/triangle-emr
             metadata-directory: metadata/triangle-emr/bns
         orchestration:
@@ -78,7 +80,7 @@ streams:
                 arguments:
                     start_time: &start 1419724818
                     end_time: &end 1422387218 # start-time + total-duration
-                    seed: &cbc-seed 1101
+                    seed: *cbc-seed
                     draw_orientation: true # sky position and orientation from the seed, not the catalogue
                     classes: [BNS]
                     # One draw over all five catalogues, in this order; each stream keeps its own classes.
@@ -129,6 +131,8 @@ streams:
 
     triangle-bbh:
         globals:
+            simulator-arguments:
+                seed: *cbc-seed
             output-directory: output/triangle-emr
             metadata-directory: metadata/triangle-emr/bbh
         orchestration:
@@ -167,6 +171,8 @@ streams:
 
     triangle-nsbh:
         globals:
+            simulator-arguments:
+                seed: *cbc-seed
             output-directory: output/triangle-emr
             metadata-directory: metadata/triangle-emr/nsbh
         orchestration:
@@ -365,6 +371,8 @@ streams:
 
     2l-bns:
         globals:
+            simulator-arguments:
+                seed: *cbc-seed
             output-directory: output/2l-misaligned
             metadata-directory: metadata/2l-misaligned/bns
         orchestration:
@@ -389,6 +397,8 @@ streams:
 
     2l-bbh:
         globals:
+            simulator-arguments:
+                seed: *cbc-seed
             output-directory: output/2l-misaligned
             metadata-directory: metadata/2l-misaligned/bbh
         orchestration:
@@ -416,6 +426,8 @@ streams:
 
     2l-nsbh:
         globals:
+            simulator-arguments:
+                seed: *cbc-seed
             output-directory: output/2l-misaligned
             metadata-directory: metadata/2l-misaligned/nsbh
         orchestration:

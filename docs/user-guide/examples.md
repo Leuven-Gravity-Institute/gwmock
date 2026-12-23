@@ -178,8 +178,8 @@ Twelve streams in one configuration: noise, glitches, binary neutron stars,
 binary black holes, neutron star + black hole binaries and bursts, for a 10 km
 triangle and for two 15 km L-shaped detectors. The sources are drawn from
 catalogues on Zenodo, so there are no input files to prepare. The full month is
-a job for a cluster; the README beside the file says how to run it and how to
-try one frame.
+a job for a cluster: [Generating a Mock Data Challenge](mock-data-challenge.md)
+takes this file from its first check to the finished frames.
 
 - [`mdc/et_triangle_and_2l/config.yaml`](https://github.com/Leuven-Gravity-Institute/gwmock/tree/main/examples/mdc/et_triangle_and_2l/config.yaml)
   ([README](https://github.com/Leuven-Gravity-Institute/gwmock/tree/main/examples/mdc/et_triangle_and_2l/README.md))

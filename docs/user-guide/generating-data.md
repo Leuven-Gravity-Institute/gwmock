@@ -8,7 +8,9 @@ Meuse-Rhine Euregion as an example.
 
 For an overview of all example configuration files for ET simulations, see the
 [Examples](examples.md) page. For a quick guide on reading and working with the
-output GWF files, see the [Reading Data](reading-data.md) page.
+output GWF files, see the [Reading Data](reading-data.md) page. For noise,
+glitches and signals together, generated on a cluster, see
+[Generating a Mock Data Challenge](mock-data-challenge.md).
 
 ## Generating Detector Noise
 

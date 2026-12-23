@@ -21,10 +21,7 @@ the sum of its six streams.
 
 ## What you need
 
-- The first gwmock release after 0.24.0, which reads several streams from one
-  file, with its `gwpy`, `jax` and `deepextractor` extras. It installs
-  gwmock-pop 0.22.0 or later, which draws a population from Zenodo. The file was
-  tested with gwmock-pop 0.22.0, gwmock-signal 0.25.0 and gwmock-noise 0.24.0.
+- gwmock with its `gwpy`, `jax` and `deepextractor` extras.
 - Network access on the first run, or a filled cache. There are no input files
   to prepare: the source catalogues come from Zenodo
   ([21682194](https://zenodo.org/records/21682194),
@@ -40,45 +37,14 @@ gwmock config --get mdc/et_triangle_and_2l --output config.yaml
 
 ## Running it
 
-```bash
-gwmock simulate config.yaml                        # every stream, one after another
-gwmock simulate config.yaml --stream triangle-bbh  # one stream
-```
-
-The whole challenge is a job for a cluster. The binary signals dominate the
-cost: a binary neutron star is in band for hours from 2.5 Hz, so one event can
-take minutes to tens of minutes on one CPU core, and there are about 114,000
-binaries. Run each stream as a job of its own, from one working directory. Such
-an array with Slurm:
-
-```bash
-#!/bin/bash
-#SBATCH --array=0-11
-#SBATCH --cpus-per-task=2
-#SBATCH --mem=32G
-streams=({triangle,2l}-{noise,glitch,bns,bbh,nsbh,burst})
-gwmock simulate config.yaml --stream "${streams[$SLURM_ARRAY_TASK_ID]}"
-```
-
-Run one stream that downloads first (`triangle-nsbh` and `triangle-glitch`), so
-the jobs find the catalogues and glitches in the cache. A stopped stream resumes
-from its last finished frame when the same command is run again.
+The whole challenge is a job for a cluster: there are about 114,000 binaries,
+and a binary neutron star is in band for hours from 2.5 Hz. The guide
+[Generating a Mock Data Challenge](https://leuven-gravity-institute.github.io/gwmock/user-guide/mock-data-challenge/)
+goes through it step by step: a check on a short span, the jobs, merging their
+output and adding the streams up.
 
 The frames go to `output/<design>/<stream>/` and the records of how each was
-made to `metadata/<design>/<stream>/`. The frames are about 134 MB each, 5 TB in
-all.
-
-## Trying a short span
-
-To generate one frame, change three values, and every stream follows:
-
-- `total-duration` to `2048`
-- `end_time` (marked `&end`) to `1419726866`, the start time plus 2048 s
-- optionally, add `rate_multiplier: 0.02` to the `arguments` of each binary
-  population, to draw fewer sources and finish sooner
-
-The population is drawn over the span between `start_time` and `end_time`, so a
-short span has other events than the first frames of the full one.
+made to `metadata/<design>/<stream>/`. All frames together take up to 5.2 TB.
 
 ## Seeds
 
