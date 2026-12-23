@@ -31,6 +31,7 @@ from __future__ import annotations
 import ast
 import functools
 import inspect
+import itertools
 import re
 import textwrap
 from collections.abc import Mapping
@@ -496,36 +497,52 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
+def _run_settings(config: Config) -> dict[str, Any]:
+    return {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+
+
 def segment_starts(config: Config) -> list[float]:
-    """The GPS start of every segment of a stream."""
+    """The GPS start of every segment of a stream, added up as the run does.
+
+    With a duration such as 0.2 s, multiples of it differ from these in the last bits.
+    """
     from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap  # noqa: PLC0415
 
-    settings = {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+    settings = _run_settings(config)
     stride = float(settings.get("duration", 4)) + resolve_segment_gap({}, settings)
-    return [float(settings.get("start_time", 0)) + index * stride for index in range(resolve_max_samples({}, settings))]
+    steps = itertools.repeat(stride, resolve_max_samples({}, settings) - 1)
+    return list(itertools.accumulate(steps, initial=float(settings.get("start_time", 0))))
 
 
 def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:
-    """Whether two file names of one stream are one name in a segment of its run, where both have its times."""
+    """Whether two file names of one stream are one name in a segment of its run.
+
+    Both have the segment's values there. A variable that the configuration gives no value may have any.
+    """
     if not _names_can_coincide(a, b):
         return False
-    settings = {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+    settings = _run_settings(config)
     try:
         duration, starts = float(settings.get("duration", 4)), segment_starts(config)
     except (TypeError, ValueError):
         return True  # refused for its own reason when the run is planned
+    fixed = {key: value for key, value in settings.items() if type(value) in (int, float)}
 
-    def filled_in(name: tuple[str, bool], start: float) -> tuple[str, bool]:
+    def filled_in(name: tuple[str, bool], values: Mapping[str, float]) -> tuple[str, bool]:
+        def shown(match: re.Match[str]) -> str:
+            value = values.get(match.group(1))
+            if value is None:
+                return match.group()
+            return str(int(value) if float(value).is_integer() else value)
+
         text, is_template = name
-        for key, value in (("start_time", start), ("duration", duration)) if is_template else ():
-            shown = str(int(value) if value.is_integer() else value)
-            text = re.sub(rf"\{{\{{\s*{key}\s*\}}\}}", shown, text)
-        return text, is_template
+        return (_TEMPLATE_VARIABLE.sub(shown, text) if is_template else text), is_template
 
-    for start in starts:
-        one, other = filled_in(a, start), filled_in(b, start)
-        fixed = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
-        if one[0] == other[0] if fixed else _names_can_coincide(one, other):
+    for counter, start in enumerate(starts):
+        times = {"counter": counter, "start_time": start, "duration": duration, "end_time": start + duration}
+        one, other = filled_in(a, fixed | times), filled_in(b, fixed | times)
+        known = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
+        if one[0] == other[0] if known else _names_can_coincide(one, other):
             return True
     return False
 

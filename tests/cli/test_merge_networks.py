@@ -15,7 +15,7 @@ import yaml
 from gwmock.cli.merge import merge_command
 from gwmock.cli.simulate import _simulate_impl
 from gwmock.cli.utils.networks import network_strain
-from gwmock.cli.utils.streams import load_network_strain, load_streams
+from gwmock.cli.utils.streams import load_network_strain, load_streams, segment_starts
 
 pytestmark = pytest.mark.requires_gwpy
 
@@ -441,6 +441,8 @@ def test_a_list_in_output_needs_a_name_under_merge(run, key):
         # In the second segment, from 8 s.
         ["by_start/E-{{ start_time }}.gwf", "by_duration/E-{{ duration }}.gwf"],
         ["a/E-{{ start_time }}.gwf", "a/E-{{start_time}}.gwf"],
+        ["a/E-{{ counter }}.gwf", "b/E-2.gwf"],
+        ["a/E-{{ end_time }}.gwf", "b/E-24.gwf"],
         ["E.gwf", "E.gwf"],
     ],
 )
@@ -466,6 +468,9 @@ def test_two_files_of_one_name_are_refused_before_the_run(tmp_path, monkeypatch,
         ["a/E-{{ duration }}.gwf", "b/E-9.gwf"],
         ["a/E-{{ start_time }}.gwf", "b/E-{{ duration }}.gwf"],
         ["a/E-{{ start_time }}.gwf", "b/E-1000000001.gwf"],
+        ["a/E-{{ counter }}.gwf", "b/E-3.gwf"],
+        ["a/E-{{ end_time }}.gwf", "b/E-1000000000.gwf"],
+        ["a/E-{{ sampling_frequency }}.gwf", "b/E-255.gwf"],
     ],
 )
 def test_names_that_no_segment_makes_equal_are_accepted(tmp_path, names):
@@ -473,6 +478,29 @@ def test_names_that_no_segment_makes_equal_are_accepted(tmp_path, names):
     challenge["output"]["file_name"] = names
     (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(challenge))
     assert "pair-burst" in load_streams(tmp_path / "mdc.yaml")
+
+
+def test_segments_of_a_fraction_of_a_second_start_where_the_run_puts_them(tmp_path, monkeypatch):
+    """Added up, 0.2 s after 0.2 s; multiples of it differ in the last bits and would find frames missing."""
+    monkeypatch.chdir(tmp_path)
+    challenge = json.loads(json.dumps(CHALLENGE))
+    del challenge["networks"]["pair"]
+    del challenge["networks"]["single"]["noise"]  # which takes whole seconds only
+    challenge["output"]["file_name"] = challenge["output"]["file_name"].replace(".gwf", ".hdf5")
+    challenge["globals"]["simulator-arguments"] |= {
+        "sampling-frequency": 250,
+        "duration": 0.2,
+        "total-duration": 2.0,
+    }
+    Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
+    _simulate_impl("mdc.yaml")
+    records = sorted(Path("metadata/single/burst").glob("*.metadata.json"))
+    written = sorted(json.loads(record.read_text())["outputs"][0]["t0"] for record in records)
+    config = load_streams(Path("mdc.yaml"))["single-burst"]
+    assert segment_starts(config) == written
+    assert written != [_START + index * 0.2 for index in range(10)]
+    merge_command(config=Path("mdc.yaml"))
+    assert len(list(Path("output/single/strain").glob("*.hdf5"))) == len(written)
 
 
 def test_another_seed_in_the_configuration_is_refused(run):
