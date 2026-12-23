@@ -311,12 +311,12 @@ def _read_network(expansion: _Expansion, name: str, network: dict[str, Any], sou
 
     span = _span(expansion.globals)
     for source in consumed:
-        if source not in sources:
+        if not isinstance(source, str) or source not in sources:
             raise ValueError(
                 f"Network '{name}' consumes the source {source!r}, which is not declared; the sources are "
                 f"{', '.join(sources) or 'none'}."
             )
-        settings = _section(sources[source], f"Source '{source}'", _SOURCE_KEYS)
+        settings = sources[source]
         signal = _section(settings.get("signal"), f"'signal' of source '{source}'")
         if not signal:
             raise ValueError(f"Source '{source}' needs a 'signal' section.")
@@ -361,6 +361,8 @@ def expand_networks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[Compo
     for reserved in (NOISE, GLITCH):
         if reserved in sources:
             raise ValueError(f"A source cannot be named '{reserved}': a network's own stream has that name.")
+    # Every source, also one that no network consumes: a misspelt key is refused before the source is used.
+    sources = {name: _section(settings, f"Source '{name}'", _SOURCE_KEYS) for name, settings in sources.items()}
     expansion = _Expansion(raw)
     used: set[str] = set()
     for name, settings in _named_sections(raw, NETWORKS_KEY).items():

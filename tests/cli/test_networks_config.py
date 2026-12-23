@@ -337,6 +337,8 @@ def _drop(path: str):
         (_set("sources.burst.seed", -3), "seed of sources/burst.*got -3"),
         (_set("globals.simulator-arguments.seed", 1), "the master seed is 'seed' at the top level"),
         (_set("networks.hanford.sources", ["bns"]), "'hanford' consumes the source 'bns'.*sources are burst, bbh"),
+        (_set("networks.hanford.sources", [{"burst": None}]), "'hanford' consumes the source {'burst': None}"),
+        (_set("sources.unused", {"waveform": 1}), r"Source 'unused' has unrecognised key\(s\) waveform"),
         (_set("networks.hanford.sources", "burst"), "'sources' of network 'hanford' must be a list"),
         (_set("networks.hanford.sources", ["burst", "burst"]), "both be the stream 'hanford-burst'"),
         (_set("sources.noise", {}), "cannot be named 'noise'"),
@@ -476,16 +478,19 @@ def test_a_run_equals_the_streams_written_by_hand_and_both_networks_see_the_same
 @pytest.mark.requires_gwpy
 @pytest.mark.integration
 @pytest.mark.slow
-def test_the_parts_of_a_source_add_up_to_its_unsplit_stream(tmp_path, monkeypatch):
+def test_merged_parts_equal_those_of_the_streams_file_and_add_up_to_the_unsplit_stream(tmp_path, monkeypatch):
     whole = _write(tmp_path, "whole", CHALLENGE)
     monkeypatch.chdir(whole.parent)
     _simulate_impl(str(whole), streams=["triangle-burst"])
-    split = _write(tmp_path, "split", CHALLENGE)
-    monkeypatch.chdir(split.parent)
-    for part in ("1/2", "2/2"):
-        _simulate_impl(str(split), streams=["triangle-burst"], part=part)
-    merge_command(parts=Path("metadata/triangle/burst"))
-    unsplit, merged = _strain(whole.parent), _strain(split.parent)
+    split, by_hand = _write(tmp_path, "split", CHALLENGE), _write(tmp_path, "by_hand", _by_hand())
+    for path in (split, by_hand):
+        monkeypatch.chdir(path.parent)
+        for part in ("1/2", "2/2"):
+            _simulate_impl(str(path), streams=["triangle-burst"], part=part)
+        merge_command(parts=Path("metadata/triangle/burst"))
+    unsplit, merged, by_hand_merged = (_strain(path.parent) for path in (whole, split, by_hand))
+    assert merged.keys() == by_hand_merged.keys()
+    assert all(np.array_equal(merged[name], by_hand_merged[name]) for name in merged)
     assert unsplit.keys() == merged.keys()
     for name, values in unsplit.items():
         np.testing.assert_allclose(merged[name], values, rtol=0.0, atol=1e-14 * max(np.abs(values).max(), 1e-300))
