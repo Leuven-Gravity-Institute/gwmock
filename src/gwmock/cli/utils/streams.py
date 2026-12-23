@@ -34,7 +34,7 @@ import inspect
 import itertools
 import re
 import textwrap
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
@@ -497,8 +497,10 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
-def _run_settings(config: Config) -> dict[str, Any]:
-    return {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+def _timing(config: Config) -> dict[str, float]:
+    from gwmock.cli.utils.config_resolution import resolve_timing  # noqa: PLC0415
+
+    return resolve_timing({key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()})
 
 
 def segment_starts(config: Config) -> list[float]:
@@ -506,44 +508,66 @@ def segment_starts(config: Config) -> list[float]:
 
     With a duration such as 0.2 s, multiples of it differ from these in the last bits.
     """
-    from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap  # noqa: PLC0415
+    timing = _timing(config)
+    steps = itertools.repeat(timing["duration"] + timing["segment_gap"], int(timing["max_samples"]) - 1)
+    return list(itertools.accumulate(steps, initial=timing["start_time"]))
 
-    settings = _run_settings(config)
-    stride = float(settings.get("duration", 4)) + resolve_segment_gap({}, settings)
-    steps = itertools.repeat(stride, resolve_max_samples({}, settings) - 1)
-    return list(itertools.accumulate(steps, initial=float(settings.get("start_time", 0))))
+
+#: The template variables whose value in each segment follows from the configuration's timing alone.
+_TIMING_VARIABLES = (
+    "counter",
+    "start_time",
+    "end_time",
+    "duration",
+    "segment_gap",
+    "sampling_frequency",
+    "max_samples",
+    "total_duration",
+    "final_end_time",
+    "analysed_livetime",
+    "segment_sample_count",
+)
+
+
+def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
+    """The text of every timing variable in each segment, from the class that gives a run its own."""
+    from astropy.units import Quantity  # noqa: PLC0415
+
+    from gwmock.cli.utils.template import expand_template_variables  # noqa: PLC0415
+    from gwmock.mixin.time_series import TimeSeriesMixin  # noqa: PLC0415
+    from gwmock.simulator.base import Simulator  # noqa: PLC0415
+
+    class Timing(TimeSeriesMixin, Simulator):
+        """The timing of a run, without what it generates."""
+
+    segment = Timing(**_timing(config))
+    for counter, start in enumerate(segment_starts(config)):
+        segment.counter, segment.start_time = counter, Quantity(start, unit="s")
+        yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}
 
 
 def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     """Whether two file names of one stream are one name in a segment of its run.
 
-    Both have the segment's values there. A variable that the configuration gives no value may have any.
+    Both have the segment's timing there. Any other variable may have any value, which can only refuse too much.
     """
     if not _names_can_coincide(a, b):
         return False
-    settings = _run_settings(config)
-    try:
-        duration, starts = float(settings.get("duration", 4)), segment_starts(config)
-    except (TypeError, ValueError):
-        return True  # refused for its own reason when the run is planned
-    fixed = {key: value for key, value in settings.items() if type(value) in (int, float)}
 
-    def filled_in(name: tuple[str, bool], values: Mapping[str, float]) -> tuple[str, bool]:
-        def shown(match: re.Match[str]) -> str:
-            value = values.get(match.group(1))
-            if value is None:
-                return match.group()
-            return str(int(value) if float(value).is_integer() else value)
-
+    def filled_in(name: tuple[str, bool], values: Mapping[str, str]) -> tuple[str, bool]:
         text, is_template = name
-        return (_TEMPLATE_VARIABLE.sub(shown, text) if is_template else text), is_template
+        if is_template:
+            text = _TEMPLATE_VARIABLE.sub(lambda match: values.get(match.group(1), match.group()), text)
+        return text, is_template
 
-    for counter, start in enumerate(starts):
-        times = {"counter": counter, "start_time": start, "duration": duration, "end_time": start + duration}
-        one, other = filled_in(a, fixed | times), filled_in(b, fixed | times)
-        known = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
-        if one[0] == other[0] if known else _names_can_coincide(one, other):
-            return True
+    try:
+        for values in _values_by_segment(config):
+            one, other = filled_in(a, values), filled_in(b, values)
+            known = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
+            if one[0] == other[0] if known else _names_can_coincide(one, other):
+                return True
+    except (TypeError, ValueError):
+        return True  # timing that no run accepts
     return False
 
 

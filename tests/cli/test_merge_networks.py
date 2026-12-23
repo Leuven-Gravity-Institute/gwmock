@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,13 @@ import numpy as np
 import pytest
 import yaml
 
+from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.merge import merge_command
 from gwmock.cli.simulate import _simulate_impl
+from gwmock.cli.utils import streams as streams_module
 from gwmock.cli.utils.networks import network_strain
 from gwmock.cli.utils.streams import load_network_strain, load_streams, segment_starts
+from gwmock.cli.utils.template import expand_template_variables
 
 pytestmark = pytest.mark.requires_gwpy
 
@@ -478,6 +482,34 @@ def test_names_that_no_segment_makes_equal_are_accepted(tmp_path, names):
     challenge["output"]["file_name"] = names
     (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(challenge))
     assert "pair-burst" in load_streams(tmp_path / "mdc.yaml")
+
+
+def test_a_number_written_as_text_is_compared_as_the_run_writes_it(tmp_path):
+    challenge = json.loads(json.dumps(CHALLENGE))
+    challenge["globals"]["simulator-arguments"] |= {"sampling-frequency": "256", "duration": "8.0"}
+    path = tmp_path / "mdc.yaml"
+    for other, refused in (("255-8", False), ("256-8.0", False), ("256-8", True)):
+        challenge["output"]["file_name"] = [
+            "a/E-{{ sampling_frequency }}-{{ duration }}.gwf",
+            f"b/E-{other}.gwf",
+        ]
+        path.write_text(yaml.safe_dump(challenge))
+        with pytest.raises(ValueError, match="two files of one name") if refused else nullcontext():
+            load_streams(path)
+
+
+@pytest.mark.parametrize("gap", [0, 0.1])
+def test_names_are_compared_with_the_values_a_run_has(tmp_path, gap):
+    challenge = json.loads(json.dumps(CHALLENGE))
+    challenge["globals"]["simulator-arguments"] |= {"segment-gap": gap, "total-duration": 24 + 2 * gap}
+    (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(challenge))
+    config = load_streams(tmp_path / "mdc.yaml")["single-noise"]
+    run = AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+    compared = list(streams_module._values_by_segment(config))
+    assert len(compared) == run.max_samples == 3
+    for values in compared:
+        assert values == {name: expand_template_variables(f"{{{{ {name} }}}}", run) for name in values}
+        run.update_state()
 
 
 def test_segments_of_a_fraction_of_a_second_start_where_the_run_puts_them(tmp_path, monkeypatch):
