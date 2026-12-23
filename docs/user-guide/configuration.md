@@ -1366,11 +1366,38 @@ equal for two streams that inject the same events.
 | `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                                                         |
 | `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                                                         |
 | `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5                                |
+| `merge`                      | Optional: `file_name` and `channel` of the merged strain                                                                                                                              |
 | `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key                                      |
 
 Frames go to `output/<network>/<component>/` and records to
 `metadata/<network>/<component>/`. `output-directory` and `metadata-directory`
 under `globals` replace the first part.
+
+**Merge** the streams into the strain each detector records:
+
+```bash
+gwmock merge --config mdc.yaml
+```
+
+For every network this adds up the parts of split sources, then sums the noise,
+the glitches and the sources into one file per detector and frame, in
+`output/<network>/strain/`. Every file is checked against its record, and a
+network is refused if any of its streams has a frame missing. NaN outside a duty
+cycle's science segments stays NaN, and the merged file also holds the
+state-vector channel. Each merged file has a record that names its sources.
+
+A large run can be merged by a job array: `--part 3/20` merges the third of
+twenty shares of the frames, and `--network triangle` one network.
+
+Merged files are named as in `output`, without the component. To choose the name
+or the channel, add a `merge` section. Both can use `detectors`, `start_time`
+and `duration`:
+
+```yaml
+merge:
+    file_name: E-{{ detectors }}_MDC-{{ start_time }}-{{ duration }}.gwf
+    channel: '{{ detectors }}:STRAIN'
+```
 
 **Check the file** before running it:
 

@@ -131,11 +131,13 @@ class SplitStream:
         count: How many parts the stream was split into.
         frames: For each output file of the unsplit stream, by its path without the part's directories: the
             channels it holds, and the part files that add up to it with the record of each.
+        spans: The start time and duration of each of those output files.
         withholds_record: Whether any part's run was told not to embed its record in its files.
     """
 
     count: int
     frames: dict[Path, tuple[list[str], list[tuple[Path, Path]]]] = field(default_factory=dict)
+    spans: dict[Path, tuple[float, float]] = field(default_factory=dict)
     withholds_record: bool = False
 
     def check_frames(self, segment_files: Mapping[int, Mapping[str, frozenset[Path]]]) -> None:
@@ -306,6 +308,7 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
         expected, sources = split.frames.setdefault(whole, (channels, []))
         if channels != expected:
             raise ValueError(f"{path} holds channels {channels}, and other parts of {whole.name} hold {expected}.")
+        split.spans[whole] = output["t0"], output["duration"]
         sources.append((path, file))
         frames.add(whole)
     detectors = record["signal"]["detector_network"]

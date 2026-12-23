@@ -1,0 +1,314 @@
+"""``gwmock merge --config``: every network's streams added up into the strain its detectors record."""
+
+from __future__ import annotations
+
+import copy
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+
+from gwmock.cli.merge import merge_command
+from gwmock.cli.simulate import _simulate_impl
+from gwmock.cli.utils.networks import network_strain
+from gwmock.cli.utils.streams import load_network_strain, load_streams
+
+pytestmark = pytest.mark.requires_gwpy
+
+_START = 1_000_000_000
+_DURATION = 8
+_SEGMENTS = 3
+
+CHALLENGE: dict[str, Any] = {
+    "seed": 7,
+    "globals": {
+        "simulator-arguments": {
+            "sampling-frequency": 256,
+            "duration": _DURATION,
+            "total-duration": _SEGMENTS * _DURATION,
+            "start-time": _START,
+        },
+    },
+    "output": {
+        "file_name": "E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}-{{ duration }}.gwf",
+        "arguments": {"channel": "{{ detectors }}:RAW"},
+    },
+    "sources": {
+        "burst": {
+            "population": {
+                "backend": "gwmock_pop.simulators:StandardCandleBurstPopulation",
+                "arguments": {
+                    "energy": 1.0e-6,
+                    "components": [
+                        {
+                            "family": {"burst_model": "sine_gaussian", "frequency": 36.0, "quality_factor": 9.0},
+                            "rate_density": 3.0e13,
+                            "max_distance": 5.0,
+                        }
+                    ],
+                },
+            },
+            "signal": {"backend": "burst", "minimum-frequency": 10},
+        },
+    },
+    "networks": {
+        "pair": {
+            "detectors": ["H1", "L1"],
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "duty-cycle": {
+                "mean-uptime": 9.0,
+                "mean-downtime": 4.0,
+                "correlated-downtime-fraction": 0.0,
+                "maintenance": {"strategy": "none"},
+            },
+            "glitches": {
+                "models": [
+                    {
+                        "kind": "scattered_light",
+                        "rate": 1.0,
+                        "amplitude_distribution": {"distribution": "lognormal", "mean": 1e-21, "std": 0.0},
+                        "duration": 2.0,
+                        "peak_frequency": 10.0,
+                    }
+                ]
+            },
+            "sources": ["burst"],
+        },
+        "single": {
+            "detectors": ["V1"],
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "sources": ["burst"],
+        },
+    },
+}
+_PARTS = 2
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory) -> Path:
+    """The streams of ``CHALLENGE``, with the pair's bursts in parts and those of the single detector whole."""
+    root = tmp_path_factory.mktemp("generated")
+    (root / "mdc.yaml").write_text(yaml.safe_dump(CHALLENGE, sort_keys=False))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(root)
+        whole = [name for name in load_streams(Path("mdc.yaml")) if name != "pair-burst"]
+        _simulate_impl("mdc.yaml", streams=whole)
+        for part in range(1, _PARTS + 1):
+            _simulate_impl("mdc.yaml", streams=["pair-burst"], part=f"{part}/{_PARTS}")
+    return root
+
+
+@pytest.fixture
+def run(generated, tmp_path, monkeypatch) -> Path:
+    shutil.copytree(generated, tmp_path / "run")
+    monkeypatch.chdir(tmp_path / "run")
+    return Path("mdc.yaml")
+
+
+def _read(path: Path, channel: str) -> np.ndarray:
+    from gwpy.timeseries import TimeSeries
+
+    return TimeSeries.read(path, channel).value
+
+
+def _strain(network: str) -> dict[str, np.ndarray]:
+    files = sorted(Path("output", network, "strain").glob("*.gwf"))
+    return {file.name: _read(file, f"{file.name[2:4]}:RAW") for file in files}
+
+
+def _names(detectors: list[str], segments=range(_SEGMENTS)) -> list[str]:
+    return sorted(f"E-{d}_STRAIN-{_START + i * _DURATION}-{_DURATION}.gwf" for d in detectors for i in segments)
+
+
+def test_the_strain_is_the_sum_of_the_streams(run):
+    merge_command(config=run)
+    assert list(_strain("pair")) == _names(["H1", "L1"])
+    assert list(_strain("single")) == _names(["V1"])
+    observed = 0
+    for network, components in {"pair": ["noise", "glitch"], "single": ["noise", "burst"]}.items():
+        for name, strain in _strain(network).items():
+            channel = f"{name[2:4]}:RAW"
+            file = name.replace("STRAIN-", "STRAIN_{}-")
+            total = sum(_read(Path("output", network, c, file.format(c.upper())), channel) for c in components)
+            if network == "pair":
+                parts = list(Path("output/pair/burst/parts").rglob(file.format("BURST")))
+                assert parts
+                total = total + sum(_read(part, channel) for part in parts)
+            np.testing.assert_allclose(strain, total, rtol=1e-12, atol=1e-33)
+            observed += np.isfinite(strain).sum()
+    assert observed
+
+
+def test_the_signals_reach_the_merged_strain(run):
+    """The noise is far larger than the bursts, so that the sum above holds them is shown on their own."""
+    raw = yaml.safe_load(run.read_text())
+    noise = {}
+    merge_command(config=run, network=["single"])
+    for name, strain in _strain("single").items():
+        file = Path("output/single/noise", name.replace("STRAIN-", "STRAIN_NOISE-"))
+        noise[name] = strain - _read(file, "V1:RAW")
+    assert raw["networks"]["single"]["sources"] == ["burst"]
+    assert any(np.abs(values).max() > 0 for values in noise.values())
+
+
+def test_a_duty_cycle_stays_in_the_merged_strain(run):
+    merge_command(config=run, network=["pair"])
+    masked = 0
+    for name, strain in _strain("pair").items():
+        noise = _read(Path("output/pair/noise", name.replace("STRAIN-", "STRAIN_NOISE-")), f"{name[2:4]}:RAW")
+        np.testing.assert_array_equal(np.isnan(strain), np.isnan(noise))
+        masked += np.isnan(strain).sum()
+        state = f"{name[2:4]}:STATE_VECTOR"
+        index = (int(name.split("-")[2]) - _START) // _DURATION
+        (vector,) = Path("output/pair").rglob(f"duty-cycle-{name[2:4]}-{index}.hdf5")
+        np.testing.assert_array_equal(_read(Path("output/pair/strain", name), state), _read(vector, state))
+    assert masked
+
+
+def test_the_shares_of_the_frames_equal_the_whole_merge(run):
+    merge_command(config=run)
+    whole = {**_strain("pair"), **_strain("single")}
+    for network in ("pair", "single"):
+        shutil.rmtree(Path("output", network, "strain"))
+    written = []
+    for part in range(1, 5):  # more shares than frames: one of them has nothing to do
+        merge_command(config=run, part=f"{part}/4")
+        now = {*_strain("pair"), *_strain("single")}
+        written.append(len(now) - sum(written))
+    assert sorted(written) == [0, 3, 3, 3]
+    shares = {**_strain("pair"), **_strain("single")}
+    assert shares.keys() == whole.keys()
+    assert all(np.array_equal(shares[name], whole[name], equal_nan=True) for name in whole)
+
+
+def test_parts_are_added_up_once(run):
+    """A second merge leaves the added-up frames alone, unless a part has been made again since."""
+    merge_command(config=run, network=["pair"])
+    frames = sorted(Path("output/pair/burst").glob("*.gwf"))
+    assert len(frames) == 2 * _SEGMENTS
+    before = {file: file.stat().st_mtime_ns for file in frames}
+    merge_command(config=run, network=["pair"], overwrite=True)
+    assert {file: file.stat().st_mtime_ns for file in frames} == before
+
+    record = frames[0].with_suffix(".metadata.yaml")
+    changed = yaml.safe_load(record.read_text())
+    source = next(iter(changed["source_files"].values()))
+    source["file_hashes"] = dict.fromkeys(source["file_hashes"], "sha256:0")
+    record.write_text(yaml.safe_dump(changed))
+    merge_command(config=run, network=["pair"], overwrite=True)
+    assert frames[0].stat().st_mtime_ns > before[frames[0]]
+    assert frames[1].stat().st_mtime_ns == before[frames[1]]
+
+
+def test_each_file_has_a_record_of_its_sources(run):
+    merge_command(config=run, network=["pair"])
+    name = _names(["H1"])[0]
+    record = yaml.safe_load(Path("output/pair/strain", name).with_suffix(".metadata.yaml").read_text())
+    kinds = {Path(source).parent.name for source in record["source_files"]}
+    assert kinds == {"noise", "glitch", "burst", "duty-cycle"}
+    assert list(record["file_hashes"]) == [name]
+
+
+def _remove(pattern: str):
+    def change() -> None:
+        files = sorted(Path().glob(pattern))
+        assert files
+        files[-1].unlink()
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_remove("metadata/pair/noise/*.metadata.json"), r"'pair-noise' of network 'pair' has not finished: 2 frame"),
+        (_remove("metadata/pair/burst/parts/0002-of-0002/*.metadata.json"), "'pair-burst'.*0002-of-0002"),
+        (lambda: shutil.rmtree("metadata/pair/glitch"), "'pair-glitch' has not been run"),
+        (lambda: shutil.rmtree("metadata/pair/burst/parts/0001-of-0002"), "'pair-burst': 1 of 2 parts are missing"),
+        (lambda: shutil.copytree("metadata/single/burst", "metadata/pair/burst", dirs_exist_ok=True), "whole and in"),
+    ],
+)
+def test_an_incomplete_stream_is_refused_before_anything_is_written(run, change, message):
+    change()
+    with pytest.raises(ValueError, match=message):
+        merge_command(config=run, network=["pair"])
+    assert not Path("output/pair/strain").exists()
+    assert not list(Path("output/pair/burst").glob("*.gwf"))
+
+
+def test_a_share_is_refused_while_another_share_s_frames_are_missing(run):
+    _remove("metadata/pair/noise/*.metadata.json")()
+    with pytest.raises(ValueError, match="'pair-noise' of network 'pair' has not finished"):
+        merge_command(config=run, network=["pair"], part=f"1/{_SEGMENTS}")
+
+
+def test_a_file_that_is_not_the_recorded_one_is_refused(run):
+    name = _names(["V1"])[0].replace("STRAIN-", "STRAIN_NOISE-")
+    other = _names(["V1"])[1].replace("STRAIN-", "STRAIN_NOISE-")
+    shutil.copy(Path("output/single/noise", other), Path("output/single/noise", name))
+    with pytest.raises(ValueError, match=f"Hash mismatch for file {name}"):
+        merge_command(config=run, network=["single"])
+    assert not _strain("single")
+
+
+def test_merged_files_are_replaced_only_when_asked(run):
+    merge_command(config=run, network=["single"])
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        merge_command(config=run, network=["single"])
+    merge_command(config=run, network=["single"], overwrite=True)
+
+
+def test_the_name_and_channel_can_be_given(run):
+    raw = yaml.safe_load(run.read_text())
+    raw["merge"] = {"file_name": "{{ detectors }}-DATA-{{ start_time }}.hdf5", "channel": "{{ detectors }}:STRAIN"}
+    run.write_text(yaml.safe_dump(raw))
+    merge_command(config=run, network=["single"])
+    files = sorted(Path("output/single/strain").glob("*.hdf5"))
+    assert [file.name for file in files] == [f"V1-DATA-{_START + i * _DURATION}.hdf5" for i in range(_SEGMENTS)]
+    assert np.isfinite(_read(files[0], "V1:STRAIN")).all()
+
+
+@pytest.mark.parametrize(
+    ("file_name", "expected"),
+    [
+        (
+            "E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}.gwf",
+            "E-{{ detectors }}_STRAIN-{{ start_time }}.gwf",
+        ),
+        ("{{ component }}-{{ detectors }}-{{ start_time }}.gwf", "{{ detectors }}-{{ start_time }}.gwf"),
+        ("{{ detectors }}-{{ start_time }}.gwf", "{{ detectors }}-{{ start_time }}.gwf"),
+    ],
+)
+def test_the_component_is_left_out_of_the_name(file_name, expected):
+    raw = copy.deepcopy(CHALLENGE)
+    raw["output"]["file_name"] = file_name
+    assert network_strain(raw)["pair"].file_name == expected
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"merge": {"name": "x"}}, "'merge' has unrecognised"),
+        ({"merge": {"file_name": "{{ counter }}.gwf"}}, "file_name of the merged strain.*uses counter"),
+    ],
+)
+def test_a_malformed_merge_section_is_refused(tmp_path, change, message):
+    path = tmp_path / "mdc.yaml"
+    path.write_text(yaml.safe_dump({**CHALLENGE, **change}))
+    with pytest.raises(ValueError, match=message):
+        load_network_strain(path)
+
+
+def test_options_that_do_not_go_together_are_refused(run):
+    with pytest.raises(ValueError, match="--config finds the files"):
+        merge_command(config=run, parts=Path("metadata/pair/burst"))
+    with pytest.raises(ValueError, match="go with --config"):
+        merge_command(part="1/2")
+    with pytest.raises(ValueError, match="No network named 'triple'"):
+        merge_command(config=run, network=["triple"])
+    run.write_text(yaml.safe_dump({"globals": {}, "streams": {}}))
+    with pytest.raises(ValueError, match="streams"):
+        merge_command(config=run)

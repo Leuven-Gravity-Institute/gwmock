@@ -43,7 +43,7 @@ from pydantic import ValidationError
 
 from gwmock.cli.duty_cycle import SEGMENTS_FILE, SEGMENTS_XML_FILE
 from gwmock.cli.utils.config import Config
-from gwmock.cli.utils.networks import Component, declares_networks, expand_networks
+from gwmock.cli.utils.networks import Component, NetworkStrain, declares_networks, expand_networks, network_strain
 
 #: The key that marks a multi-stream configuration.
 STREAMS_KEY = "streams"
@@ -737,3 +737,17 @@ def load_streams_and_components(
         return expand_streams(raw), components
     except ValueError as error:
         raise ValueError(f"Configuration validation failed: {error}") from error
+
+
+def load_network_strain(file_name: Path) -> tuple[dict[str, Config], dict[str, NetworkStrain]]:
+    """Read a configuration with ``networks`` into its streams and what each network's merged strain is.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If it is invalid or declares no networks.
+    """
+    streams = load_streams(file_name)
+    raw = yaml.safe_load(file_name.read_text(encoding="utf-8"))
+    if streams is None or not declares_networks(raw):
+        raise ValueError(f"{file_name} declares no 'networks', so it does not say which streams to merge.")
+    return streams, network_strain(raw)
