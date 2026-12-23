@@ -433,15 +433,27 @@ def test_a_list_in_output_needs_a_name_under_merge(run, key):
         merge_command(config=run)
 
 
-def test_files_of_one_name_in_two_directories_are_refused_before_the_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "names",
+    [
+        "{{ detectors }}/E-{{ component }}-{{ start_time }}.gwf",
+        ["a/E-{{ duration }}.gwf", "b/E-8.gwf"],
+        ["by_start/E-{{ start_time }}.gwf", "by_duration/E-{{ duration }}.gwf"],
+        ["a/E-{{ start_time }}.gwf", "a/E-{{start_time}}.gwf"],
+        ["E.gwf", "E.gwf"],
+    ],
+)
+def test_two_files_of_one_name_are_refused_before_the_run(tmp_path, monkeypatch, names):
     """A record holds one hash per file name."""
     monkeypatch.chdir(tmp_path)
     challenge = json.loads(json.dumps(CHALLENGE))
-    challenge["output"]["file_name"] = "{{ detectors }}/E-{{ component }}-{{ start_time }}.gwf"
+    challenge["output"]["file_name"] = names
     Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
-    with pytest.raises(ValueError, match=r"'pair-noise' would write files named .* in two directories"):
+    with pytest.raises(ValueError, match=r"'pair-(noise|burst)' can write two files of one name"):
         load_streams(Path("mdc.yaml"))
     del challenge["networks"]["pair"]
+    if isinstance(names, list):
+        challenge["output"]["file_name"] = names[:1]
     Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
     assert list(load_streams(Path("mdc.yaml"))) == ["single-noise", "single-burst"]
 

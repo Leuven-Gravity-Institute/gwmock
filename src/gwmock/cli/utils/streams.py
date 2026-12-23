@@ -537,15 +537,17 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
                 "Give each stream its own 'metadata-directory'."
             )
         metadata_owner[key] = name
-        named: dict[str, Path] = {}
+        own: list[tuple[Path, tuple[str, bool]]] = []
         for section, directory, file_name, is_template in _output_targets(config):
             resolved, own_name = _written_path(name, directory, file_name, is_template)
-            if named.setdefault(own_name, resolved) != resolved:
-                raise ValueError(
-                    f"Stream '{name}' would write files named {own_name!r} in two directories, {named[own_name]} and "
-                    f"{resolved}. Its records tell files apart by their names, so their hashes could not be checked. "
-                    "Put '{{ detectors }}' in the file's own name as well."
-                )
+            for other_path, other_name in own:
+                if _names_can_coincide(other_name, (own_name, is_template)):
+                    raise ValueError(
+                        f"Stream '{name}' can write two files of one name: {str(other_path)!r} and "
+                        f"{str(directory / file_name)!r}. Its records tell files apart by their names, whatever their "
+                        "directories, so the two could not be checked. Put '{{ detectors }}' in the file's own name."
+                    )
+            own.append((directory / file_name, (own_name, is_template)))
             in_directory = written.setdefault(resolved, [])
             for owner, owner_section, owner_path, owner_name in in_directory:
                 if owner != name and _names_can_coincide(owner_name, (own_name, is_template)):
