@@ -291,6 +291,8 @@ _SIMULATOR = ("config", "globals", "simulator-arguments")
         ("single/noise/*.metadata.json", ("config", "orchestration", "noise", "arguments", "psd_file"), "other"),
         ("single/burst/*.metadata.json", ("config", "orchestration", "signal", "minimum-frequency"), 20.0),
         ("single/burst/*.metadata.json", (*_SIMULATOR, "sampling-frequency"), 512),
+        ("single/burst/*.metadata.json", ("simulator_config", "signal", "minimum-frequency"), 20.0),
+        ("single/noise/*.metadata.json", ("seed",), 999999),
     ],
 )
 def test_a_stream_run_from_other_settings_is_refused(run, pattern, place, value):
@@ -298,6 +300,74 @@ def test_a_stream_run_from_other_settings_is_refused(run, pattern, place, value)
     stream, setting = pattern.split("/")[1], place[-1]
     with pytest.raises(ValueError, match=rf"'single-{stream}' was run from another configuration.*{setting}'"):
         merge_command(config=run, network=["single"])
+    assert not Path("output/single/strain").exists()
+
+
+@pytest.fixture(scope="module")
+def with_paths(tmp_path_factory) -> Path:
+    """The single detector's streams, run with settings that name paths and one that is a template."""
+    root = tmp_path_factory.mktemp("paths")
+    challenge = json.loads(json.dumps(CHALLENGE))
+    del challenge["networks"]["pair"]
+    challenge["globals"]["simulator-arguments"] |= {
+        "home": "~/data/file.txt",
+        "outside": "/elsewhere/data/file.txt",
+        "inside": str(root / "data" / "file.txt"),
+        "note": "made with ~/data/file.txt",
+        "template": "{{ detectors }}.txt",
+    }
+    (root / "mdc.yaml").write_text(yaml.safe_dump(challenge, sort_keys=False))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(root)
+        _simulate_impl("mdc.yaml")
+    return root
+
+
+@pytest.fixture(params=["private details there", "private details gone"])
+def paths(with_paths, request, monkeypatch) -> bool:
+    """In a run whose settings name paths; whether its records have the shortened ones only."""
+    monkeypatch.chdir(with_paths)
+    shutil.rmtree("output/single/strain", ignore_errors=True)
+    private = sorted(Path("metadata").rglob("*private*"))
+    assert private
+    gone = request.param.endswith("gone")
+    if gone:
+        for file in private:
+            file.rename(f"{file}.away")
+    yield gone
+    if gone:
+        for file in private:
+            Path(f"{file}.away").rename(file)
+
+
+def test_a_run_whose_settings_name_paths_is_merged(paths):
+    merge_command(config=Path("mdc.yaml"))
+    assert list(_strain("single")) == _names(["V1"])
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "told_when_shortened"),
+    [
+        ("home", "~/data/other.txt", True),
+        ("outside", "/elsewhere/data/other.txt", True),
+        ("inside", "/another/data/file.txt", True),
+        ("template", "{{ start_time }}.txt", True),
+        ("template", "V1.txt", True),
+        ("home", "~/other/file.txt", False),
+        ("outside", "/another/data/file.txt", False),
+    ],
+)
+def test_a_changed_path_or_template_is_refused(paths, tmp_path, setting, value, told_when_shortened):
+    """Unless the record holds only the file name, which stays the same."""
+    challenge = yaml.safe_load(Path("mdc.yaml").read_text())
+    challenge["globals"]["simulator-arguments"][setting] = value
+    changed = tmp_path / "changed.yaml"
+    changed.write_text(yaml.safe_dump(challenge, sort_keys=False))
+    if paths and not told_when_shortened:
+        merge_command(config=changed)
+        return
+    with pytest.raises(ValueError, match=f"run from another configuration.*{setting}'"):
+        merge_command(config=changed)
     assert not Path("output/single/strain").exists()
 
 

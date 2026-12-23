@@ -1384,9 +1384,12 @@ the glitches and the sources into one file per detector and frame, in
 `output/<network>/strain/`. Before a network's first file is written, all its
 streams are checked: a stream with a frame or a state vector missing, a stream
 run from other settings than this file's, and a file that differs from its
-record are refused, naming the stream or the file. NaN outside a duty cycle's
-science segments stays NaN, and the merged file also holds the state-vector
-channel. Each merged file has a record that names its sources.
+record are refused, naming the stream or the file. Of a path outside the working
+directory, a record
+[without its private details](metadata.md#shareable-and-private-metadata) holds
+the file name only, so another directory is not noticed there. NaN outside a
+duty cycle's science segments stays NaN, and the merged file also holds the
+state-vector channel. Each merged file has a record that names its sources.
 
 A large run can be merged by a job array: `--part 3/20` merges the third of
 twenty shares of the frames, and `--network triangle` one network.

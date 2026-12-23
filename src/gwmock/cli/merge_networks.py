@@ -10,7 +10,7 @@ and sources into one file per detector and frame, with nothing named on the comm
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -232,51 +232,69 @@ def _difference(given: Any, recorded: Any, where: str = "") -> str | None:
     if isinstance(given, list) and isinstance(recorded, list) and len(given) == len(recorded):
         pairs = enumerate(zip(given, recorded, strict=True))
         return next((found for i, (a, b) in pairs if (found := _difference(a, b, f"{where}.{i}"))), None)
-    if given == recorded or (isinstance(given, str) and _reads_as(given, recorded)):
-        return None
+    if given == recorded or (isinstance(given, str) and "{{" in given and "{{" not in str(recorded)):
+        return None  # filled in; a record holds the template as well, which is compared first
     return where
 
 
-def _reads_as(given: str, recorded: Any) -> bool:
-    """Whether a record may hold *recorded* for *given*: a template filled in, or an absolute path cut short."""
-    if "{{" in given:
-        return True
-    return isinstance(recorded, str) and Path(given).is_absolute() and Path(given).match(recorded)
+def _recorded_settings(record: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """The settings a record was made from: as the configuration wrote them, then with their templates filled in.
 
-
-def _check_configuration(stream: str, config: Config, records: Iterable[Mapping[str, Any]]) -> None:
-    """Refuse a stream whose records were made from other settings than the configuration gives it."""
+    Both read as this version reads them, so a default the record's version did not write is no difference.
+    """
     from gwmock.cli.utils.config import OrchestrationConfig
 
-    given = _settings(config.model_dump(mode="json", by_alias=True, exclude_none=True))
-    seen: list[dict[str, Any]] = []
-    for record in records:
-        recorded = _settings(record.get("config") or {})
-        if recorded in seen:
+    written = {"globals": record.get("globals_config"), "orchestration": record.get("simulator_config")}
+    for config in (written, record.get("config") or {}):
+        if not config.get("orchestration"):
             continue
-        seen.append(recorded)
         try:
-            # Read as this version reads it, so a default the record's version did not write is no difference.
-            read = OrchestrationConfig.model_validate(recorded["orchestration"])
+            read = OrchestrationConfig.model_validate(config["orchestration"])
         except ValueError:
-            read = None
-        if read is not None:
-            recorded = _settings(
-                {
-                    "globals": {"simulator-arguments": recorded["simulator-arguments"]},
-                    "orchestration": read.model_dump(mode="json", by_alias=True, exclude_none=True),
-                }
-            )
-        if where := _difference(given, recorded):
+            yield _settings(config)
+            continue
+        yield _settings({**config, "orchestration": read.model_dump(mode="json", by_alias=True, exclude_none=True)})
+
+
+def _check_configuration(stream: str, config: Config, records: Iterable[tuple[Mapping[str, Any], bool]]) -> None:
+    """Refuse a stream whose records were made from other settings than the configuration gives it.
+
+    Each record comes with whether its paths are the shortened ones, its private details being elsewhere. Those are
+    compared with the configuration's paths shortened by the same rule, which cannot tell two files of one name
+    outside the working directory apart.
+    """
+    from gwmock.cli.utils.metadata import split_metadata_record
+
+    payload = config.model_dump(mode="json", by_alias=True, exclude_none=True)
+    base = Path(config.globals.working_directory or ".").absolute()
+    short = split_metadata_record({"config": payload}, base_directory=base, record_file_name="").shareable["config"]
+    given = {False: _settings(payload), True: _settings(short)}
+    seed = ((given[False]["orchestration"].get("noise") or {}).get("arguments") or {}).get("seed")
+    seen: list[tuple[bool, dict[str, Any]]] = []
+    for record, shortened in records:
+        where = "seed" if None not in (seed, record.get("seed")) and record["seed"] != seed else None
+        for recorded in _recorded_settings(record):
+            if where is None and (shortened, recorded) not in seen:
+                where = _difference(given[shortened], recorded)
+                seen.append((shortened, recorded))
+        if where:
             raise ValueError(
                 f"Stream '{stream}' was run from another configuration: its records have another '{where}'. Merge it "
                 "with the file it was run from, or run it again. Nothing was merged for this network."
             )
 
 
+def _complete_record(file: Path) -> tuple[dict[str, Any], bool]:
+    """A record with its private details where they are there, and whether its paths are the shortened ones."""
+    from gwmock.cli.utils.metadata import load_private_metadata, with_private_details
+
+    record = json.loads(file.read_text(encoding="utf-8"))
+    shortened = bool(record.get("private_metadata")) and load_private_metadata(file, record) is None
+    return with_private_details(file, record), shortened
+
+
 def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitStream | None]:
     """The files of one stream, those of a split stream as they are once its parts are added up."""
-    from gwmock.cli.utils.metadata import with_private_details
     from gwmock.cli.utils.parts import PARTS_DIRECTORY, load_split_stream
 
     directory = Path(config.globals.working_directory or ".") / (config.globals.metadata_directory or "metadata")
@@ -293,17 +311,16 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
             raise ValueError(f"Stream '{stream}': {error}") from error
         # The parts have been compared with each other, so one record speaks for all.
         first = next(record for _, sources in split.frames.values() for _, record in sources)
-        document = with_private_details(first, json.loads(first.read_text(encoding="utf-8")))
-        _check_configuration(stream, config, [document])
+        _check_configuration(stream, config, [_complete_record(first)])
         return [
             _Output(whole, whole.with_suffix(".metadata.yaml"), "signal", _only(whole, channels), *split.spans[whole])
             for whole, (channels, _) in split.frames.items()
         ], split
     if not records:
         raise ValueError(f"Stream '{stream}' has not been run: {directory} holds no record. Nothing was merged.")
-    documents = {file: with_private_details(file, json.loads(file.read_text(encoding="utf-8"))) for file in records}
+    documents = {file: _complete_record(file) for file in records}
     _check_configuration(stream, config, documents.values())
-    return [output for file, document in documents.items() for output in _record_outputs(file, document)], None
+    return [output for file, (document, _) in documents.items() for output in _record_outputs(file, document)], None
 
 
 def _only(path: Path, channels: list[str]) -> str:
