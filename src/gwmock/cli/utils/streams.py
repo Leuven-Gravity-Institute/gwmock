@@ -496,6 +496,40 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
+def segment_starts(config: Config) -> list[float]:
+    """The GPS start of every segment of a stream."""
+    from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap  # noqa: PLC0415
+
+    settings = {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+    stride = float(settings.get("duration", 4)) + resolve_segment_gap({}, settings)
+    return [float(settings.get("start_time", 0)) + index * stride for index in range(resolve_max_samples({}, settings))]
+
+
+def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether two file names of one stream are one name in a segment of its run, where both have its times."""
+    if not _names_can_coincide(a, b):
+        return False
+    settings = {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
+    try:
+        duration, starts = float(settings.get("duration", 4)), segment_starts(config)
+    except (TypeError, ValueError):
+        return True  # refused for its own reason when the run is planned
+
+    def filled_in(name: tuple[str, bool], start: float) -> tuple[str, bool]:
+        text, is_template = name
+        for key, value in (("start_time", start), ("duration", duration)) if is_template else ():
+            shown = str(int(value) if value.is_integer() else value)
+            text = re.sub(rf"\{{\{{\s*{key}\s*\}}\}}", shown, text)
+        return text, is_template
+
+    for start in starts:
+        one, other = filled_in(a, start), filled_in(b, start)
+        fixed = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
+        if one[0] == other[0] if fixed else _names_can_coincide(one, other):
+            return True
+    return False
+
+
 def _written_path(stream: str, directory: Path, file_name: str, is_template: bool) -> tuple[Path, str]:
     """The directory a file name lands in, resolved, and the name within it.
 
@@ -541,9 +575,9 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
         for section, directory, file_name, is_template in _output_targets(config):
             resolved, own_name = _written_path(name, directory, file_name, is_template)
             for other_path, other_name in own:
-                if _names_can_coincide(other_name, (own_name, is_template)):
+                if _coincide_in_a_segment(config, other_name, (own_name, is_template)):
                     raise ValueError(
-                        f"Stream '{name}' can write two files of one name: {str(other_path)!r} and "
+                        f"Stream '{name}' would write two files of one name: {str(other_path)!r} and "
                         f"{str(directory / file_name)!r}. Its records tell files apart by their names, whatever their "
                         "directories, so the two could not be checked. Put '{{ detectors }}' in the file's own name."
                     )

@@ -82,7 +82,7 @@ def merge_networks(
         FileExistsError: If a merged file exists and *overwrite* is off.
     """
     from gwmock.cli.utils.parts import parse_part
-    from gwmock.cli.utils.streams import load_network_strain
+    from gwmock.cli.utils.streams import load_network_strain, segment_starts
 
     streams, strains = load_network_strain(config)
     unknown = [name for name in networks or [] if name not in strains]
@@ -92,21 +92,12 @@ def merge_networks(
     for name, strain in strains.items():
         if networks and name not in networks:
             continue
-        segments = _segments(streams[strain.streams[0]])
+        segments = segment_starts(streams[strain.streams[0]])
         chosen = segments
         if share is not None:
             low, high = ((share.index - 1 + shift) * len(segments) // share.count for shift in (0, 1))
             chosen = segments[low:high]
         _merge_network(name, strain, streams, segments, set(chosen), overwrite=overwrite, options=options)
-
-
-def _segments(config: Config) -> list[float]:
-    """The start times of the run's frames. Every stream of a file shares them."""
-    from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap
-
-    settings = {key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()}
-    stride = float(settings.get("duration", 4)) + resolve_segment_gap({}, settings)
-    return [float(settings.get("start_time", 0)) + index * stride for index in range(resolve_max_samples({}, settings))]
 
 
 def _merge_network(

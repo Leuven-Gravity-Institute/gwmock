@@ -438,6 +438,7 @@ def test_a_list_in_output_needs_a_name_under_merge(run, key):
     [
         "{{ detectors }}/E-{{ component }}-{{ start_time }}.gwf",
         ["a/E-{{ duration }}.gwf", "b/E-8.gwf"],
+        # In the second segment, from 8 s.
         ["by_start/E-{{ start_time }}.gwf", "by_duration/E-{{ duration }}.gwf"],
         ["a/E-{{ start_time }}.gwf", "a/E-{{start_time}}.gwf"],
         ["E.gwf", "E.gwf"],
@@ -448,14 +449,30 @@ def test_two_files_of_one_name_are_refused_before_the_run(tmp_path, monkeypatch,
     monkeypatch.chdir(tmp_path)
     challenge = json.loads(json.dumps(CHALLENGE))
     challenge["output"]["file_name"] = names
+    challenge["globals"]["simulator-arguments"]["start-time"] = 0
     Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
-    with pytest.raises(ValueError, match=r"'pair-(noise|burst)' can write two files of one name"):
+    with pytest.raises(ValueError, match=r"'pair-(noise|burst)' would write two files of one name"):
         load_streams(Path("mdc.yaml"))
     del challenge["networks"]["pair"]
     if isinstance(names, list):
         challenge["output"]["file_name"] = names[:1]
     Path("mdc.yaml").write_text(yaml.safe_dump(challenge))
     assert list(load_streams(Path("mdc.yaml"))) == ["single-noise", "single-burst"]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["a/E-{{ duration }}.gwf", "b/E-9.gwf"],
+        ["a/E-{{ start_time }}.gwf", "b/E-{{ duration }}.gwf"],
+        ["a/E-{{ start_time }}.gwf", "b/E-1000000001.gwf"],
+    ],
+)
+def test_names_that_no_segment_makes_equal_are_accepted(tmp_path, names):
+    challenge = json.loads(json.dumps(CHALLENGE))
+    challenge["output"]["file_name"] = names
+    (tmp_path / "mdc.yaml").write_text(yaml.safe_dump(challenge))
+    assert "pair-burst" in load_streams(tmp_path / "mdc.yaml")
 
 
 def test_another_seed_in_the_configuration_is_refused(run):
