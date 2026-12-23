@@ -35,54 +35,71 @@ uv pip install "gwmock[gwpy,jax,deepextractor]"
 gwmock config --get mdc/et_triangle_and_2l --output mdc.yaml
 ```
 
-The file declares twelve
-[streams](configuration.md#several-streams-in-one-file), six for each detector
-design:
+The file has three parts to edit:
 
-| Stream                         | Content                            |
-| ------------------------------ | ---------------------------------- |
-| `triangle-noise`, `2l-noise`   | Gaussian noise                     |
-| `triangle-glitch`, `2l-glitch` | Glitches                           |
-| `triangle-bns`, `2l-bns`       | Binary neutron stars               |
-| `triangle-bbh`, `2l-bbh`       | Binary black holes                 |
-| `triangle-nsbh`, `2l-nsbh`     | Neutron star + black hole binaries |
-| `triangle-burst`, `2l-burst`   | Sine-Gaussian bursts               |
+- **The run:** one master `seed`, and the span, frame length and sampling
+  frequency under `globals`.
+- **`sources`:** each class of source once, with its population and its signals.
+- **`networks`:** each detector network, with its noise, its glitches and the
+  sources it consumes.
 
-The parts of the file you are most likely to change:
+```yaml
+seed: 20250101
 
-- **Span and sampling.** `sampling-frequency`, `duration` (the length of a
-  frame), `total-duration` and `start-time`, under the shared `globals`. The
-  populations have a span of their own, `start_time` and `end_time`: keep it
-  equal to the span of the data. In the example these are written once, at the
-  markers `&start` and `&end`.
-- **Detectors and sensitivity.** `detectors` in every stream, and `psd_file` in
-  the noise and glitch streams.
+sources:
+    bns: # also bbh, nsbh and burst
+        population: { ... }
+        signal: { ... }
+
+networks:
+    triangle: # also 2l
+        detectors: [ET-Triangle-EMR]
+        noise: { ... }
+        glitches: { ... }
+        sources: [bns, bbh, nsbh, burst]
+```
+
+gwmock generates one stream of frames for each network's noise, glitches and
+sources, such as `triangle-noise`, `triangle-glitch` and `triangle-bns`: twelve
+in this file. Both networks see the same events. See
+[Sources and networks](configuration.md#sources-and-networks) for every setting.
+
+What you are most likely to change:
+
+- **Seed.** Every other seed is derived from the master seed. The one in the
+  example is public, so anyone can work out its sources. For a challenge whose
+  answer must stay unknown, choose your own and keep it private.
+- **Span and sampling.** `start-time`, `total-duration`, `duration` (the length
+  of a frame) and `sampling-frequency`. The populations follow the span.
+- **Networks.** `detectors`, and the `psd_file` of the noise and glitches. To
+  leave a source out of a network, take it off the network's list.
 - **Sources.** The `catalogues` of each population, named by Zenodo DOI, file
   and SHA-256. gwmock downloads and checks them, so there are no population
   files to prepare. See the
   [gwmock-pop documentation](https://leuven-gravity-institute.github.io/gwmock-pop/user_guide/published_populations/#in-a-gwmock-configuration).
-- **Signals.** `waveform-model`, `minimum-frequency` and `effects`. A lower
+- **Signals.** `waveform-model` and `minimum-frequency`. A lower
   `minimum-frequency` makes the signals longer and the run more expensive.
-- **Seeds.** The seeds in the example are public, so anyone can work out its
-  sources. For a challenge whose answer must stay unknown, choose your own and
-  keep them private. The binary streams must share one seed, one span and one
-  list of catalogues, because each keeps its own classes from the same draw.
 
 ## 2. Check it on a short span
 
-Check that the whole file is valid. This generates nothing:
+Check the whole file. This generates no data:
 
 ```bash
 gwmock simulate mdc.yaml --dry-run
 ```
 
+It lists every component with its seed and, for a source, its number of events:
+
+```text
+sources/bns: seed 8595575583320765875 (derived), 29496 events, for triangle-bns, 2l-bns
+```
+
 Then generate two frames. Copy `mdc.yaml` to `short.yaml` and change:
 
 - `total-duration` to `4096`
-- the value at `&end` to `1419728914`, the start time plus 4096 s
 - the `arguments` of the binary populations: add `rate_multiplier: 0.05`, so
   that there are only a few sources
-- `minimum-frequency` to `20` in the binary streams, so that their signals are
+- `minimum-frequency` to `20` in the binary sources, so that their signals are
   short
 
 ```bash
@@ -90,21 +107,20 @@ mkdir short && cd short
 gwmock simulate ../short.yaml --stream triangle-noise --stream triangle-bbh
 ```
 
-The first run downloads what a stream needs: the source catalogues for the
-binary streams, and a 2.3 GB glitch dataset for the glitch streams. The files
-are kept in a cache in your home directory. **Run one binary stream and one
-glitch stream here before you submit**, so that the jobs find the files there.
-Compute nodes often have no network access.
+The dry run downloads the source catalogues, and the first glitch stream a 2.3
+GB glitch dataset. The files are kept in a cache in your home directory. **Run
+the dry run and one glitch stream before you submit**, so that the jobs find the
+files there. Compute nodes often have no network access.
 
 ## 3. Describe the jobs
 
-Add a `batch` section at the top level of `mdc.yaml`, above `streams`. It
-applies to every stream:
+Add a `batch` section at the top level of `mdc.yaml`. It applies to every
+stream:
 
 === "Slurm"
 
     ```yaml
-    batch: &batch
+    batch:
         scheduler: slurm
         job-name: mdc
         resources:
@@ -120,7 +136,7 @@ applies to every stream:
 === "HTCondor"
 
     ```yaml
-    batch: &batch
+    batch:
         scheduler: htcondor
         job-name: mdc
         resources:
@@ -131,25 +147,23 @@ applies to every stream:
             - source ~/venvs/gwmock/bin/activate
     ```
 
-This gives one job per stream. The binary streams hold most of the work, and one
-job is too slow for them. Split each of the six into parts, which run as a job
-array:
+This gives one job per stream. The binary sources hold most of the work, and one
+job is too slow for them. Split `bns`, `bbh` and `nsbh` into parts, which run as
+a job array:
 
 ```yaml
-streams:
-    triangle-bns:
+sources:
+    bns:
         batch:
-            <<: *batch
             chunks:
                 enabled: true
                 n-chunks: 400
-        # globals and orchestration as before
+        # population and signal as before
 ```
 
-A stream's own `batch` section replaces the shared one, so `<<: *batch` copies
-the shared settings into it. The parts share the stream's _events_: part 3 of
-400 generates the third block of consecutive events, over all the frames they
-reach.
+A source's `batch` section is merged over the shared one and applies in every
+network. The parts share the source's _events_: part 3 of 400 generates the
+third block of consecutive events, over all the frames they reach.
 
 Noise, glitch and burst streams each run as one job. Noise and glitches cannot
 be split, because the noise continues from one frame to the next. See
@@ -210,19 +224,20 @@ stopped before the change is refused when it resumes. See
 When every part of a stream has finished, add them up:
 
 ```bash
-gwmock merge --parts metadata/triangle-emr/bns
+gwmock merge --parts metadata/triangle/bns
 ```
 
-Do this for each of the six split streams. The command is refused, before it
-writes anything, if a part is missing or unfinished. The merged frames are the
-ones the stream would have written as one job, in the same place.
+Do this for each split source in each network, six times in all. The command is
+refused, before it writes anything, if a part is missing or unfinished. The
+merged frames are the ones the stream would have written as one job, in the same
+place.
 
 Each design now has these frames:
 
 ```text
-output/triangle-emr/noise/E-ET1_EMR_STRAIN_NOISE-1419724818-2048.gwf
-output/triangle-emr/glitch/E-ET1_EMR_STRAIN_GLITCH-1419724818-2048.gwf
-output/triangle-emr/signal-bns/E-ET1_EMR_STRAIN_BNS-1419724818-2048.gwf
+output/triangle/noise/E-ET1_EMR_STRAIN_NOISE-1419724818-2048.gwf
+output/triangle/glitch/E-ET1_EMR_STRAIN_GLITCH-1419724818-2048.gwf
+output/triangle/bns/E-ET1_EMR_STRAIN_BNS-1419724818-2048.gwf
 ...
 ```
 
@@ -231,8 +246,8 @@ output/triangle-emr/signal-bns/E-ET1_EMR_STRAIN_BNS-1419724818-2048.gwf
 Check each stream's files against the hashes in its records:
 
 ```bash
-gwmock validate output/triangle-emr/noise --metadata-paths metadata/triangle-emr/noise
-gwmock validate output/triangle-emr/signal-bns --metadata-paths metadata/triangle-emr/bns
+gwmock validate output/triangle/noise --metadata-paths metadata/triangle/noise
+gwmock validate output/triangle/bns --metadata-paths metadata/triangle/bns
 ```
 
 After that, the `parts` directories of the split streams can be deleted.
@@ -251,19 +266,19 @@ set -euo pipefail
 index=$1
 start=1419724818 # start-time
 duration=2048    # duration
-output=output/triangle-emr
-metadata=metadata/triangle-emr
+output=output/triangle
+metadata=metadata/triangle
 
 t0=$((start + index * duration))
 mkdir -p strain
 for detector in ET1_EMR ET2_EMR ET3_EMR; do
     files=()
     records=()
-    for directory in noise glitch signal-bns signal-bbh signal-nsbh signal-burst; do
-        file=$(ls "$output/$directory/E-${detector}_STRAIN_"*"-$t0-$duration.gwf")
+    for component in noise glitch bns bbh nsbh burst; do
+        file=$(ls "$output/$component/E-${detector}_STRAIN_"*"-$t0-$duration.gwf")
         record="${file%.gwf}.metadata.yaml" # a split stream, after 'gwmock merge --parts'
         if [ ! -e "$record" ]; then
-            record="$metadata/${directory#signal-}/orchestration-$index.metadata.json"
+            record="$metadata/$component/orchestration-$index.metadata.json"
         fi
         files+=("$file")
         records+=(--metadata "$record")
@@ -281,13 +296,13 @@ seq 0 1299 | xargs -P 8 -n 1 bash combine.sh
 ```
 
 The combined frames are in `strain/`, each with a record that names its sources.
-For the other design, change the paths to `2l-misaligned`, the detectors to
-those of its frames, and `strain` to another directory.
+For the other design, change the paths to `2l`, the detectors to those of its
+frames, and `strain` to another directory.
 
 ## 9. Release
 
 - **A blind challenge:** put only the frames to publish in a release directory,
-  and seal the configuration, the seeds and the records until the reveal. See
+  and seal the configuration and the records until the reveal. See
   [Releasing Blind Data](blind-release.md). The names of the separate signal
   frames, and the frames themselves, give the answer away: publish the combined
   strain only.

@@ -53,11 +53,8 @@ def test_the_populations_cover_the_span(streams):
         assert population.arguments["end_time"] == span["start-time"] + span["total-duration"], name
 
 
-def test_the_binary_streams_split_one_draw(streams):
-    """One seed and one catalogue list for all three, each class kept by exactly one stream."""
-    draws = {
-        signal: streams[f"triangle-{signal}"].orchestration.population.arguments for signal in ("bns", "bbh", "nsbh")
-    }
-    shared = [{key: value for key, value in draw.items() if key != "classes"} for draw in draws.values()]
-    assert shared[0] == shared[1] == shared[2]
-    assert [draw["classes"] for draw in draws.values()] == [["BNS"], ["BBH", "PBH"], ["NSBH"]]
+def test_each_source_has_a_seed_and_catalogues_of_its_own(streams):
+    draws = [streams[f"triangle-{signal}"].orchestration.population.arguments for signal in ("bns", "bbh", "nsbh")]
+    assert len({draw["seed"] for draw in draws}) == len(draws)
+    files = [entry["file"] for draw in draws for entry in draw["catalogues"]]
+    assert len(files) == len(set(files)) == 5

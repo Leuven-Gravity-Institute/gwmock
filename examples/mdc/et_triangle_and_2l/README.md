@@ -4,7 +4,8 @@
 frames of 2048 s (about 31 days) from GPS 1419724818 (2025-01-01 00:00 UTC),
 sampled at 8192 Hz, with signals generated from 2.5 Hz.
 
-There are two detector designs, each with six streams:
+The file describes each source once, and two detector networks that consume
+them. gwmock generates six streams for each network:
 
 | Stream   | `triangle-…` (10 km triangle, `ET-Triangle-EMR`) and `2l-…` (two 15 km L, `ET-2L-Misaligned`)           |
 | -------- | ------------------------------------------------------------------------------------------------------- |
@@ -43,24 +44,13 @@ and a binary neutron star is in band for hours from 2.5 Hz. The guide
 goes through it step by step: a check on a short span, the jobs, merging their
 output and adding the streams up.
 
-The frames go to `output/<design>/<stream>/` and the records of how each was
-made to `metadata/<design>/<stream>/`. All frames together take up to 5.2 TB.
+The frames go to `output/<network>/<stream>/` and the records of how each was
+made to `metadata/<network>/<stream>/`. All frames together take up to 5.2 TB.
 
-## Seeds
+## Seed
 
-The seeds in the file are examples, and so is the data they give: anyone with
-this file can work out every source. For a challenge whose answer must stay
-unknown, choose seeds of your own and keep them private (see
-[Blind releases](../../../docs/user-guide/blind-release.md)).
-
-| Seed | Used by                                                             |
-| ---- | ------------------------------------------------------------------- |
-| 1101 | the binaries, one draw for all three binary streams of both designs |
-| 1102 | the bursts of both designs                                          |
-| 1103 | `triangle-noise`                                                    |
-| 1104 | `triangle-glitch`                                                   |
-| 2103 | `2l-noise`                                                          |
-| 2104 | `2l-glitch`                                                         |
-
-The binary streams must keep one seed, one span and one list of catalogues
-between them: each keeps its own classes from the same draw.
+Every seed is derived from the master seed at the top of the file. The one in
+the file is an example, and so is the data it gives: anyone with this file can
+work out every source. For a challenge whose answer must stay unknown, choose
+one of your own and keep it private (see
+[Releasing Blind Data](https://leuven-gravity-institute.github.io/gwmock/user-guide/blind-release/)).

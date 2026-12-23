@@ -1,472 +1,231 @@
-# A one-month Einstein Telescope mock data challenge, every stream in one file.
+# A one-month Einstein Telescope mock data challenge in one file.
 #
-# Two detector designs, six streams each: Gaussian noise, glitches, and the binary-neutron-star,
-# binary-black-hole, black-hole + neutron-star and burst signals. Each stream is written to frames of
-# its own, so they can be analysed apart or added up. How to run it, and what it costs:
-# examples/mdc/et_triangle_and_2l/README.md in the gwmock repository.
-#
-#   gwmock simulate config.yaml                          # every stream, one after another
-#   gwmock simulate config.yaml --stream triangle-bbh    # one stream, such as one job of a cluster
-#
-# The seeds are examples. A challenge whose truth must stay unknown needs seeds of its own.
-#
-# `&name` marks a value and `*name` repeats it. The streams of one source class share their sources,
-# so both designs see the same events.
+# Every seed is derived from this one. It is an example: a challenge whose sources must stay unknown needs a master
+# seed of its own, kept private.
+seed: 20250101
+
 globals:
     simulator-arguments:
         sampling-frequency: 8192
         duration: 2048
         total-duration: 2662400 # 1300 frames of 2048 s
         start-time: 1419724818 # 2025-01-01 00:00:00 UTC
-    working-directory: .
 
-streams:
+output:
+    file_name:
+        E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}-{{ duration
+        }}.gwf
+    arguments:
+        channel: '{{ detectors }}:RAW_STRAIN'
+
+# Each source is described once. Every network that lists it below sees the same events.
+sources:
+    bns:
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: bns
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BNSs.hdf5
+                      sha256: 643c30e213ef1e63df5f685719fcc4c3fcd2c876cedd64ad7c2b59e75e65895b
+        signal:
+            waveform-model: IMRPhenomXP_NRTidalv3
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    # Pop I/II and Pop III black holes, and primordial black holes.
+    bbh:
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: bbh
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BBHs.h5
+                      sha256: ee830ee8212f3c7109d2a08f52ffca58e6cd66ffd7fd5a06764009ee32d6d5fd
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BBHs_from_POP3.hdf5
+                      sha256: 9bc491430b29f0f64512f9117c40c291d36750a14eb2961718a21f8a78038074
+                    - doi: 10.5281/zenodo.25008073
+                      file: PBHs_rate_x0.43.h5
+                      sha256: 846be86cab9e9289f8fb5ec0ce0050f1c0de81bda8e2d9be8ae66ae17e184431
+        signal:
+            waveform-model: IMRPhenomXPHM
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            # The model on its full frequency grid, so the waveform does not depend on the buffer length.
+            waveform-options:
+                PhenomXPHMThresholdMband: 0
+                PhenomXHMThresholdMband: 0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    nsbh:
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: nsbh
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    - doi: 10.5281/zenodo.24127546
+                      file: nsbh_iorio2023_F_alpha1.h5
+                      sha256: 91057e685e5298a9f3b5d5611d41f414e9e10fc25d50f777b285b0afd23c50ac
+        signal:
+            waveform-model: IMRPhenomNSBH
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    # Sine-Gaussian bursts of one energy.
+    burst:
+        population:
+            backend: gwmock_pop.simulators:StandardCandleBurstPopulation
+            arguments:
+                energy: 1.0e-06 # solar masses
+                # rate_density in 1/(Gpc^3 yr), max_distance in Mpc
+                components:
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 36.0
+                          quality_factor: 3.0
+                      rate_density: 7700000.0
+                      max_distance: 39.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 36.0
+                          quality_factor: 9.0
+                      rate_density: 8700000.0
+                      max_distance: 36.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 48.0
+                          quality_factor: 9.0
+                      rate_density: 8000000.0
+                      max_distance: 44.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 48.0
+                          quality_factor: 100.0
+                      rate_density: 3400000.0
+                      max_distance: 27.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 70.0
+                          quality_factor: 3.0
+                      rate_density: 6600000.0
+                      max_distance: 41.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 70.0
+                          quality_factor: 100.0
+                      rate_density: 3800000.0
+                      max_distance: 34.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 235.0
+                          quality_factor: 9.0
+                      rate_density: 33000000.0
+                      max_distance: 25.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 235.0
+                          quality_factor: 100.0
+                      rate_density: 32000000.0
+                      max_distance: 17.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 554.0
+                          quality_factor: 9.0
+                      rate_density: 570000000.0
+                      max_distance: 6.7
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 3.0
+                      rate_density: 3500000000.0
+                      max_distance: 2.7
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 9.0
+                      rate_density: 2800000000.0
+                      max_distance: 3.5
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 100.0
+                      rate_density: 6500000000.0
+                      max_distance: 3.5
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 3.0
+                      rate_density: 90000000000.0
+                      max_distance: 0.67
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 9.0
+                      rate_density: 400000000000.0
+                      max_distance: 0.93
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 100.0
+                      rate_density: 150000000000.0
+                      max_distance: 1.1
+        signal:
+            backend: burst
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+networks:
     # The 10 km triangle in the Euregio Meuse-Rhine.
+    triangle:
+        detectors: [ET-Triangle-EMR]
+        noise:
+            arguments:
+                psd_file: ET2026a_10km_psd
+                low_frequency_cutoff: 2.5
+        glitches:
+            models:
+                # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
+                - population: deepextractor-o3-v1
+                  psd_file: ET2026a_10km_psd
+                  low_frequency_cutoff: 2.5
+                  digest: sha256:a47e0fe9cf2fdc374aef3e33940ead4aa72e594c22cc74be9f7410e201d11ec6
+        sources: [bns, bbh, nsbh, burst]
 
-    triangle-noise:
-        globals:
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/noise
-        orchestration:
-            noise:
-                arguments:
-                    seed: 1103
-                    psd_file: ET2026a_10km_psd
-                    low_frequency_cutoff: 2.5
-                    detectors:
-                        - ET-Triangle-EMR
-                output:
-                    output_directory: noise
-                    file_name:
-                        E-{{ detectors }}_STRAIN_NOISE-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    triangle-glitch:
-        globals:
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/glitch
-        orchestration:
-            noise:
-                arguments:
-                    seed: 1104
-                    detectors:
-                        - ET-Triangle-EMR
-                    glitches:
-                        # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
-                        - population: deepextractor-o3-v1
-                          psd_file: ET2026a_10km_psd
-                          low_frequency_cutoff: 2.5
-                          digest: sha256:a47e0fe9cf2fdc374aef3e33940ead4aa72e594c22cc74be9f7410e201d11ec6
-                output:
-                    output_directory: glitch
-                    file_name:
-                        E-{{ detectors }}_STRAIN_GLITCH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    triangle-bns:
-        globals:
-            simulator-arguments:
-                seed: &cbc-seed 1101 # gwmock needs it here to split the stream into parts
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/bns
-        orchestration:
-            population: &bns-sources
-                backend: gwmock_pop.simulators:CataloguePopulation
-                source-type: bns
-                arguments:
-                    start_time: &start 1419724818
-                    end_time: &end 1422387218 # start-time + total-duration
-                    seed: *cbc-seed
-                    draw_orientation: true # sky position and orientation from the seed, not the catalogue
-                    classes: [BNS]
-                    # One draw over all five catalogues, in this order; each stream keeps its own classes.
-                    catalogues: &catalogues
-                        - doi: 10.5281/zenodo.21682194
-                          archive: &dupletsa
-                              file: injections.zip
-                              sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
-                          file: injections/BNSs.hdf5
-                          sha256: 643c30e213ef1e63df5f685719fcc4c3fcd2c876cedd64ad7c2b59e75e65895b
-                        - doi: 10.5281/zenodo.21682194
-                          archive: *dupletsa
-                          file: injections/BBHs.h5
-                          sha256: ee830ee8212f3c7109d2a08f52ffca58e6cd66ffd7fd5a06764009ee32d6d5fd
-                        - doi: 10.5281/zenodo.21682194
-                          archive: *dupletsa
-                          file: injections/BBHs_from_POP3.hdf5
-                          sha256: 9bc491430b29f0f64512f9117c40c291d36750a14eb2961718a21f8a78038074
-                        - doi: 10.5281/zenodo.25008073
-                          file: PBHs_rate_x0.43.h5
-                          sha256: 846be86cab9e9289f8fb5ec0ce0050f1c0de81bda8e2d9be8ae66ae17e184431
-                        - doi: 10.5281/zenodo.24127546
-                          file: nsbh_iorio2023_F_alpha1.h5
-                          sha256: 91057e685e5298a9f3b5d5611d41f414e9e10fc25d50f777b285b0afd23c50ac
-            signal:
-                waveform-model: IMRPhenomXP_NRTidalv3
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                minimum-frequency: 2.5
-                effects: &effects
-                    earth-rotation: true
-                    finite-arm-length: true
-                    source-precession: true
-                    roemer-delay: true
-                    einstein-delay: true
-                    shapiro-delay: true
-                projection-backend: jax
-                detectors:
-                    - ET-Triangle-EMR
-                output:
-                    output_directory: signal-bns
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BNS-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    triangle-bbh:
-        globals:
-            simulator-arguments:
-                seed: *cbc-seed
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/bbh
-        orchestration:
-            population: &bbh-sources
-                backend: gwmock_pop.simulators:CataloguePopulation
-                source-type: bbh
-                arguments:
-                    start_time: *start
-                    end_time: *end
-                    seed: *cbc-seed
-                    draw_orientation: true
-                    # BBH: Pop I/II and Pop III black holes. PBH: primordial black holes.
-                    classes: [BBH, PBH]
-                    catalogues: *catalogues
-            signal:
-                waveform-model: IMRPhenomXPHM
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                # The model on its full frequency grid, so the waveform does not depend on the buffer length.
-                waveform-options:
-                    PhenomXPHMThresholdMband: 0
-                    PhenomXHMThresholdMband: 0
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-Triangle-EMR
-                output:
-                    output_directory: signal-bbh
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BBH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    triangle-nsbh:
-        globals:
-            simulator-arguments:
-                seed: *cbc-seed
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/nsbh
-        orchestration:
-            population: &nsbh-sources
-                backend: gwmock_pop.simulators:CataloguePopulation
-                source-type: nsbh
-                arguments:
-                    start_time: *start
-                    end_time: *end
-                    seed: *cbc-seed
-                    draw_orientation: true
-                    classes: [NSBH]
-                    catalogues: *catalogues
-            signal:
-                waveform-model: IMRPhenomNSBH
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-Triangle-EMR
-                output:
-                    output_directory: signal-nsbh
-                    file_name:
-                        E-{{ detectors }}_STRAIN_NSBH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    triangle-burst:
-        globals:
-            output-directory: output/triangle-emr
-            metadata-directory: metadata/triangle-emr/burst
-        orchestration:
-            population: &burst-sources
-                backend: gwmock_pop.simulators:StandardCandleBurstPopulation
-                sort-by: coa_time
-                arguments:
-                    start_time: *start
-                    end_time: *end
-                    seed: 1102
-                    energy: 1.0e-06 # solar masses
-                    # rate_density in 1/(Gpc^3 yr), max_distance in Mpc
-                    components:
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 36.0
-                              quality_factor: 3.0
-                          rate_density: 7700000.0
-                          max_distance: 39.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 36.0
-                              quality_factor: 9.0
-                          rate_density: 8700000.0
-                          max_distance: 36.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 48.0
-                              quality_factor: 9.0
-                          rate_density: 8000000.0
-                          max_distance: 44.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 48.0
-                              quality_factor: 100.0
-                          rate_density: 3400000.0
-                          max_distance: 27.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 70.0
-                              quality_factor: 3.0
-                          rate_density: 6600000.0
-                          max_distance: 41.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 70.0
-                              quality_factor: 100.0
-                          rate_density: 3800000.0
-                          max_distance: 34.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 235.0
-                              quality_factor: 9.0
-                          rate_density: 33000000.0
-                          max_distance: 25.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 235.0
-                              quality_factor: 100.0
-                          rate_density: 32000000.0
-                          max_distance: 17.0
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 554.0
-                              quality_factor: 9.0
-                          rate_density: 570000000.0
-                          max_distance: 6.7
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 849.0
-                              quality_factor: 3.0
-                          rate_density: 3500000000.0
-                          max_distance: 2.7
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 849.0
-                              quality_factor: 9.0
-                          rate_density: 2800000000.0
-                          max_distance: 3.5
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 849.0
-                              quality_factor: 100.0
-                          rate_density: 6500000000.0
-                          max_distance: 3.5
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 1615.0
-                              quality_factor: 3.0
-                          rate_density: 90000000000.0
-                          max_distance: 0.67
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 1615.0
-                              quality_factor: 9.0
-                          rate_density: 400000000000.0
-                          max_distance: 0.93
-                        - family:
-                              burst_model: sine_gaussian
-                              frequency: 1615.0
-                              quality_factor: 100.0
-                          rate_density: 150000000000.0
-                          max_distance: 1.1
-            signal:
-                backend: burst
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-Triangle-EMR
-                output:
-                    output_directory: signal-burst
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BURST-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    # The two misaligned 15 km L-shaped detectors, in Sardinia and the Euregio Meuse-Rhine.
-
-    2l-noise:
-        globals:
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/noise
-        orchestration:
-            noise:
-                arguments:
-                    seed: 2103
-                    psd_file: ET2026a_15km_psd
-                    low_frequency_cutoff: 2.5
-                    detectors:
-                        - ET-2L-Misaligned
-                output:
-                    output_directory: noise
-                    file_name:
-                        E-{{ detectors }}_STRAIN_NOISE-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    2l-glitch:
-        globals:
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/glitch
-        orchestration:
-            noise:
-                arguments:
-                    seed: 2104
-                    detectors:
-                        - ET-2L-Misaligned
-                    glitches:
-                        - population: deepextractor-o3-v1
-                          psd_file: ET2026a_15km_psd
-                          low_frequency_cutoff: 2.5
-                          digest: sha256:176288671e420a211602f7658316ac67f511f61abc76029e108f9e52f4a6ce71
-                output:
-                    output_directory: glitch
-                    file_name:
-                        E-{{ detectors }}_STRAIN_GLITCH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    2l-bns:
-        globals:
-            simulator-arguments:
-                seed: *cbc-seed
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/bns
-        orchestration:
-            population: *bns-sources
-            signal:
-                waveform-model: IMRPhenomXP_NRTidalv3
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-2L-Misaligned
-                output:
-                    output_directory: signal-bns
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BNS-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    2l-bbh:
-        globals:
-            simulator-arguments:
-                seed: *cbc-seed
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/bbh
-        orchestration:
-            population: *bbh-sources
-            signal:
-                waveform-model: IMRPhenomXPHM
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                waveform-options:
-                    PhenomXPHMThresholdMband: 0
-                    PhenomXHMThresholdMband: 0
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-2L-Misaligned
-                output:
-                    output_directory: signal-bbh
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BBH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    2l-nsbh:
-        globals:
-            simulator-arguments:
-                seed: *cbc-seed
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/nsbh
-        orchestration:
-            population: *nsbh-sources
-            signal:
-                waveform-model: IMRPhenomNSBH
-                waveform-backend: lal
-                waveform-backend-arguments:
-                    f_ref: 2.0
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-2L-Misaligned
-                output:
-                    output_directory: signal-nsbh
-                    file_name:
-                        E-{{ detectors }}_STRAIN_NSBH-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
-
-    2l-burst:
-        globals:
-            output-directory: output/2l-misaligned
-            metadata-directory: metadata/2l-misaligned/burst
-        orchestration:
-            population: *burst-sources
-            signal:
-                backend: burst
-                minimum-frequency: 2.5
-                effects: *effects
-                projection-backend: jax
-                detectors:
-                    - ET-2L-Misaligned
-                output:
-                    output_directory: signal-burst
-                    file_name:
-                        E-{{ detectors }}_STRAIN_BURST-{{ start_time }}-{{
-                        duration }}.gwf
-                    arguments:
-                        channel: '{{ detectors }}:RAW_STRAIN'
+    # Two misaligned 15 km L-shaped detectors, in Sardinia and the Euregio Meuse-Rhine.
+    2l:
+        detectors: [ET-2L-Misaligned]
+        noise:
+            arguments:
+                psd_file: ET2026a_15km_psd
+                low_frequency_cutoff: 2.5
+        glitches:
+            models:
+                # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
+                - population: deepextractor-o3-v1
+                  psd_file: ET2026a_15km_psd
+                  low_frequency_cutoff: 2.5
+                  digest: sha256:176288671e420a211602f7658316ac67f511f61abc76029e108f9e52f4a6ce71
+        sources: [bns, bbh, nsbh, burst]
