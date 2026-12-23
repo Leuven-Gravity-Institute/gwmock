@@ -860,16 +860,16 @@ requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
     { name = "filelock", specifier = ">=3.17.0" },
     { name = "gwmock-data", specifier = ">=0.4.7" },
-    { name = "gwmock-noise", specifier = ">=0.24.0" },
-    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.24.0" },
-    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.24.0" },
-    { name = "gwmock-pop", specifier = ">=0.21.1" },
-    { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.21.1" },
-    { name = "gwmock-signal", specifier = ">=0.25.0" },
-    { name = "gwmock-signal", extras = ["gwpy"], marker = "extra == 'gwpy'", specifier = ">=0.25.0" },
-    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'cuda'", specifier = ">=0.25.0" },
-    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'jax'", specifier = ">=0.25.0" },
-    { name = "gwmock-signal", extras = ["sgwb"], marker = "extra == 'sgwb'", specifier = ">=0.25.0" },
+    { name = "gwmock-noise", specifier = ">=0.24.1" },
+    { name = "gwmock-noise", extras = ["deepextractor"], marker = "extra == 'deepextractor'", specifier = ">=0.24.1" },
+    { name = "gwmock-noise", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.24.1" },
+    { name = "gwmock-pop", specifier = ">=0.22.0" },
+    { name = "gwmock-pop", extras = ["hdf5"], marker = "extra == 'hdf5'", specifier = ">=0.22.0" },
+    { name = "gwmock-signal", specifier = ">=0.25.1" },
+    { name = "gwmock-signal", extras = ["gwpy"], marker = "extra == 'gwpy'", specifier = ">=0.25.1" },
+    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'cuda'", specifier = ">=0.25.1" },
+    { name = "gwmock-signal", extras = ["jax"], marker = "extra == 'jax'", specifier = ">=0.25.1" },
+    { name = "gwmock-signal", extras = ["sgwb"], marker = "extra == 'sgwb'", specifier = ">=0.25.1" },
     { name = "gwpy", marker = "extra == 'gwpy'", specifier = ">=4.0.0" },
     { name = "h5py", marker = "extra == 'hdf5'", specifier = ">=3.13.0" },
     { name = "h5py", marker = "extra == 'pycbc'", specifier = ">=3.13.0" },
@@ -925,7 +925,7 @@ wheels = [
 
 [[package]]
 name = "gwmock-noise"
-version = "0.24.0"
+version = "0.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -935,9 +935,9 @@ dependencies = [
     { name = "scipy" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/06/cd/0186c04d2318ba8bc23511758287cf70a57510f718fa0b13f0d7b917cb2c/gwmock_noise-0.24.0.tar.gz", hash = "sha256:e6bbc866699025b0e5b678f7d31feb3144c5bb5d8201278ec245a58529275ef9", size = 1958688, upload-time = "2026-12-20T04:58:49.712Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/27/6d/8ee2be5697ba8ebdd9e9ccf8eea782b479e720cdd1a018f74d69bcf31883/gwmock_noise-0.24.1.tar.gz", hash = "sha256:5d25c6a672d40b9d0b6f7d05855e02e39c005b1f9bada8f6b5ad341726419ceb", size = 1962264, upload-time = "2026-12-23T06:30:13.808Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/20/525d9c8bf874c56947973d1a5f421776e0fa5baab2db7b5dd0196992d98e/gwmock_noise-0.24.0-py3-none-any.whl", hash = "sha256:1e211c09369a4da76beaf3178dc8bfcdcb7bda01718fcb72a36404fb73cefd81", size = 1485834, upload-time = "2026-12-20T04:58:48.117Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/f1/c9cb39d66c9cc6a02fadb3a8870adf4b88eedb593ee7ac2acfaace058432/gwmock_noise-0.24.1-py3-none-any.whl", hash = "sha256:7bc7fca5b759b5d1a613cc462a5d3f2d216fafd69c38bf7614e86aadc3114640", size = 1485924, upload-time = "2026-12-23T06:30:12.274Z" },
 ]
 
 [package.optional-dependencies]
@@ -950,7 +950,7 @@ hdf5 = [
 
 [[package]]
 name = "gwmock-pop"
-version = "0.21.1"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -961,9 +961,9 @@ dependencies = [
     { name = "ruyaml" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/14/55/553273874a8b682065c5e61ad934efa3f272c515bee0446c15c10087221e/gwmock_pop-0.21.1.tar.gz", hash = "sha256:9269df9df1b1041d978478189d1f19fb069358b1018a02af6c19546ff36e7715", size = 560617, upload-time = "2026-12-08T10:04:00.305Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/b2/eda0caf184c622b64e8a9ef4cacfba8b92eae38b69218d38f745f34a84f6/gwmock_pop-0.22.0.tar.gz", hash = "sha256:6115cee0195ed9320630b1b84f35bc94fb89babfddc0006210ff1930cdbe6e11", size = 579973, upload-time = "2026-12-22T05:15:26.549Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/35/b72898256abd1c81af9da8cfbde71cfea5239e3b61f0dc7edb3b9969de21/gwmock_pop-0.21.1-py3-none-any.whl", hash = "sha256:11d60eaa6889fba8bad29e9d42ca110231a47df4baddc53ae0e28c9f3174b7a1", size = 211467, upload-time = "2026-12-08T10:03:59.057Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/c6/ddfdac2568e896e56c9a318088d28c820205149b799866259b9835694de6/gwmock_pop-0.22.0-py3-none-any.whl", hash = "sha256:d505a4804b820cca4e7b3d59705b164f4863bcff5a3c0c3b6050ca2a81a79962", size = 222483, upload-time = "2026-12-22T05:15:25.205Z" },
 ]
 
 [package.optional-dependencies]
@@ -973,7 +973,7 @@ hdf5 = [
 
 [[package]]
 name = "gwmock-signal"
-version = "0.25.0"
+version = "0.25.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -983,9 +983,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a0/d6/02d4b6be0bd2167529df986540d1d1e8de6f3da719b043823ca83741a745/gwmock_signal-0.25.0.tar.gz", hash = "sha256:84bdddb32cf32294575acc95c2029fbe7e6ae040cc6872c47ab84e244d8ce840", size = 773248, upload-time = "2026-12-13T13:37:17.416Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/06/e4e11b0063648850ba7e699bbd03beda98da76c65cbbe8afe9edda08c56a/gwmock_signal-0.25.1.tar.gz", hash = "sha256:b059d8d98bf6a766651dcc3cbb5a3c2345111fe08f1f2eeb66268f4eb7769617", size = 779917, upload-time = "2026-12-23T09:45:05.066Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/75/dfe6d21ff7b93ea4af170c20c4a2d7fb956a5fca98243a7b44ded1ca0664/gwmock_signal-0.25.0-py3-none-any.whl", hash = "sha256:284948ba8fb9dc9cee2b0fc52f43eaca583ae4ee6d6f2e5fe1847d7f1d14daf0", size = 271913, upload-time = "2026-12-13T13:37:15.865Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/b8/f662d01919a916327873d1f50ef417b54eacb8dfe69f0fc01ec6f7d1685f/gwmock_signal-0.25.1-py3-none-any.whl", hash = "sha256:d0deab5240eebbab1ff904794a6f6dc8fa3649ec3dbf99d0978ec9f10b252d05", size = 276157, upload-time = "2026-12-23T09:45:03.411Z" },
 ]
 
 [package.optional-dependencies]
