@@ -200,7 +200,12 @@ def _metadata_file_format_rank(path: Path) -> int:
 
 
 def _dedupe_metadata_files_prefer_json(metadata_files: list[Path]) -> list[Path]:
-    """Keep one file per (simulator_name, batch_index), preferring ``*.metadata.json``."""
+    """Keep one file per (simulator_name, batch_index), preferring ``*.metadata.json``.
+
+    Raises:
+        ValueError: If two files are records of the same batch, other than its JSON and YAML record in one directory:
+            of two parts of a split stream, say. A plan holds each batch once, so one of them would be dropped.
+    """
     keyed: dict[tuple[str, int], Path] = {}
     unkeyed: list[Path] = []
 
@@ -229,6 +234,15 @@ def _dedupe_metadata_files_prefer_json(metadata_files: list[Path]) -> list[Path]
 
         key = (sim_name, batch_index)
         existing = keyed.get(key)
+        if existing is not None and (
+            existing.parent.resolve() != path.parent.resolve()
+            # One number written in two ways, 0 and 00.
+            or (rank == _metadata_file_format_rank(existing) and name != existing.name)
+        ):
+            raise ValueError(
+                f"{existing} and {path} are records of the same batch, of different runs or of different parts of a "
+                "split stream. Reproduce them one at a time."
+            )
         if existing is None or rank < _metadata_file_format_rank(existing):
             keyed[key] = path
 
@@ -443,6 +457,23 @@ def _replay_record(metadata_file: Path, metadata: dict[str, Any]) -> dict[str, A
     return complete
 
 
+def _part_of(config: SimulatorConfig | OrchestrationConfig) -> tuple[int, int] | None:
+    """The part of a split stream that *config* runs, as (index, count), or None."""
+    population = getattr(config, "population", None)
+    if population is None or population.part is None:
+        return None
+    return population.part.index, population.part.count
+
+
+def _refuse_mixed_parts(batches: list[SimulationBatch]) -> None:
+    """Refuse records of different parts of a split stream.
+
+    One simulator, set up from the first record, reproduces them all, and a saved state counts a part's own events.
+    """
+    if len({_part_of(batch.simulator_config) for batch in batches}) > 1:
+        raise ValueError("The records are of different parts of a split stream. Reproduce one part at a time.")
+
+
 def create_plan_from_metadata_files(
     metadata_files: list[Path],
     checkpoint_dir: Path,
@@ -465,7 +496,7 @@ def create_plan_from_metadata_files(
 
     Raises:
         FileNotFoundError: If any metadata file doesn't exist
-        ValueError: If metadata files are malformed
+        ValueError: If metadata files are malformed, or are of different parts of a split stream
 
     Example:
         >>> files = [Path("signal-0.metadata.json"), Path("signal-1.metadata.json")]
@@ -540,6 +571,7 @@ def create_plan_from_metadata_files(
         )
         plan.add_batch(batch)
 
+    _refuse_mixed_parts(plan.batches)
     _warn_version_mismatches(plan.batches, get_dependency_versions())
     _warn_environment_drift(plan.batches)
 

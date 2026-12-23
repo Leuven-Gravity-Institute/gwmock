@@ -61,7 +61,8 @@ emitted verbatim into the submit file — so the defaults differ per scheduler:
   Default: `slurm`.
 
 - `--job-name <name>` Job name used in the generated submit file and output file
-  names (stored as `batch.job-name`). Default: `gwmock_job`.
+  names (stored as `batch.job-name`), so it cannot hold a `/`. Default:
+  `gwmock_job`.
 
 - `--account <account>` Account/project to charge (stored in `batch.submit`).
 
@@ -190,6 +191,104 @@ assumed). When executed, the following actions are performed:
 
 3. If `--submit` is used, the job is submitted with the scheduler's native
    command: `sbatch` for Slurm, `condor_submit` for HTCondor.
+
+### Multi-stream configurations
+
+A [multi-stream configuration](configuration.md#several-streams-in-one-file)
+gets one job per stream, named `<job-name>-<stream>`, and
+`gwmock batch mdc.yaml --submit` submits them all. The jobs share one directory
+and can run at the same time. The `batch` section at the top of the file applies
+to every stream; a stream with a `batch` section of its own uses that one
+instead, whole, so repeat the keys it needs. Two streams whose jobs would write
+the same submit file or log are refused. Log paths you set yourself under
+`batch.submit` are not checked. Put something in them that differs between jobs
+and between the tasks of an array, such as `%x-%a` for Slurm or
+`$(Cluster).$(Process)` for HTCondor.
+
+### Split a signal stream into parts
+
+A stream of many long signals can take more time than one job may run. Its
+events can be shared between the tasks of a job array:
+
+```yaml
+streams:
+    triangle-bns:
+        batch:
+            scheduler: slurm
+            job-name: mdc
+            resources: { mem: 16GB, cpus-per-task: 1 }
+            submit: { time: 72:00:00 }
+            chunks:
+                enabled: true
+                n-chunks: 400
+        # globals and orchestration as before
+```
+
+`gwmock batch` then writes an array of 400 tasks for this stream (`--array` for
+Slurm, `queue 400` for HTCondor). With `parallel: false` under `chunks` it
+writes one job for the whole stream instead, without an `array` given under
+`batch.submit` or `batch.resources`. Task `k` of the array runs
+
+```bash
+gwmock simulate mdc.yaml --stream triangle-bns --part k/400
+```
+
+which also works by hand, and without `--stream` for a file with one run. Once
+every task has finished, add the parts up:
+
+```bash
+gwmock merge --parts metadata/triangle/bns
+```
+
+The argument is the stream's metadata directory. The merged frames are written
+where the unsplit stream writes them, or to `--output-dir`, each with a metadata
+record that names the parts in it. The merge is refused, before it writes
+anything, when a part is missing or unfinished, or when parts of different
+splits, configurations or populations are mixed.
+
+How the split works:
+
+- **By events.** Every part draws the whole population from the same seed and
+  generates its own block of consecutive events, about `1/n` of them. Each event
+  is generated once, also when its signal crosses several frames. Splitting the
+  run by time, with one `start-time` per job, generates such a signal again in
+  every job it reaches.
+- **Frames.** A part writes the frames its events reach and no others. The space
+  the parts need before they are merged is therefore the whole run once, plus
+  about one signal length per part. Choose fewer parts for very long signals: a
+  1.4+1.3 solar mass binary from 2.5 Hz lasts about 18 hours, which is 32 frames
+  of 2048 s.
+- **Files.** Part 3 of 400 writes in `parts/0003-of-0400` inside the stream's
+  signal and metadata directories, and keeps its checkpoint in a directory of
+  its own. Run a stopped task again and it resumes. Files of a first frame that
+  was not finished are kept, renamed to end in `.interrupted-1`. A finished part
+  is generated again only with `--overwrite`, which deletes its earlier metadata
+  records. Delete the `parts` directories once the merged frames are checked.
+- **Accuracy.** The merged frames equal those of the unsplit run to the rounding
+  of the additions, about `1e-16` of the strain. With `execution: batched` the
+  waveforms themselves depend slightly on which events are generated together,
+  so frames shared by two parts differ by more: `5e-4` of the peak strain in a
+  test with binary black holes.
+- **Format.** The signal output files must end in `.gwf`, `.hdf5` or `.h5`, in
+  lower case. `--part` is refused for any other ending, such as `.npy`, since
+  the parts could not be merged.
+- **Seed.** `globals.simulator-arguments.seed` must be set, so that every part
+  draws the same population.
+
+Noise and glitches cannot be split, by events or by time. Noise continues from
+one frame to the next, and a job that starts at a later frame would draw the
+first frame's noise again. `--part` is refused for a stream that generates them,
+and `gwmock batch` writes that stream as one job, as it does a stochastic
+background, which has no events. A stream with a
+[duty cycle](configuration.md#duty-cycle) is refused too; put the duty cycle in
+the noise stream.
+
+<!-- prettier-ignore -->
+!!! note "Limits on array size"
+    Many Slurm clusters accept array indices only up to 1000. The limit is
+    `MaxArraySize` in the output of `scontrol show config`. To limit how many
+    tasks run at once, add `array: 1-400%50` under `batch.submit`; it replaces
+    the generated range.
 
 ### Optional
 

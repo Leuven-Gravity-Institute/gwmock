@@ -8,12 +8,12 @@ in a private file beside it; see
 
 ## Schema
 
-Each record is validated at write time and uses schema version `1.10.0`.
+Each record is validated at write time and uses schema version `1.11.0`.
 Consumers must reject unknown major versions.
 
 ```json
 {
-    "schema_version": "1.10.0",
+    "schema_version": "1.11.0",
     "gwmock_version": "x.y.z",
     "subpackage_versions": {
         "gwmock_signal": "x.y.z",
@@ -171,6 +171,14 @@ and to each glitch, and records two more output kinds: `duty-cycle`, a frame's
 state-vector file, and `duty-cycle-segments`, the run's segment files, recorded
 by the batch that wrote them. An older record has no `duty_cycle` key, which is
 not the same fact as a run without a duty cycle.
+
+Schema 1.11.0 added `population.part`, `null` for a run that is not split. For
+[one part of a split signal stream](cluster.md#split-a-signal-stream-into-parts)
+it gives the part's `index` and `count`, how many events it generates
+(`n_events`), the frame this record describes (`segment`, counted in the whole
+run), the first frame the part writes, whether this is its `last`, and
+`population_sha256`, a digest of the whole population that is the same in every
+part, and `file_name`, the output name as configured.
 
 `private_metadata` names the private details file written beside the record and
 the SHA-256 of its bytes. It is absent from a record written with the split

@@ -53,9 +53,28 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         Path,
         typer.Option(
             "--output-dir",
-            help="Where a whole-segment merge (no files given) writes one file per channel.",
+            help=(
+                "Where a whole-segment merge (no files given) writes one file per channel, 'merged' by "
+                "default, or where --parts writes the stream's files instead of the stream's own directory."
+            ),
         ),
-    ] = Path("merged"),
+    ]
+    | None = None,
+    parts: Annotated[
+        Path,
+        typer.Option(
+            "--parts",
+            help=(
+                "Add up the parts of a stream run with 'gwmock simulate --part'. Give the stream's metadata "
+                "directory, the one holding 'parts'. The set is refused unless it is complete. The files "
+                "are written where the unsplit stream would have written them, or to --output-dir."
+            ),
+        ),
+    ]
+    | None = None,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="With --parts, replace merged files that exist.")
+    ] = False,
     skip_unmatched: Annotated[
         bool,
         typer.Option(
@@ -109,12 +128,14 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         typer.Option(
             "--embed-metadata/--no-embed-metadata",
             help=(
-                "Write the merged record into the merged HDF5 file (the default), or leave the file "
-                "without one, as data released for a blind challenge should be. Matches "
-                "'globals.metadata.embed' in a run's config."
+                "Write the merged record into the merged HDF5 file, or leave the file without one, as data "
+                "released for a blind challenge should be. By default it is written, unless a run whose files "
+                "are merged set 'globals.metadata.embed: false'."
             ),
+            show_default=False,
         ),
-    ] = True,
+    ]
+    | None = None,
 ):
     """Merge multiple frame files into a single file.
 
@@ -136,11 +157,14 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             record -- no author, no host name, paths relative to the current directory or reduced to
             file names -- with the author and the original paths in a private details file beside
             it. If False, one combined record is written.
-        embed_metadata (bool): If True (the default), the merged record is also written into a
-            merged HDF5 file. If False the file carries none, as data released for a blind challenge
-            should: the record keeps the sources' configurations and seeds.
+        embed_metadata (bool | None): If True, the merged record is also written into a merged HDF5
+            file. If False the file carries none, as data released for a blind challenge should: the
+            record keeps the sources' configurations and seeds. None (the default) is True unless a
+            source's run was itself told not to embed its record.
 
-        output_dir (Path): Directory a whole-segment merge writes its files to.
+        output_dir (Path | None): Directory a whole-segment merge or a merge of parts writes its files to.
+        parts (Path | None): Metadata directory of a split stream whose parts are to be added up.
+        overwrite (bool): In a merge of parts, replace output files that exist.
         skip_unmatched (bool): In a whole-segment merge, skip with a warning each channel written to
             one file only, instead of refusing the record.
         copy_channel (list[str] | None): Channels carried into the merged file unchanged, each read
@@ -150,7 +174,21 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         ValueError: If metadata files are not provided and force is False, or if the format cannot be
             inferred because the inputs do not agree on one.
     """
-    import datetime
+    options = {
+        "author": author,
+        "email": email,
+        "include_injection_parameters": include_injection_parameters,
+        "split_metadata": split_metadata,
+        "embed_metadata": embed_metadata,
+    }
+    if parts is not None:
+        if file_names or metadata or output or output_channel or copy_channel:
+            raise ValueError(
+                "--parts finds the files, their records and their channel itself; it takes only --output-dir, "
+                "--overwrite and the options about the record."
+            )
+        _merge_parts(parts, output_dir=output_dir, overwrite=overwrite, options=options)
+        return
 
     if not file_names:
         if copy_channel:
@@ -161,17 +199,46 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             metadata=metadata,
             output=output,
             output_channel=output_channel,
-            output_dir=output_dir,
+            output_dir=output_dir or Path("merged"),
             skip_unmatched=skip_unmatched,
-            options={
-                "author": author,
-                "email": email,
-                "include_injection_parameters": include_injection_parameters,
-                "split_metadata": split_metadata,
-                "embed_metadata": embed_metadata,
-            },
+            options=options,
         )
         return
+
+    _merge_files(
+        file_names=file_names,
+        channels=[channel],
+        output=output,
+        output_channel=output_channel,
+        metadata=metadata,
+        force=force,
+        copy_channel=copy_channel,
+        **options,
+    )
+
+
+def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
+    *,
+    file_names: list[Path],
+    channels: list[str],
+    output: str | None,
+    metadata: list[str] | None,
+    author: str | None,
+    email: str | None,
+    include_injection_parameters: bool,
+    split_metadata: bool,
+    embed_metadata: bool | None,
+    output_channel: str | None = None,
+    force: bool = False,
+    copy_channel: list[str] | None = None,
+    checked: bool = False,
+) -> None:
+    """Sum each of *channels* over the named files into one file, with a record of the sources.
+
+    The other arguments are those of :func:`merge_command`. *output_channel* and *copy_channel* go with one channel.
+    With *checked* the caller has compared the files with their records.
+    """
+    import datetime
 
     # One record may cover every file -- a run writes one record for its signal and noise together --
     # so a single --metadata applies to all of them rather than having to be repeated per file.
@@ -181,13 +248,10 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
     output = _resolve_output(output, file_names)
 
     import getpass
-    from typing import cast
 
     import yaml
 
     from gwmock._optional import require
-
-    TimeSeries = require("gwpy.timeseries", "gwpy", "Merging frame or HDF5 files").TimeSeries  # noqa: N806
 
     from gwmock.cli.simulate_utils import _get_host_metadata
     from gwmock.cli.utils.hash import compute_file_hash
@@ -197,6 +261,7 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         private_metadata_path,
         private_reference,
         split_metadata_record,
+        withholds_record,
         write_private_metadata,
     )
     from gwmock.strain_schema import declare_strain_schema
@@ -207,60 +272,25 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
     if not isinstance(metadata, list) and not force:
         raise ValueError("Metadata files must be provided unless --force is used.")
 
-    if isinstance(metadata, list) and not force:
+    if isinstance(metadata, list) and not force and not checked:
         typer.echo("Validating files...")
 
         if len(file_names) != len(metadata or []):
             raise ValueError("The number of metadata files must match the number of frame files.")
 
-        # Validate the files against the metadata
-        for i, file_name in enumerate(file_names):
-            metadata_file = Path(metadata[i])
-
-            # Find the corresponding metadata entry for the file_name
-            with metadata_file.open("r", encoding="utf-8") as f:
-                file_metadata = yaml.safe_load(f)
-
-            expected_hash = _recorded_hash(file_metadata.get("file_hashes") or {}, file_name)
-
-            if expected_hash is None:
-                raise ValueError(f"No hash found in metadata for file {file_name.name}")
-
-            actual_hash = compute_file_hash(file_name)
-
-            if actual_hash != expected_hash:
-                raise ValueError(
-                    f"Hash mismatch for file {file_name.name}: expected {expected_hash}, got {actual_hash}"
-                )
+        _check_hashes(file_names, metadata)
 
     # Placeholder for actual merging logic
     typer.echo(f"Merging files: {file_names}")
 
     # With channels to copy, a file may hold only those; the merged channel is summed over the rest.
-    merge_files, copy_sources = _split_merge_and_copy_sources(file_names, channel, copy_channel or [])
+    merge_files, copy_sources = _split_merge_and_copy_sources(file_names, channels[0], copy_channel or [])
     if output_channel is not None and output_channel in copy_sources:
         # The copied channel would replace the merged one under the shared name.
         raise ValueError(f"--output-channel {output_channel!r} is also a --copy-channel.")
 
-    # Read the first file
-    frame_data = cast(TimeSeries, TimeSeries.read(merge_files[0], channel))
-
-    # Get the start time, duration and sampling frequency
-    start_time = frame_data.epoch
-    duration = frame_data.duration
-    sampling_frequency = frame_data.sample_rate
-
-    for i in range(1, len(merge_files)):
-        next_frame_data = cast(TimeSeries, TimeSeries.read(merge_files[i], channel))
-
-        if next_frame_data.epoch != start_time:
-            raise ValueError(f"Start time mismatch: {next_frame_data.epoch} != {start_time}")
-        if next_frame_data.duration != duration:
-            raise ValueError(f"Duration mismatch: {next_frame_data.duration} != {duration}")
-        if next_frame_data.sample_rate != sampling_frequency:
-            raise ValueError(f"Sampling frequency mismatch: {next_frame_data.sample_rate} != {sampling_frequency}")
-
-        frame_data = frame_data.inject(next_frame_data)
+    frame_data = _sum_channel(merge_files, channels[0])
+    start_time, duration = frame_data.epoch, frame_data.duration
 
     # Write the merged data to a new file
     # Atomic write to avoid partial writes
@@ -273,14 +303,12 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         # holding the *input* channel name, so `--output-channel` renamed nothing.
         frame_data.channel = output_channel
         frame_data.name = output_channel
-    elif not frame_data.name:
-        # GWpy's HDF5 reader does not always name the series it returns, and its HDF5 writer then
-        # has no dataset path to write under. The channel the series was read from is that name.
-        frame_data.name = channel
+    others = {name: _sum_channel(merge_files, name) for name in channels[1:]}
     if copy_sources:
-        copied = _read_copied_channels(copy_sources, start_time, duration)
+        others |= _read_copied_channels(copy_sources, start_time, duration)
+    if others:
         TimeSeriesDict = require("gwpy.timeseries", "gwpy", "Merging frame or HDF5 files").TimeSeriesDict  # noqa: N806
-        TimeSeriesDict({str(frame_data.name): frame_data, **copied}).write(temp_output)
+        TimeSeriesDict({str(frame_data.name): frame_data, **others}).write(temp_output)
     else:
         frame_data.write(temp_output)
     # Declared before the rename, so the merged file carries the contract from the moment it appears
@@ -303,6 +331,9 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
             # `RepresenterError` -- every merge that was given metadata (that is, every merge not
             # forced past the check above) failed after writing the merged frame.
             merged_metadata["source_files"][str(file_name)] = file_metadata
+
+        if embed_metadata is None:
+            embed_metadata = not withholds_record(merged_metadata)
 
         if author is None:
             author = getpass.getuser()
@@ -385,6 +416,29 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         typer.echo("No metadata file will be created for the merged file.")
 
 
+def _sum_channel(file_names: list[Path], channel: str) -> Any:
+    """Add up *channel* over the files, refusing any that differ in start time, duration or sampling frequency."""
+    from gwmock._optional import require  # noqa: PLC0415
+
+    TimeSeries = require("gwpy.timeseries", "gwpy", "Merging frame or HDF5 files").TimeSeries  # noqa: N806
+    total = TimeSeries.read(file_names[0], channel)
+    start_time, duration, sampling_frequency = total.epoch, total.duration, total.sample_rate
+    for file_name in file_names[1:]:
+        series = TimeSeries.read(file_name, channel)
+        if series.epoch != start_time:
+            raise ValueError(f"Start time mismatch: {series.epoch} != {start_time}")
+        if series.duration != duration:
+            raise ValueError(f"Duration mismatch: {series.duration} != {duration}")
+        if series.sample_rate != sampling_frequency:
+            raise ValueError(f"Sampling frequency mismatch: {series.sample_rate} != {sampling_frequency}")
+        total = total.inject(series)
+    if not total.name:
+        # GWpy's HDF5 reader does not always name the series it returns, and its HDF5 writer then
+        # has no dataset path to write under. The channel the series was read from is that name.
+        total.name = channel
+    return total
+
+
 def _channels_in(path: Path) -> set[str]:
     """The channels a GWF or HDF5 file holds."""
     from gwmock._optional import require  # noqa: PLC0415
@@ -452,6 +506,72 @@ def _read_copied_channels(sources: dict[str, Path], start_time: Any, duration: A
         series.channel = name
         copied[name] = series
     return copied
+
+
+def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite: bool, options: dict) -> None:
+    """Add up the parts of a split stream into the files the unsplit stream writes.
+
+    A frame that one part wrote alone is copied through the same path, so every file gets a record naming
+    the parts it is made of.
+
+    Args:
+        metadata_directory: The split stream's metadata directory, holding ``parts/``.
+        output_dir: Directory to write to instead of the stream's own.
+        overwrite: Whether to replace output files that exist.
+        options: The remaining options, passed to each merge unchanged.
+
+    Raises:
+        ValueError: If the parts are not a complete set (see ``load_split_stream``), or a file is not the one its
+            record describes.
+        FileNotFoundError: If a file named in a part's record is not there.
+        FileExistsError: If an output file or its record exists and *overwrite* is off.
+    """
+    from gwmock.cli.utils.metadata import private_metadata_path
+    from gwmock.cli.utils.parts import load_split_stream
+
+    split = load_split_stream(metadata_directory)
+    targets = {whole: whole if output_dir is None else output_dir / whole.name for whole in split.frames}
+    if len(set(targets.values())) < len(targets):
+        raise ValueError("--output-dir would put files of the same name from different directories in one place.")
+    records = {target.with_suffix(".metadata.yaml") for target in targets.values()}
+    if len(records) < len(targets):
+        raise ValueError(
+            "Two merged files whose names differ only in the extension would share one metadata record. Merge the "
+            "parts of a run whose output file names differ in more than that."
+        )
+    # Everything is checked before anything is written, so a refusal leaves no half-merged stream behind.
+    absent = [str(path) for _, sources in split.frames.values() for path, _ in sources if not path.is_file()]
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} file(s) that the parts' records name are missing, such as {min(absent)}. Nothing was merged."
+        )
+    part_files = {path.resolve() for _, sources in split.frames.values() for path, _ in sources}
+    replaced = sorted(str(target) for target in targets.values() if target.resolve() in part_files)
+    if replaced:
+        raise ValueError(f"The merge would replace a part's own file, {replaced[0]}. Choose another --output-dir.")
+    written = {*targets.values(), *records}
+    if options["split_metadata"]:
+        written.update(map(private_metadata_path, records))
+    existing = sorted(str(path) for path in written if path.exists())
+    if existing and not overwrite:
+        raise FileExistsError(f"{len(existing)} output file(s) exist, such as {existing[0]}. Use --overwrite.")
+    if options["embed_metadata"] is None:
+        # One answer for the stream: a frame that the part told not to embed does not reach is released with the rest.
+        options = {**options, "embed_metadata": not split.withholds_record}
+    typer.echo("Validating files...")
+    for _, sources in split.frames.values():
+        _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
+    for whole, (channels, sources) in sorted(split.frames.items()):
+        targets[whole].parent.mkdir(parents=True, exist_ok=True)
+        _merge_files(
+            file_names=[path for path, _ in sources],
+            channels=channels,
+            output=str(targets[whole]),
+            metadata=[str(record) for _, record in sources],
+            checked=True,
+            **options,
+        )
+    typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
 
 
 def _merge_run_segments(
@@ -590,6 +710,31 @@ def _resolve_output(output: str | None, file_names: list[Path]) -> str:
             f"Pass --output with the extension you want, for example --output merged{suffixes[0]}."
         )
     return f"merged{suffixes[0]}"
+
+
+def _check_hashes(file_names: list[Path], metadata: list[str]) -> None:
+    """Refuse files that are not the ones their records describe.
+
+    Args:
+        file_names: The files.
+        metadata: The metadata record of each file.
+
+    Raises:
+        ValueError: If a record holds no hash for its file, or another one than the file has.
+    """
+    import yaml
+
+    from gwmock.cli.utils.hash import compute_file_hash
+
+    for file_name, metadata_file in zip(file_names, metadata, strict=True):
+        with Path(metadata_file).open("r", encoding="utf-8") as f:
+            file_metadata = yaml.safe_load(f)
+        expected_hash = _recorded_hash(file_metadata.get("file_hashes") or {}, file_name)
+        if expected_hash is None:
+            raise ValueError(f"No hash found in metadata for file {file_name.name}")
+        actual_hash = compute_file_hash(file_name)
+        if actual_hash != expected_hash:
+            raise ValueError(f"Hash mismatch for file {file_name.name}: expected {expected_hash}, got {actual_hash}")
 
 
 def _recorded_hash(file_hashes: dict, file_name: Path) -> str | None:

@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from functools import cache
+from functools import cache, partial
 from importlib import import_module
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -51,6 +51,7 @@ from gwmock.cli.utils.environment import capture_environment
 from gwmock.cli.utils.hash import compute_content_hash, compute_file_hash
 from gwmock.cli.utils.metadata import (
     PRIVATE_REFERENCE_KEY,
+    STATE_FILE_INFIX,
     embed_metadata_record,
     private_metadata_path,
     private_reference,
@@ -371,6 +372,7 @@ def _build_population_section(simulator: Simulator, batch: SimulationBatch) -> d
             "n_events": len(simulator._population_events),
             "parameter_names": list(simulator._population_events[0].keys()) if simulator._population_events else [],
             "metadata": simulator_metadata["orchestration"]["population"]["metadata"],
+            "part": simulator.part_record(),
         }
 
     signal_metadata = simulator_metadata.get("signal", {}).get("arguments", {})
@@ -514,17 +516,17 @@ def _build_output_records(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
-            signal_channels = _flatten_to_strings(
-                expand_template_variables(batch.simulator_config.signal.output.arguments.get("channel"), simulator)
+            file_channels = cast(AdapterOrchestrator, simulator).signal_file_channels(
+                batch.simulator_config.signal.output.arguments.get("channel"), len(signal_files)
             )
-            for index, output_file in enumerate(signal_files):
+            for output_file, channels_in_file in zip(signal_files, file_channels, strict=True):
                 output_records.append(
                     _OutputArtifact(
                         output_file,
                         {
                             "kind": "signal",
                             "path": _to_path_string(output_file, working_directory),
-                            "channels": signal_channels[index : index + 1] if signal_channels else [],
+                            "channels": channels_in_file,
                             "t0": _to_plain_number(batch_data.signal_segment.start_time),
                             "duration": _to_plain_number(batch_data.signal_segment.duration),
                         },
@@ -2575,6 +2577,7 @@ def process_batch(
     batch: SimulationBatch,
     output_directory: Path,
     overwrite: bool,
+    first_files: _FirstFiles | None = None,
 ) -> list[Path]:
     """Process and save a single batch of generated data.
 
@@ -2610,6 +2613,8 @@ def process_batch(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
+            if first_files is not None:
+                first_files.prepare(signal_output_files)
             simulator.save_data(
                 data=batch_data.signal_segment,
                 file_name=signal_output.file_name,
@@ -2924,7 +2929,84 @@ def _check_resume_versions(
         logger.warning("Resuming anyway: --allow-version-change was given. %s", error)
 
 
-def execute_plan(  # noqa: PLR0915
+class _FirstFiles:
+    """Lets a part stopped in its first frame start again, without replacing any file.
+
+    A part has no completed batch to resume from until its first frame is written, recorded and in the checkpoint.
+    Just before writing it, the part names its files in a checkpoint of its own. Run again, it moves the ones it finds
+    aside, since they may be incomplete, and refuses to run over any other.
+    """
+
+    def __init__(
+        self, found: list[str], records: list[Path], save: Callable[[list[Path]], None], recorded: bool, overwrite: bool
+    ) -> None:
+        """Initialize from the checkpoint found.
+
+        Args:
+            found: The files named in the checkpoint an earlier run of this part left.
+            records: Where the first batch's metadata goes.
+            save: Writes a checkpoint that names the given files.
+            recorded: Whether the part's metadata directory holds a record of an earlier run.
+            overwrite: Whether the run may replace files.
+        """
+        self._own = set(found)
+        self._records = records
+        self._save = save
+        self._recorded = recorded
+        self._overwrite = overwrite
+
+    def prepare(self, frames: list[Path]) -> None:
+        """Clear the way for the first batch's *frames* and records. Called just before they are written.
+
+        Raises:
+            FileExistsError: If a file this part did not name exists, and the run may not replace files.
+        """
+        files = [*frames, *self._records]
+        existing = [file for file in files if file.exists()]
+        others = [file for file in existing if str(file.absolute()) not in self._own]
+        if not self._overwrite:
+            if others:
+                raise FileExistsError(f"File '{others[0]}' already exists. Use --overwrite to replace it.")
+            for file in existing:
+                _set_aside(file)
+        elif self._recorded:
+            _remove_records(self._records[0])
+        if not others and (self._own or not self._recorded):
+            # Not beside the files of an earlier run, which --overwrite has to be given for again.
+            self._save(files)
+            self._own = {str(file.absolute()) for file in files}
+
+
+def _remove_records(record: Path) -> None:
+    """Delete the records of the run that a part with --overwrite replaces, from the part's own metadata directory.
+
+    The new run may write fewer frames, and the merge would read the old records of the others as part of it. Only files
+    named as the run names its own are deleted: each batch's record, private details and state, and the indexes.
+
+    Args:
+        record: Where the record of one of the part's batches goes.
+    """
+    simulator_name, _ = record.name.removesuffix(".metadata.json").rsplit("-", 1)
+    batch_file = re.compile(
+        rf"{re.escape(simulator_name)}-\d+\.(metadata\.json|private\.json|metadata{re.escape(STATE_FILE_INFIX)}.*\.npy)"
+    )
+    indexes = (METADATA_INDEX_FILE_NAME, SIGNAL_INDEX.index_file_name, GLITCH_INDEX.index_file_name)
+    index_files = {name + suffix for name in indexes for suffix in ("", ".lock")}
+    for file in list(record.parent.iterdir()):
+        if file.name in index_files or batch_file.fullmatch(file.name):
+            file.unlink()
+
+
+def _set_aside(file: Path) -> None:
+    """Rename *file* to a free name beside it."""
+    number = 1
+    while (target := file.with_name(f"{file.name}.interrupted-{number}")).exists():
+        number += 1
+    file.rename(target)
+    logger.warning("Moved %s, left by a run that was stopped, to %s.", file, target.name)
+
+
+def execute_plan(  # noqa: PLR0912, PLR0915
     plan: SimulationPlan,
     output_directory: Path,
     metadata_directory: Path,
@@ -3011,6 +3093,15 @@ def execute_plan(  # noqa: PLR0915
         referenced_populations,
         _resolved_projection_effects(plan),
     )
+    if (
+        checkpoint
+        and not checkpoint.get("completed_batch_indices")
+        and checkpoint.get("config_sha256") != plan_sha256
+        and not any(Path(file).exists() for file in checkpoint.get("first_files") or [])
+    ):
+        # Only the mark of a part that started (`mark_started`) under another configuration, and none of the files
+        # it was to write is there: nothing to mix with.
+        checkpoint = {}
     if checkpoint:
         require_matching_config(checkpoint.get("config_sha256"), plan_sha256, checkpoint_manager.checkpoint_file)
     # A set, matching what `get_completed_batch_indices` returned: it is compared against
@@ -3018,6 +3109,9 @@ def execute_plan(  # noqa: PLR0915
     # sends every resume down the "outputs are missing" branch.
     loaded_batch_indices = set(checkpoint.get("completed_batch_indices") or [])
     resuming = bool(loaded_batch_indices)
+    # A part marks its start (`mark_started`), so this is a run stopped before its first batch was complete.
+    stopped_in_first_batch = bool(checkpoint) and not resuming
+    first_files_found = checkpoint.get("first_files") or []
     # Said on a resume, because that is when an unverifiable population can silently mix two catalogues:
     # the fingerprints match whatever the bytes were, so this check is the only signal the operator gets.
     report_unverified_inputs(referenced_populations, resuming)
@@ -3094,9 +3188,32 @@ def execute_plan(  # noqa: PLR0915
                 # Tails that outlive their segment go to disk, beside the checkpoint that records them,
                 # so memory holds the segment being built rather than every signal still in band.
                 simulator.tail_spill_directory = checkpoint_manager.tail_directory / simulator_name
+            # A part of a split stream writes only the segments its events reach. A record being reproduced
+            # names its own segment and carries the state before it, so there is nothing to leave out.
+            is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
+            first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
+            first_files = None
+            if is_part and not resuming:
+                recorded = any(metadata_directory.glob("*.metadata.json"))
+                if recorded and not stopped_in_first_batch and not overwrite:
+                    raise FileExistsError(
+                        "This part already exists. Use --overwrite to generate it again; its records are in "
+                        f"{metadata_directory}."
+                    )
+                record = metadata_directory / f"{simulator_name}-{first_batch_index}.metadata.json"
+                first_files = _FirstFiles(
+                    first_files_found,
+                    [record, private_metadata_path(record)],
+                    partial(checkpoint_manager.mark_started, plan_sha256, current_versions),
+                    recorded,
+                    overwrite,
+                )
 
             # Process batches sequentially, maintaining state across them
             for batch_idx, batch in enumerate(batches):
+                if batch.batch_index < first_batch_index:
+                    p_bar.update(1)
+                    continue
                 # Skip batches that were already completed AND whose outputs were verified
                 # on disk during reconciliation (for resumption after interrupt).
                 if batch.batch_index in completed_batch_indices:
@@ -3141,6 +3258,14 @@ def execute_plan(  # noqa: PLR0915
                     tail_batch_index = (simulator_tails.get(batch.simulator_name) or {}).get("batch_index")
                     restore_batch_state(simulator, batch, state_for_batch, spillover_for_batch, tail_batch_index)
                     logger.debug("[EXECUTE] Batch %s: After restore - counter=%s", batch.batch_index, simulator.counter)
+                    if (
+                        is_part
+                        and batch.batch_index > first_batch_index
+                        and cast(AdapterOrchestrator, simulator).part_ends_with(batch.batch_index - 1)
+                    ):
+                        # After the restore, so a run resumed once its last segment was written stops here too.
+                        logger.info("The part's events are all written; it ends with batch %d.", batch.batch_index - 1)
+                        break
                     pre_batch_state = copy.deepcopy(simulator.state)
                     # Spillover too, and separately, because it is not part of `state`. `simulate`
                     # consumes `cached_data_chunks` and replaces it with the new tail, so a retry
@@ -3160,6 +3285,7 @@ def execute_plan(  # noqa: PLR0915
                         _output_directory=output_directory,
                         _pre_batch_state=pre_batch_state,
                         _overwrite=batch_overwrite,
+                        _first_files=first_files if batch.batch_index == first_batch_index else None,
                     ):
                         """Execute a single batch with state management."""
                         set_batch_context = getattr(_simulator, "set_batch_context", None)
@@ -3182,6 +3308,7 @@ def execute_plan(  # noqa: PLR0915
                             batch=_batch,
                             output_directory=_output_directory,
                             overwrite=_overwrite,
+                            first_files=_first_files,
                         )
 
                         # Only save metadata if data save succeeded

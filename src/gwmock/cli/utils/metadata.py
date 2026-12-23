@@ -29,6 +29,7 @@ import platform
 import re
 import secrets
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
@@ -90,7 +91,10 @@ _logger = logging.getLogger("gwmock")
 #: kinds: ``duty-cycle`` (a frame's state-vector file) and ``duty-cycle-segments`` (the run's segment
 #: files, recorded by the batch that wrote them). A record written by an older gwmock has no
 #: ``duty_cycle`` key, which is not the same fact as a run without a duty cycle.
-SCHEMA_VERSION = "1.10.0"
+#:
+#: 1.11.0: ``population.part`` says which part of a split signal stream the run is
+#: (``gwmock simulate --part``), ``null`` for a run that is not split.
+SCHEMA_VERSION = "1.11.0"
 
 #: Infix of a saved random-number state file beside its record: ``<record stem>_state_<key>.npy``.
 STATE_FILE_INFIX = "_state_"
@@ -160,6 +164,30 @@ class SubpackageVersions(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class PartSection(BaseModel):
+    """Which part of a split signal stream a record belongs to, for the merge to check the set by.
+
+    Attributes:
+        index: The part, from 1 to ``count``.
+        count: How many parts the stream is split into.
+        n_events: Events this part generates; the section's own ``n_events`` counts the whole population.
+        segment: Index of the segment this record describes, counted in the whole run.
+        first_segment: Index of the first segment the part writes.
+        last: Whether this is the last segment the part writes.
+        population_sha256: Digest of the whole population as drawn, the same in every part.
+        file_name: The signal output's ``file_name`` as configured, before it is rendered for the batch.
+    """
+
+    index: int
+    count: int
+    n_events: int
+    segment: int
+    first_segment: int
+    last: bool
+    population_sha256: str
+    file_name: str | list[str]
+
+
 class PopulationSection(BaseModel):
     """Population provenance stored in a metadata record."""
 
@@ -168,6 +196,7 @@ class PopulationSection(BaseModel):
     n_events: int | None = None
     parameter_names: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    part: PartSection | None = None
 
 
 class SignalSection(BaseModel):
@@ -432,6 +461,9 @@ def save_metadata_record(
     # Unknown is a value here, not an absence: a shareable host says "no model reported" as null.
     if "cpu_model" in record.host.model_fields_set and record.host.cpu_model is None:
         document["host"]["cpu_model"] = None
+    # A run that is not split says so.
+    if record.population is not None and record.population.part is None:
+        document["population"]["part"] = None
     save_metadata_with_external_state(
         metadata=_normalize_json_value(document),
         metadata_file=metadata_file,
@@ -1187,3 +1219,9 @@ def with_private_details(metadata_file: Path | str, metadata: dict[str, Any]) ->
     """
     private = load_private_metadata(metadata_file, metadata)
     return metadata if private is None else combine_metadata_records(metadata, private)
+
+
+def withholds_record(record: Mapping[str, Any]) -> bool:
+    """Whether the run of *record*, or of any source of a merged one, was told not to embed its record."""
+    settings = ((record.get("config") or {}).get("globals") or {}).get("metadata") or {}
+    return settings.get("embed") is False or any(map(withholds_record, (record.get("source_files") or {}).values()))

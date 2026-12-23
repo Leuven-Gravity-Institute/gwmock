@@ -41,8 +41,9 @@ globals:
         embed: false
 ```
 
-and pass `--no-embed-metadata` to `gwmock merge`. GWF frames never carry a
-record. See [Metadata Files](metadata.md).
+`gwmock merge` then writes no record into the merged file either, unless it is
+given `--embed-metadata`. GWF frames never carry a record. See
+[Metadata Files](metadata.md).
 
 ### 2. Put the files to publish in a directory of their own
 
