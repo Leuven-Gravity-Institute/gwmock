@@ -386,6 +386,15 @@ def _refuse_guessable_seeds(run: seal_checks.WithheldRun) -> None:
         )
 
 
+def refuse_guessable_seeds(paths: Iterable[Path]) -> None:
+    """Refuse configurations with a seed that can be found by trying, as sealing them would.
+
+    Raises:
+        SealError: Naming the seeds.
+    """
+    _refuse_guessable_seeds(seal_checks.WithheldRun(paths))
+
+
 def _write_sums(sums_file: Path, lines: Sequence[str]) -> None:
     descriptor, temporary = tempfile.mkstemp(prefix=f".{sums_file.name}.", suffix=".tmp", dir=sums_file.parent)
     try:

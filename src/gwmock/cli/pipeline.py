@@ -1,0 +1,704 @@
+# ruff: noqa PLC0415
+
+"""The stages of a data challenge, as tasks that run here or as cluster jobs that wait for one another.
+
+Everything the pipeline keeps is in ``pipeline`` under the working directory: the event list of each source, a marker
+for every finished task, and the scripts and logs of each submission. A task leaves its marker last, so running the
+command again finds what is left to do from the markers alone.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess  # nosec B404
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import typer
+import yaml
+
+from gwmock.cli.utils.config import BatchConfig, PopulationPart
+from gwmock.cli.utils.networks import NETWORKS_KEY, SOURCES_KEY, seal_paths
+from gwmock.cli.utils.streams import load_network_strain, load_streams_and_components, merge_globals
+
+if TYPE_CHECKING:
+    from gwmock.cli.utils.config import Config
+
+logger = logging.getLogger("gwmock")
+
+DIRECTORY = "pipeline"
+SAMPLE, GENERATE, MERGE, SEAL = "sample", "generate", "merge", "seal"
+#: The stages whose jobs take settings of their own from ``batch.stages``; a stream's come from its source or network.
+_STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
+_STAGES_KEY = "stages"
+_SCHEDULERS = ("slurm", "htcondor")
+_SUBMIT_TIMEOUT = 300
+#: What HTCondor's log says when DAGMan, which watches over the jobs, has ended or was removed.
+_DAGMAN_ENDED = re.compile(r"^(005|009) \(", re.MULTILINE)
+
+
+class PipelineError(RuntimeError):
+    """A pipeline that cannot go on as asked."""
+
+
+@dataclass(frozen=True)
+class Job:
+    """One stage's work on one stream or network: a single task, or *count* that can run at the same time.
+
+    Attributes:
+        name: Its name, unique within the pipeline.
+        stage: The stage it belongs to.
+        subject: The stream or network, or None for a stage with one job.
+        count: The number of tasks it is split into, or None for one that is not split.
+        needs: The jobs that must have finished before it starts.
+        batch: The settings it is submitted with, or None for a file without a ``batch`` section.
+    """
+
+    name: str
+    stage: str
+    subject: str | None = None
+    count: int | None = None
+    needs: tuple[str, ...] = ()
+    batch: BatchConfig | None = None
+
+    @property
+    def indices(self) -> list[int]:
+        """The tasks, from 1; a job that is not split has one."""
+        return list(range(1, (self.count or 1) + 1))
+
+    def task(self, index: int | str) -> str:
+        """The name of one task, as ``--task`` takes it."""
+        parts = [self.stage, *([] if self.subject is None else [self.subject])]
+        return ":".join([*parts, *([] if self.count is None else [f"{index}/{self.count}"])])
+
+
+def _without_batch(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The configuration without what only says how its jobs run."""
+    kept = {key: value for key, value in raw.items() if key != "batch"}
+    for group in (SOURCES_KEY, NETWORKS_KEY):
+        if isinstance(kept.get(group), Mapping):
+            kept[group] = {
+                name: {key: value for key, value in section.items() if key != "batch"}
+                if isinstance(section, Mapping)
+                else section
+                for name, section in kept[group].items()
+            }
+    return kept
+
+
+def _write(path: Path, content: Any) -> None:
+    """Write JSON so that a reader never sees half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(content, indent=1) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def _number_of_parts(batch: BatchConfig | None) -> int | None:
+    chunks = None if batch is None else batch.chunks
+    return chunks.n_chunks if chunks is not None and chunks.enabled and chunks.parallel else None
+
+
+class Pipeline:
+    """The jobs of one configuration and what has been done of them."""
+
+    def __init__(self, config: Path) -> None:
+        """Read a configuration and work out its jobs.
+
+        Raises:
+            ValueError: If the file is invalid, or its stages cannot be run as it says.
+        """
+        self.config = config.resolve()
+        self.streams, self.strains = load_network_strain(self.config)
+        loaded = load_streams_and_components(self.config)
+        assert loaded is not None  # noqa: S101 - load_network_strain has refused a file without streams
+        self.components = loaded[1]
+        self._raw = yaml.safe_load(self.config.read_text(encoding="utf-8"))
+        first = next(iter(self.streams.values()))
+        self.working_directory = Path(first.globals.working_directory or ".").resolve()
+        self.directory = self.working_directory / DIRECTORY
+        self.seal = seal_paths(self._raw)
+        self.digest = hashlib.sha256(
+            json.dumps(_without_batch(self._raw), sort_keys=True, default=str).encode()
+        ).hexdigest()
+        self.jobs = {job.name: job for job in self._plan()}
+        self.scheduler = self._scheduler()
+
+    # ----- the plan
+
+    def _stage_batch(self, stage: str) -> BatchConfig | None:
+        """The shared ``batch`` section with ``batch.stages.<stage>`` merged over it, for a job that is no stream's."""
+        shared = self._raw.get("batch")
+        if shared is None:
+            return None
+        stages = shared.get(_STAGES_KEY) or {}
+        if not isinstance(stages, Mapping) or not all(isinstance(value, Mapping) for value in stages.values()):
+            raise ValueError(f"'{_STAGES_KEY}' under 'batch' must be a mapping of stages to their settings.")
+        unknown = sorted(set(map(str, stages)) - set(_STAGES_WITH_SETTINGS))
+        if unknown:
+            raise ValueError(
+                f"'{_STAGES_KEY}' under 'batch' does not take {', '.join(unknown)}; it takes "
+                f"{', '.join(_STAGES_WITH_SETTINGS)}. The settings of a stream go under its source or network."
+            )
+        # The shared split is for the sources' events; a merge is split only when its own settings say so.
+        base = {key: value for key, value in shared.items() if key not in (_STAGES_KEY, "chunks")}
+        return BatchConfig.model_validate(merge_globals(base, stages.get(stage) or {}))
+
+    def _plan(self) -> Iterator[Job]:
+        from gwmock.cli.utils.parts import config_for_part
+        from gwmock.cli.utils.streams import segment_starts
+
+        yield Job(SAMPLE, SAMPLE, batch=self._stage_batch(SAMPLE))
+        for stream, config in self.streams.items():
+            orchestration = config.orchestration
+            splits = orchestration.noise is None and orchestration.population is not None
+            count = _number_of_parts(config.batch) if splits else None
+            if count is not None:
+                config_for_part(config, PopulationPart(index=1, count=count))  # refuses what cannot be split
+            yield Job(f"{GENERATE}-{stream}", GENERATE, stream, count, (SAMPLE,), config.batch)
+        merge = self._stage_batch(MERGE)
+        for network, strain in self.strains.items():
+            count = _number_of_parts(merge)
+            if count is not None:
+                count = min(count, len(segment_starts(self.streams[strain.streams[0]])))
+            needs = tuple(f"{GENERATE}-{stream}" for stream in strain.streams)
+            yield Job(f"{MERGE}-{network}", MERGE, network, count, needs, merge)
+        if self.seal is not None:
+            needs = tuple(f"{MERGE}-{network}" for network in self.strains)
+            yield Job(SEAL, SEAL, needs=needs, batch=self._stage_batch(SEAL))
+
+    def _scheduler(self) -> str | None:
+        """The scheduler every job names, or None without a ``batch`` section."""
+        named = {job.name: None if job.batch is None else job.batch.scheduler for job in self.jobs.values()}
+        found = set(named.values())
+        if found == {None}:
+            return None
+        if None in found:
+            without = ", ".join(name for name, scheduler in named.items() if scheduler is None)
+            raise ValueError(f"Give 'batch' at the top level: these jobs have no such section: {without}.")
+        if len(found) > 1 or not found <= set(_SCHEDULERS):
+            raise ValueError(
+                f"'scheduler' under 'batch' must be one of {', '.join(_SCHEDULERS)}, the same for all jobs."
+            )
+        return found.pop()
+
+    # ----- what has been done
+
+    def _marker(self, task: str) -> Path:
+        # One file name for each task: neither ':' nor '/' is in the name of a stream or network.
+        return self.directory / "done" / f"{task.replace('/', '-of-')}.json"
+
+    def left(self, job: Job) -> list[int]:
+        """The tasks of a job that have not finished."""
+        return [index for index in job.indices if not self._marker(job.task(index)).exists()]
+
+    @property
+    def _state_file(self) -> Path:
+        return self.directory / "state.json"
+
+    @property
+    def _submission_file(self) -> Path:
+        return self.directory / "submission.json"
+
+    def _state(self) -> dict[str, Any] | None:
+        """What the work was started from, or None while nothing has finished or been submitted."""
+        if not self._submission_file.exists() and not any(self.directory.glob("done/*.json")):
+            return None
+        return json.loads(self._state_file.read_text(encoding="utf-8")) if self._state_file.exists() else None
+
+    def _check_state(self) -> None:
+        """Refuse a configuration that is not the one the finished work was made from."""
+        state = self._state()
+        if state is None:
+            return
+        if state["configuration_sha256"] != self.digest:
+            raise PipelineError(
+                f"{self.config} was changed since the pipeline in {self.directory} was started, in more than its "
+                "'batch' settings, so what is left would not match what is done. Restore it, or use another "
+                "'working-directory' under 'globals' for the new configuration."
+            )
+        for stream, count in state["parts"].items():
+            job = self.jobs[f"{GENERATE}-{stream}"]
+            if job.count != count and self._has_begun(stream, replace(job, count=count)):
+                raise PipelineError(
+                    f"Stream '{stream}' was started in {count or 1} part(s) and the file now asks for {job.count or 1}. "
+                    "Parts of different splits cannot be merged. Restore 'n-chunks', or remove the stream's frames and "
+                    "records first."
+                )
+
+    def _has_begun(self, stream: str, job: Job) -> bool:
+        directory = self._metadata_directory(self.streams[stream])
+        return len(self.left(job)) < len(job.indices) or any(directory.rglob("*.metadata.json"))
+
+    def _metadata_directory(self, config: Config) -> Path:
+        return self.working_directory / (config.globals.metadata_directory or "metadata")
+
+    def _start(self) -> None:
+        """Take note of the configuration, before the first task of a run."""
+        self._check_seal()
+        parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
+        _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts})
+
+    def _check_seal(self) -> None:
+        """Refuse now what the seal would refuse after days of computing."""
+        from gwmock.cli.seal import refuse_guessable_seeds
+
+        if self.seal is None or not self.left(self.jobs[SEAL]):
+            return
+        refuse_guessable_seeds([self.config])
+        release, archive = self._release_paths()
+        if archive.exists():
+            raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
+        if archive.is_relative_to(release):
+            raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
+        unexpected = self._unexpected_in_release(release)
+        if unexpected:
+            raise PipelineError(
+                f"{release} holds files that are not merged strain, such as {unexpected[0]}. Empty it, or give "
+                "another 'directory' under 'seal'."
+            )
+
+    # ----- tasks
+
+    def run_task(self, task: str) -> None:
+        """Run one task and leave its marker; one that has finished is not run again."""
+        job, index = self._find(task)
+        if self._state() is None:
+            self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
+        self._check_state()
+        marker = self._marker(task)
+        if marker.exists():
+            logger.info("%s has finished before.", task)
+            return
+        waiting = [name for name in job.needs if self.left(self.jobs[name])]
+        if waiting:
+            raise PipelineError(f"{task} needs {', '.join(waiting)}, which has not finished.")
+        logger.info("Running %s", task)
+        part = None if job.count is None else f"{index}/{job.count}"
+        if job.stage == SAMPLE:
+            self._sample()
+        elif job.stage == GENERATE:
+            self._generate(str(job.subject), part)
+        elif job.stage == MERGE:
+            self._merge(str(job.subject), part)
+        else:
+            self._seal()
+        _write(marker, {"task": task})
+
+    def _find(self, task: str) -> tuple[Job, int]:
+        for job in self.jobs.values():
+            head = job.task(0).rpartition(":")[0] if job.count is not None else job.task(1)
+            if job.count is None and task == head:
+                return job, 1
+            if job.count is not None and task.startswith(f"{head}:"):
+                for index in job.indices:
+                    if job.task(index) == task:
+                        return job, index
+        raise PipelineError(
+            f"There is no task '{task}'. The tasks are: "
+            + ", ".join(job.task("K") for job in self.jobs.values())
+            + ", with K from 1."
+        )
+
+    def _events_file(self, stream: str) -> Path | None:
+        """The event list of the source a stream is generated from."""
+        name = next((c.name for c in self.components if stream in c.streams and c.name.startswith("sources/")), None)
+        return None if name is None else self.directory / "events" / f"{name.partition('/')[2]}.json"
+
+    def _sampled_digest(self, stream: str) -> str | None:
+        file = self._events_file(stream)
+        return None if file is None else json.loads(file.read_text(encoding="utf-8"))["events_sha256"]
+
+    def _sample(self) -> None:
+        """Draw every source once and keep its events, and download what the other jobs would each download."""
+        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events, plain_value
+        from gwmock.noise.adapter import fetch_glitch_data
+
+        for component in self.components:
+            config = self.streams[component.streams[0]]
+            population = config.orchestration.population
+            if population is not None:
+                events = AdapterOrchestrator.draw_events(population, component.seed)
+                file = self._events_file(component.streams[0])
+                assert file is not None  # noqa: S101 - only sources have a population
+                _write(
+                    file,
+                    {
+                        "source": component.name.partition("/")[2],
+                        "seed": component.seed,
+                        "n_events": len(events),
+                        "events_sha256": digest_events(events),
+                        "events": [{key: plain_value(value) for key, value in event.items()} for event in events],
+                    },
+                )
+                logger.info("%s: %d events", component.name, len(events))
+            noise = config.orchestration.noise
+            if noise is not None and noise.arguments.get("glitches"):
+                fetch_glitch_data(noise.arguments["glitches"])
+                logger.info("%s: the glitch data is ready.", component.name)
+
+    def _generate(self, stream: str, part: str | None) -> None:
+        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events
+        from gwmock.cli.simulate import _simulate_impl
+
+        config = self.streams[stream]
+        sampled = self._sampled_digest(stream)
+        if sampled is not None:
+            # Before the work, not only at the merge: another version of the population's data costs days otherwise.
+            seed = next(component.seed for component in self.components if stream in component.streams)
+            if digest_events(AdapterOrchestrator.draw_events(config.orchestration.population, seed)) != sampled:
+                raise PipelineError(
+                    f"The events drawn for stream '{stream}' are not those in {self._events_file(stream)}. Are its "
+                    "catalogue and the versions of gwmock and gwmock-pop the same as when they were sampled?"
+                )
+        _simulate_impl(str(self.config), streams=[stream], part=part)
+
+    def _merge(self, network: str, part: str | None) -> None:
+        from gwmock.cli.merge_networks import merge_networks
+
+        events = {stream: self._sampled_digest(stream) for stream in self.strains[network].streams}
+        merge_networks(
+            self.config,
+            networks=[network],
+            part=part,
+            overwrite=True,  # what a task that was stopped has written, made again from the same files
+            events={stream: digest for stream, digest in events.items() if digest is not None},
+            options={
+                "author": None,
+                "email": None,
+                "include_injection_parameters": False,
+                "split_metadata": True,
+                # A file to be released must not carry the record, which has the seeds.
+                "embed_metadata": False if self.seal is not None else None,
+            },
+        )
+
+    # ----- the seal
+
+    def _release_paths(self) -> tuple[Path, Path]:
+        assert self.seal is not None  # noqa: S101 - called for a file with a 'seal' section
+        release, archive = (self.working_directory / path for path in self.seal)
+        return release, archive
+
+    def _merged_files(self) -> dict[str, Path]:
+        """Each merged frame by its name in the release directory."""
+        from gwmock.cli.merge_networks import merged_files
+
+        return {
+            f"{network}/{path.absolute().relative_to(self.working_directory / strain.directory).as_posix()}": path
+            for network, strain in self.strains.items()
+            for path in merged_files(network, strain, self.streams)
+        }
+
+    def _unexpected_in_release(self, release: Path) -> list[str]:
+        """The files in the release directory that a seal that was stopped has not put there."""
+        from gwmock.cli.seal import DEFAULT_SUMS_NAME
+
+        found = [path for path in release.rglob("*") if path.is_symlink() or not path.is_dir()]
+        if not found:
+            return []
+        merged = {} if self.left_before_seal() else self._merged_files()
+        names = (path.relative_to(release).as_posix() for path in found)
+        return sorted(name for name in names if name not in merged and name != DEFAULT_SUMS_NAME)
+
+    def left_before_seal(self) -> bool:
+        """Whether a stage before the seal has work left."""
+        return any(self.left(job) for job in self.jobs.values() if job.stage != SEAL)
+
+    def _seal(self) -> None:
+        """Put the merged frames in the release directory and everything that explains them in the archive."""
+        from gwmock.cli.seal import seal_release
+
+        self._check_seal()
+        release, archive = self._release_paths()
+        withheld = self.directory / "withheld"
+        shutil.rmtree(withheld, ignore_errors=True)
+        for name, source in self._merged_files().items():
+            _link(source, release / name)
+            record = source.with_suffix(".metadata.yaml")
+            _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
+        metadata = {self._metadata_directory(config).parent.parent for config in self.streams.values()}
+        result = seal_release(
+            release, [self.config, *sorted(metadata), withheld / "strain-records", self.directory / "events"], archive
+        )
+        shutil.rmtree(withheld)
+        typer.echo(
+            f"Sealed {len(result.withheld_files)} withheld file(s) into {result.archive} (SHA-256 "
+            f"{result.archive_sha256}).\nPublish {release}, which holds {len(result.public_files)} frames and "
+            f"{result.sums_file.name}. Keep {result.archive.name} back until the reveal."
+        )
+
+    # ----- running
+
+    def run_here(self) -> None:
+        """Run what is left of every job, one task after another."""
+        with self._alone():
+            self._check_state()
+            self._start()
+            for job in self.jobs.values():
+                for index in self.left(job):
+                    task = job.task(index)
+                    typer.echo(f"{task}...")
+                    try:
+                        self.run_task(task)
+                    except typer.Exit as error:  # what a failed simulation raises, having logged why
+                        raise PipelineError(
+                            f"{task} failed. Give the same command again to go on from there."
+                        ) from error
+        typer.echo("Everything has finished.")
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Keep two commands from working on one pipeline."""
+        import fcntl
+
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / "lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise PipelineError(f"Another 'gwmock run' is working in {self.directory}.") from None
+            self._refuse_running_jobs()
+            yield
+
+    def show(self, *, local: bool) -> None:
+        """Write the scripts of the jobs that are left, where nothing submits them, and list all jobs in order."""
+        self._check_state()
+        self._check_seal()
+        for job in self.jobs.values():
+            left = len(self.left(job))
+            tasks = f"{left} task{'s' if left != 1 else ''}" if left else "finished"
+            done = f" ({len(job.indices) - left} of {len(job.indices)} finished)" if 0 < left < len(job.indices) else ""
+            after = f", after {', '.join(job.needs)}" if job.needs else ""
+            typer.echo(f"{job.name}: {tasks}{done}{after}")
+        if local or self.scheduler is None:
+            typer.echo("They would run here, one after another.")
+            return
+        directory = self.directory / "dry-run"
+        shutil.rmtree(directory, ignore_errors=True)
+        self._write_scripts(directory)
+        typer.echo(f"The scripts are in {directory}. Nothing was submitted.")
+
+    def submit(self) -> None:
+        """Submit what is left, each job waiting for the ones it needs."""
+        with self._alone():
+            self._check_state()
+            if not any(self.left(job) for job in self.jobs.values()):
+                typer.echo("Everything has finished.")
+                return
+            self._check_scheduler()
+            self._start()
+            jobs_directory = self.directory / "jobs"
+            number = 1 + max((int(path.name) for path in jobs_directory.glob("[0-9]*")), default=0)
+            directory = jobs_directory / f"{number:04d}"
+            scripts = self._write_scripts(directory)
+            submission = self._submit_slurm(scripts) if self.scheduler == "slurm" else self._submit_condor(directory)
+            _write(self._submission_file, submission)
+        typer.echo(f"Submitted {len(scripts)} job(s). Their logs are in {directory}.")
+        typer.echo("When they have ended, give the same command again: it submits whatever has not finished.")
+
+    # ----- schedulers
+
+    def _command(self, *arguments: str, timeout: int = _SUBMIT_TIMEOUT) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(  # noqa: S603  # nosec B603 - fixed scheduler commands on files written here
+                arguments, capture_output=True, text=True, check=False, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            raise PipelineError(f"'{arguments[0]}' did not answer within {timeout} s.") from None
+        except OSError as error:
+            raise PipelineError(f"'{arguments[0]}' could not be run: {error}") from error
+
+    def _check_scheduler(self) -> None:
+        """Ask the scheduler whether it takes jobs from this user, before anything is written."""
+        if self.scheduler == "slurm":
+            self._slurm_jobs()
+            return
+        if shutil.which("condor_ping") is None:
+            return
+        result = self._command("condor_ping", "-type", "SCHEDD", "WRITE")
+        if result.returncode:
+            raise PipelineError(
+                "HTCondor does not accept jobs from you now; a login ticket that has expired is a common cause. "
+                f"Nothing was submitted. condor_ping says:\n{(result.stdout + result.stderr).strip()}"
+            )
+
+    def _slurm_jobs(self) -> set[str]:
+        """The jobs of this user that Slurm has not finished with."""
+        result = self._command("squeue", "--me", "--noheader", "--format=%F")
+        if result.returncode:
+            raise PipelineError(f"Slurm does not say which jobs are running: {result.stderr.strip()}")
+        return set(result.stdout.split())
+
+    def _refuse_running_jobs(self) -> None:
+        """Refuse to go on while jobs submitted before can still write."""
+        if not self._submission_file.exists():
+            return
+        submission = json.loads(self._submission_file.read_text(encoding="utf-8"))
+        if submission["scheduler"] == "slurm":
+            running = sorted(self._slurm_jobs() & set(submission["jobs"]))
+            if running:
+                raise PipelineError(
+                    f"Jobs submitted before have not ended: {', '.join(running)}. Wait for them, or cancel them with "
+                    f"'scancel {' '.join(running)}'."
+                )
+        else:
+            log = Path(submission["log"])
+            if not (log.exists() and _DAGMAN_ENDED.search(log.read_text(encoding="utf-8", errors="replace"))):
+                raise PipelineError(
+                    f"Jobs submitted before have not ended. Wait for them, or cancel them with 'condor_rm "
+                    f"{submission['jobs'][0]}'. If HTCondor no longer has them, delete {self._submission_file}."
+                )
+        self._submission_file.unlink()
+
+    def _write_scripts(self, directory: Path) -> dict[str, Path]:
+        """Write what is submitted for every job that is left, and HTCondor's graph of them."""
+        scripts = {}
+        for kind in ("output", "error", "log"):
+            (directory / kind).mkdir(parents=True, exist_ok=True)
+        for job in self.jobs.values():
+            left = self.left(job)
+            if left:
+                write = self._write_slurm if self.scheduler == "slurm" else self._write_condor
+                scripts[job.name] = write(directory, job, left)
+        if self.scheduler == "htcondor":
+            (directory / "pipeline.dag").write_text("\n".join(self._dag(scripts)) + "\n", encoding="utf-8")
+        return scripts
+
+    def _script(self, job: Job, index: str) -> list[str]:
+        """The lines that run a task, whose number is the shell expression *index*."""
+        assert job.batch is not None  # noqa: S101 - a file without 'batch' runs here
+        # The user's own set-up says which gwmock to use; without one it is the one running now.
+        beside = Path(sys.executable).with_name("gwmock")
+        program = "gwmock" if job.batch.extra_lines or not beside.exists() else shlex.quote(str(beside))
+        task = f'"{job.task(index)}"' if job.count is not None else shlex.quote(job.task(1))
+        return [
+            f"cd {shlex.quote(str(Path.cwd()))} || exit 1",
+            *(job.batch.extra_lines or []),
+            f"exec {program} run {shlex.quote(str(self.config))} --task {task}",
+        ]
+
+    def _job_name(self, job: Job) -> str:
+        assert job.batch is not None  # noqa: S101
+        return f"{job.batch.job_name}-{job.name}"
+
+    def _write_slurm(self, directory: Path, job: Job, left: list[int]) -> Path:
+        assert job.batch is not None  # noqa: S101
+        options = {**job.batch.resources, **(job.batch.submit or {})}
+        limit = re.search(r"%\d+$", str(options.pop("array", "")))
+        log = "%x-%a" if job.count is not None else "%x"
+        lines = [
+            "#!/bin/bash",
+            f"#SBATCH --job-name={self._job_name(job)}",
+            f"#SBATCH --output={shlex.quote(f'{directory}/output/{log}.output')}",
+            f"#SBATCH --error={shlex.quote(f'{directory}/error/{log}.error')}",
+            *([f"#SBATCH --array={_ranges(left)}{limit.group() if limit else ''}"] if job.count is not None else []),
+            *(f"#SBATCH --{key}={value}" for key, value in options.items()),
+            "",
+            *self._script(job, "${SLURM_ARRAY_TASK_ID}"),
+        ]
+        script = directory / f"{job.name}.submit"
+        script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return script
+
+    def _write_condor(self, directory: Path, job: Job, left: list[int]) -> Path:
+        del left  # the graph has one node for each task, which gives its number as $(part)
+        assert job.batch is not None  # noqa: S101
+        wrapper = directory / f"{job.name}.sh"
+        # Before the user's own lines, which may change the arguments.
+        wrapper.write_text("\n".join(["#!/bin/bash", 'part="$1"', *self._script(job, "${part}")]) + "\n")
+        wrapper.chmod(0o755)
+        log = f"{self._job_name(job)}-$(part)" if job.count is not None else self._job_name(job)
+        settings = {**job.batch.resources, **(job.batch.submit or {})}
+        lines = [
+            "universe = vanilla",
+            f"executable = {wrapper}",
+            "arguments = $(part)",
+            f"initialdir = {Path.cwd()}",
+            f"output = {directory}/output/{log}.output",
+            f"error = {directory}/error/{log}.error",
+            f"log = {directory}/log/{self._job_name(job)}.log",
+            *(f"{key} = {value}" for key, value in settings.items()),
+            "queue",
+        ]
+        script = directory / f"{job.name}.sub"
+        script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return script
+
+    def _dag(self, scripts: Mapping[str, Path]) -> Iterator[str]:
+        """The lines of HTCondor's graph. One node for each task: a node's failure ends the rest of its cluster."""
+
+        def nodes(job: Job) -> list[str]:
+            name = job.name.replace(".", "-dot-")  # which HTCondor does not take in a node's name
+            return [f"{name}-{index}" for index in self.left(job)] if job.count is not None else [name]
+
+        for name, script in scripts.items():
+            job = self.jobs[name]
+            for node, index in zip(nodes(job), self.left(job), strict=True):
+                yield f"JOB {node} {script}"
+                yield f'VARS {node} part="{index}"'
+        for name in scripts:
+            needed = [node for need in self.jobs[name].needs if need in scripts for node in nodes(self.jobs[need])]
+            if needed:
+                yield f"PARENT {' '.join(needed)} CHILD {' '.join(nodes(self.jobs[name]))}"
+
+    def _submit_slurm(self, scripts: Mapping[str, Path]) -> dict[str, Any]:
+        """Submit the jobs in order; when one is refused, cancel those submitted before it."""
+        submitted: dict[str, str] = {}
+        for name, script in scripts.items():
+            needed = [submitted[need] for need in self.jobs[name].needs if need in submitted]
+            # A job whose dependency failed would otherwise wait in the queue for ever.
+            waits = [f"--dependency=afterok:{':'.join(needed)}", "--kill-on-invalid-dep=yes"] if needed else []
+            try:
+                result = self._command("sbatch", "--parsable", *waits, str(script))
+                if result.returncode:
+                    raise PipelineError(f"Slurm refused {script}: {result.stderr.strip()}")
+            except PipelineError as error:
+                if submitted:
+                    self._command("scancel", *submitted.values())
+                    raise PipelineError(f"{error}\nThe jobs submitted before it were cancelled.") from error
+                raise
+            submitted[name] = result.stdout.strip().partition(";")[0]
+            typer.echo(f"{name}: job {submitted[name]}")
+        return {"scheduler": "slurm", "jobs": list(submitted.values())}
+
+    def _submit_condor(self, directory: Path) -> dict[str, Any]:
+        """Submit the graph, which HTCondor's DAGMan then works through."""
+        graph = directory / "pipeline.dag"
+        result = self._command("condor_submit_dag", str(graph))
+        found = re.search(r"submitted to cluster (\d+)", result.stdout)
+        if result.returncode or found is None:
+            raise PipelineError(f"HTCondor refused {graph}: {(result.stdout + result.stderr).strip()}")
+        typer.echo(f"DAGMan job {found.group(1)}")
+        return {"scheduler": "htcondor", "jobs": [found.group(1)], "log": f"{graph}.dagman.log"}
+
+
+def _ranges(indices: Sequence[int]) -> str:
+    """Indices as an array takes them: ``1-3,7``."""
+    runs: list[list[int]] = []
+    for index in indices:
+        if runs and index == runs[-1][1] + 1:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
+
+
+def _link(source: Path, target: Path) -> None:
+    """Put *source* at *target* without using space twice where the file system allows it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)

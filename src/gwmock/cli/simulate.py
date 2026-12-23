@@ -145,7 +145,7 @@ def _log_components(components: Iterable[Component], selected: Mapping[str, Conf
         orchestration = selected[streams[0]].orchestration
         events = ""
         if orchestration.population is not None:
-            events = f", {AdapterOrchestrator.count_events(orchestration.population, component.seed)} events"
+            events = f", {len(AdapterOrchestrator.draw_events(orchestration.population, component.seed))} events"
         logger.info(
             "%s: seed %d (%s)%s, for %s",
             component.name,

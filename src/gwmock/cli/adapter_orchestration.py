@@ -155,7 +155,7 @@ class PartPlan:
     next_first_segment: int
 
 
-def _plain_value(value: Any) -> Any:
+def plain_value(value: Any) -> Any:
     """A numpy scalar as the Python number it holds, anything else unchanged."""
     return value.item() if isinstance(value, np.generic) else value
 
@@ -163,6 +163,14 @@ def _plain_value(value: Any) -> Any:
 def _normalize_keys(values: dict[str, Any]) -> dict[str, Any]:
     """Convert YAML-style hyphenated keys into Python identifiers."""
     return {key.replace("-", "_"): value for key, value in values.items()}
+
+
+def digest_events(events: Iterable[Mapping[str, Any]]) -> str:
+    """SHA-256 of a list of events, equal for two draws of the same population."""
+    digest = hashlib.sha256()
+    for event in events:
+        digest.update(repr(sorted((str(key), plain_value(value)) for key, value in event.items())).encode())
+    return digest.hexdigest()
 
 
 class _NoiseTemplateProxy:
@@ -532,9 +540,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return noise_arguments, detector_network, detector_resolution, resolved_detectors
 
     @classmethod
-    def count_events(cls, population_config: Any, seed: int) -> int:
-        """Draw the population of a run with this seed and return its number of events."""
-        return len(cls._build_population_context(population_config, derive_seed(seed, "population"))[0])
+    def draw_events(cls, population_config: Any, seed: int) -> list[dict[str, Any]]:
+        """Draw the population of a run with this seed, in the order the run takes its events."""
+        return cls._build_population_context(population_config, derive_seed(seed, "population"))[0]
 
     @classmethod
     def _build_population_context(
@@ -1557,10 +1565,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     @cached_property
     def events_digest(self) -> str:
         """SHA-256 of every event of the whole population, by which two runs prove they drew the same one."""
-        digest = hashlib.sha256()
-        for event in self._population_events:
-            digest.update(repr(sorted((str(key), _plain_value(value)) for key, value in event.items())).encode())
-        return digest.hexdigest()
+        return digest_events(self._population_events)
 
     def _placement_key(self, position: int) -> float:
         """Return the time the event at *position* starts, for ordering consumption.

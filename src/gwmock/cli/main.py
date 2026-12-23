@@ -101,10 +101,12 @@ def register_commands() -> None:
     from gwmock.cli.merge import merge_command
     from gwmock.cli.reindex import reindex_command
     from gwmock.cli.repository.main import repository_app
+    from gwmock.cli.run import run_command
     from gwmock.cli.seal import seal_command, unseal_command
     from gwmock.cli.simulate import simulate_command
     from gwmock.cli.validate import validate_command
 
+    app.command("run")(run_command)
     app.command("simulate")(simulate_command)
     app.command("merge")(merge_command)
     app.command("config")(config_command)
