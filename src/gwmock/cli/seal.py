@@ -375,7 +375,7 @@ def _refuse_leaks(
             reason, sealed = container
             if not (allow_bookkeeping if sealed else allow_unchecked):
                 leaks.append(f"{name}: {reason}")
-        if not allow_stream_output and (reason := run.stream_reason(path, digest)):
+        if reason := run.data_reason(path, digest, streams=not allow_stream_output, unread=not allow_unchecked):
             leaks.append(f"{name}: {reason}")
         if not allow_embedded_record and (reason := embedded_record_reason(path)):
             leaks.append(f"{name}: {reason}")
@@ -451,7 +451,7 @@ def seal_release(  # noqa: PLR0913
         allow_embedded_record: Publish HDF5 files that carry their run's record.
         allow_large_text: Publish text files too large to check for a configuration.
         allow_stream_output: Publish files that the withheld records list as one stream's own output.
-        allow_unchecked: Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.
+        allow_unchecked: Publish files whose contents cannot be checked: damaged, compressed, archived, or of an unknown format.
         allow_guessable_seed: Seal although a withheld configuration has a seed that can be found by trying.
         include_private: Pack the private details files (``*.private.*``: author, host name, absolute
             paths) found among the withheld files. Left out by default, since the archive is published
@@ -671,7 +671,7 @@ def seal_command(  # noqa: PLR0913, PLR0917
         bool,
         typer.Option(
             "--allow-unchecked",
-            help="Publish files whose contents cannot be checked: compressed, archived, or binary of an unknown format.",
+            help="Publish files whose contents cannot be checked: damaged, compressed, archived, or of an unknown format.",
         ),
     ] = False,
     allow_guessable_seed: Annotated[

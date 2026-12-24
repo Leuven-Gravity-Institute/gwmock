@@ -99,14 +99,14 @@ recognised by the digests in them, also under other file and channel names. A
 file of more than four channels, as many as a stream's file has, is refused
 unless the record of its merge is withheld.
 
-| Refused in the release directory                                                                                                                                                                    | Override                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| a file that describes the run: a configuration, a metadata record, a run log, a truth or output index, saved generator state, a private file, a checkpoint, a lock file, the resource-usage summary | `--allow-bookkeeping`     |
-| a file with the same bytes as a withheld one, or an archive written by `gwmock seal`                                                                                                                | `--allow-bookkeeping`     |
-| one stream's own output, or a merge without noise or without signal, by the digests in the withheld records                                                                                         | `--allow-stream-output`   |
-| a file whose contents cannot be checked: compressed or archived (gzip, zip, tar and others), or binary in a format other than HDF5, GWF, NumPy `.npy`, FITS, PNG, JPEG and PDF                      | `--allow-unchecked`       |
-| a text file over 16 MiB, too large to check for a configuration                                                                                                                                     | `--allow-large-text`      |
-| an HDF5 file that carries its run's record, or cannot be read to check for one                                                                                                                      | `--allow-embedded-record` |
+| Refused in the release directory                                                                                                                                                                                | Override                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| a file that describes the run: a configuration, a metadata record, a run log, a truth or output index, saved generator state, a private file, a checkpoint, a lock file, the resource-usage summary             | `--allow-bookkeeping`     |
+| a file with the same bytes as a withheld one, or an archive written by `gwmock seal`                                                                                                                            | `--allow-bookkeeping`     |
+| one stream's own output, or a merge without noise or without signal, by the digests in the withheld records                                                                                                     | `--allow-stream-output`   |
+| a file whose contents cannot be checked: a data file that cannot be read, compressed or archived (gzip, zip, tar and others), or binary in a format other than HDF5, GWF, NumPy `.npy`, FITS, PNG, JPEG and PDF | `--allow-unchecked`       |
+| a text file over 16 MiB, too large to check for a configuration                                                                                                                                                 | `--allow-large-text`      |
+| an HDF5 file that carries its run's record, or cannot be read to check for one                                                                                                                                  | `--allow-embedded-record` |
 
 Some layouts are refused whatever the options:
 
@@ -123,8 +123,20 @@ Some layouts are refused whatever the options:
 
 A withheld seed that can be found by trying is refused too, unless
 `--allow-guessable-seed` is given: a master seed of fewer than 64 bits, or any
-other seed of fewer than 56. The seeds are read from the withheld
-configurations, or from the metadata records when no configuration is withheld.
+other seed of fewer than 56. That is every number in a withheld configuration or
+metadata record that is under a key ending in `seed` or `seeds`.
+
+Two kinds of seed can be shorter:
+
+- The seeds that gwmock derives from these to draw data need 48 bits: nobody
+  chose them, and one in 128 comes out shorter than 56. If one has fewer than
+  48, which happens to one in 32,768, draw another master seed. The check covers
+  every stream of a withheld configuration, also one you did not run. It needs
+  the configuration that the seeds are derived from, so withhold that with the
+  records.
+- The derived seed of a single segment, under a key ending in `segment_seed` or
+  `segment_seeds` in any spelling, needs 32 bits, as it tells nothing about any
+  other segment.
 
 Private details files (`*.private.*`: the author, the host name and absolute
 paths) found among the withheld files are left out of the archive, since it is
