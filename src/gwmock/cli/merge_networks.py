@@ -230,15 +230,28 @@ def check_channel_names(network: str, strain: NetworkStrain, streams: Mapping[st
     """Refuse channel names under which the files of a network's streams could not be merged.
 
     Raises:
-        ValueError: If the names before the colon do not tell the detectors, or are known only in the run.
+        ValueError: If the names before the colon do not tell the detectors or are known only in the run, or if the
+            streams do not have the same channels.
     """
-    if len(strain.streams) < 2:  # noqa: PLR2004
-        return
+    first = strain.streams[0]
     for stream in strain.streams:
         try:
             _channel_detectors(streams[stream], 0, 1)
         except ValueError as error:
             raise ValueError(f"Network '{network}', stream '{stream}': {error}") from None
+        one, other = (_channels(streams[name]) for name in (first, stream))
+        if one != other:
+            raise ValueError(
+                f"Network '{network}': 'channel' under 'output' is {one[0]!r} in stream '{first}' but {other[0]!r} in "
+                f"stream '{stream}'. It must be the same in all streams, or they could not be merged."
+            )
+
+
+def _channels(config: Config) -> list[Any]:
+    """The different 'channel' settings of a stream's strain, one unless its sections disagree."""
+    settings = (getattr(config.orchestration, section, None) for section in ("noise", "signal"))
+    given = [section.output.arguments.get("channel") for section in settings if section is not None]
+    return [channel for index, channel in enumerate(given) if channel not in given[:index]]
 
 
 def _channel_detectors(config: Config, start_time: float, duration: float) -> list[str]:

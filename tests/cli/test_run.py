@@ -415,6 +415,32 @@ def test_channels_without_one_name_for_each_detector_are_refused(challenge, chan
     assert not Path("output").exists()
 
 
+@pytest.mark.parametrize("stream", ["noise", "sources"])
+@pytest.mark.parametrize("channel", ["V1:RAW", "MOCK:RAW", "RAW"])
+def test_the_channel_of_a_network_with_one_stream_is_checked(challenge, stream, channel):
+    """The merge would give the data of H1 the name of V1."""
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["networks"] = {"one": {"detectors": ["H1"], stream: challenge["networks"]["one"][stream]}}
+    _write(challenge)
+    assert "one such name for each detector" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
+@pytest.mark.parametrize("channel", ["{{ component }}_{{ detectors }}:RAW", "{{ detectors }}:RAW_{{ component }}"])
+def test_streams_with_different_channels_are_refused(challenge, channel, detectors):
+    """The merge refused them, after all jobs."""
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["networks"]["one"]["detectors"] = detectors
+    _write(challenge)
+    output = " ".join(_run(code=1).split())
+    for component in ("NOISE", "BURST"):
+        assert channel.replace("{{ component }}", component) in output
+    assert "must be the same in all streams" in output
+    assert not Path("output").exists()
+
+
 @pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
 @pytest.mark.parametrize("listed", [False, True])
 def test_a_second_colon_in_a_noise_channel_is_refused(challenge, detectors, listed):
@@ -459,8 +485,8 @@ def test_a_channel_may_end_in_what_only_the_run_knows(challenge):
 def test_the_noise_channel_of_a_single_detector_has_its_name_once(challenge, channel, written):
     challenge["output"]["arguments"]["channel"] = channel
     del challenge["networks"]["one"]["sources"], challenge["networks"]["two"]
-    _write(challenge)
-    _run("--local")
+    result = CliRunner().invoke(app, ["simulate", str(_write(challenge))])  # 'gwmock run' takes only the second one
+    assert result.exit_code == 0, result.output
     record = json.loads(next(Path("metadata").rglob("*-0.metadata.json")).read_text())
     assert [output["channels"] for output in record["outputs"]] == [[written]]
     names: list[str] = []
