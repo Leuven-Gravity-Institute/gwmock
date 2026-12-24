@@ -123,8 +123,10 @@ Some layouts are refused whatever the options:
 
 A withheld seed that can be found by trying is refused too, unless
 `--allow-guessable-seed` is given: a master seed of fewer than 64 bits, or any
-other seed of fewer than 56. The seeds are read from the withheld
-configurations, or from the metadata records when no configuration is withheld.
+other seed of fewer than 56. The seeds are read from the withheld configurations
+and metadata records. Beside a configuration, a seed that only a record has is
+refused below 40 bits, since gwmock derives most of those and some come out
+short.
 
 Private details files (`*.private.*`: the author, the host name and absolute
 paths) found among the withheld files are left out of the archive, since it is

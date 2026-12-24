@@ -360,10 +360,8 @@ def _refuse_leaks(
             reason, sealed = container
             if not (allow_bookkeeping if sealed else allow_unchecked):
                 leaks.append(f"{name}: {reason}")
-        if not allow_stream_output and (stream := run.stream_reason(path, digest)):
-            reason, unreadable = stream
-            if not (unreadable and allow_unchecked):
-                leaks.append(f"{name}: {reason}")
+        if reason := run.data_reason(path, digest, streams=not allow_stream_output, unread=not allow_unchecked):
+            leaks.append(f"{name}: {reason}")
         if not allow_embedded_record and (reason := embedded_record_reason(path)):
             leaks.append(f"{name}: {reason}")
         if not allow_large_text and (reason := unchecked_text_reason(path)):

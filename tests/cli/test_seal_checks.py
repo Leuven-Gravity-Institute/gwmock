@@ -255,6 +255,32 @@ class TestStreamOutputs:
         run.merge("half", merged, "noise", "bbh")
         assert "half.hdf5" in run.seal().public_files
 
+    @pytest.mark.parametrize("change", ["no kind", "one name"])
+    def test_a_merge_of_a_file_of_unknown_kind_is_refused(self, run, change):
+        """The record does not say whether the file that was merged holds the signal or the noise."""
+        both = _record({**_NOISE, **_BBH}, (run.streams["noise"], "noise"), (run.streams["bbh"], "signal"))
+        if change == "no kind":
+            del both["outputs"][0]["kind"]
+        else:
+            both["outputs"][1]["path"] = "output/signal/noise.hdf5"
+        run.records["noise"] = both
+        merged = _strain(run.root / "output" / "half.hdf5", 20.0)
+        run.merge("half", merged, "noise")
+        shutil.copy(merged, run.release)
+        with pytest.raises(SealError, match=r"half\.hdf5: a stream's own output \(signal or noise alone\)"):
+            run.seal()
+
+    def test_the_times_without_data_make_no_merge_whole(self, run):
+        times = _strain(run.root / "output" / "times.hdf5", 5.0)
+        files = ((run.streams["noise"], "noise"), (run.streams["bbh"], "signal"), (times, "duty-cycle"))
+        run.records["noise"] = run.records["times"] = _record({**_NOISE, **_BBH}, *files)
+        run.streams["times"] = times
+        merged = _strain(run.root / "output" / "half.hdf5", 20.0)
+        run.merge("half", merged, "noise", "times")
+        shutil.copy(merged, run.release)
+        with pytest.raises(SealError, match=r"half\.hdf5: a stream's own output \(noise alone\)"):
+            run.seal()
+
     def test_the_times_without_data_are_published(self, run):
         segments = run.release / "E1-SEGMENTS.txt"
         segments.write_text("0 1000 1100\n")
@@ -401,6 +427,15 @@ class TestDescriptionsOfTheRun:
             run.seal(allow_embedded_record=True)
         assert "part.dat" in run.seal(allow_embedded_record=True, allow_unchecked=True).public_files
 
+    @pytest.mark.parametrize("without", ["records", "stream check"])
+    def test_an_unreadable_data_file_is_refused_without_the_stream_check(self, run, without):
+        (run.release / "part.npy").write_bytes(b"\x93NUMPY" + b"\x00\xff" * 40)
+        withheld = [run.root / "mdc.yaml"] if without == "records" else [run.root / "mdc.yaml", run.metadata]
+        with pytest.raises(SealError, match=r"part\.npy: a data file that cannot be read"):
+            seal_release(
+                run.release, withheld, run.root / "withheld.tar", allow_stream_output=without == "stream check"
+            )
+
     @pytest.mark.requires_gwpy
     @pytest.mark.parametrize("kept", [1.0, 0.9, 0.1])
     def test_a_frame_file_that_was_cut_off_is_refused(self, run, kept):
@@ -457,6 +492,40 @@ class TestSeeds:
         only = run.metadata / "strain.metadata.yaml"
         with pytest.raises(SealError, match=r"strain\.metadata\.yaml: .*seed' has 11 bits"):
             seal_release(run.release, [only], run.root / "withheld.tar")
+
+    def test_the_record_of_another_run_is_checked_beside_a_configuration(self, run):
+        run.configure(seed=2**127)
+        run.records["noise"]["seed"] = 1103
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        run.merge("strain", run.root / "output" / "strain.hdf5", "noise", "bbh")
+        with pytest.raises(SealError, match=r"'seed' has 11 bits, fewer than 40") as error:
+            run.seal()
+        assert str(error.value).count("11 bits") == 1  # both records have it
+
+    def test_a_derived_seed_that_happens_to_be_short_is_accepted(self, run):
+        run.configure(seed=2**127)
+        run.records["noise"]["seed"] = 2**54
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        assert run.seal().public_files
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "seed: 7\nnetworks: {one: {detectors: [H1], noise: {}}}\nsources: &a {self: *a}\n",
+            "- {seed: 7, networks: {one: {detectors: [H1], noise: {}}}}\n",
+            "a: 1\n---\nseed: 7\nnetworks: {one: {detectors: [H1], noise: {}}}\n",
+        ],
+        ids=["refers to itself", "in a list", "second document"],
+    )
+    def test_the_seed_of_a_configuration_in_another_form_is_found(self, run, text):
+        (run.metadata / "mdc.yaml").write_text(text)
+        with pytest.raises(SealError, match=r"mdc\.yaml: 'seed' has 3 bits"):
+            run.seal()
+
+    def test_a_merged_record_that_is_its_own_source_is_checked(self, run):
+        (run.metadata / "loop.yaml").write_text("&r\ntype: merged\nseed: 7\nsource_files: {self: *r}\n")
+        with pytest.raises(SealError, match=r"loop\.yaml: 'seed' has 3 bits"):
+            run.seal()
 
     def test_a_withheld_file_is_checked_whatever_its_size(self, run, monkeypatch):
         run.configure(seed=7)

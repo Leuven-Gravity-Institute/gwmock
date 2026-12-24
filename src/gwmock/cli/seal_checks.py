@@ -31,6 +31,12 @@ SCAN_LIMIT_BYTES = 16 * 1024 * 1024
 #: component's own seed cannot be asked for as many as the master seed.
 MASTER_SEED_BITS = 64
 SEED_BITS = 56
+#: Bits a recorded seed needs beside a withheld configuration. gwmock derives most of them, and of the 63 bits it
+#: draws the highest can be zero: one derived seed in 128 has fewer than 56, one in eight million fewer than 40.
+RECORDED_SEED_BITS = 40
+
+#: What a file holds if its run wrote signal and noise apart and the record does not say which one this is.
+_ONE_OF_BOTH = "signal or noise"
 
 #: Most channels of a file whose data are looked for under other channel names: every pairing of data and names is
 #: hashed, 24 of them for four channels. A file of more, as many as a stream's file has, must be a recorded merge.
@@ -285,20 +291,27 @@ def _withheld_documents(paths: Iterable[Path]) -> Iterator[tuple[Path, dict[Any,
     for path in paths:
         # Whatever its size: one that is left out here has its seeds and its streams unchecked.
         document = parse_document(path.read_text(encoding="utf-8")) if is_text(path) else None
-        if isinstance(document, dict):
-            yield path, document
+        for part in document if isinstance(document, list) else [document]:
+            if isinstance(part, dict):
+                yield path, part
 
 
 #: Noise arguments that make no noise of their own.
 _NOT_NOISE = {"glitches", "detectors", "seed", "low_frequency_cutoff", "high_frequency_cutoff", "fill_below_cutoff"}
 
 
-def _contents(record: Mapping[Any, Any]) -> set[str]:
-    """What a record's data hold: some of ``noise``, ``glitches`` and ``signal``; empty if it does not say."""
+def _contents(record: Mapping[Any, Any], above: tuple[int, ...] = ()) -> set[str]:
+    """What a record's data hold: some of ``noise``, ``glitches`` and ``signal``; empty if it does not say.
+
+    *above* are the records this one lies in, as a YAML alias can make a record its own source.
+    """
+    if id(record) in above:
+        return set()
     if isinstance(sources := record.get("source_files"), dict):
         held = [
-            _held_by(source, str(name), _contents(source)) if isinstance(source, dict) else set()
+            _held_by(source, str(name), _contents(source, (*above, id(record)))) if isinstance(source, dict) else set()
             for name, source in sources.items()
+            if not (isinstance(source, dict) and _is_duty_cycle(source, str(name)))
         ]
         # A source that does not say what it holds could be anything, so the sum is unknown too.
         return set().union(*held) if held and all(held) else set()
@@ -319,22 +332,30 @@ def _contents(record: Mapping[Any, Any]) -> set[str]:
 
 
 def _output_kinds(record: Mapping[Any, Any]) -> dict[str, str]:
-    """The kind of each output a run's record lists, by its file name."""
+    """The kind of each output a run's record lists, by its file name; none for a name of two kinds."""
     outputs = record.get("outputs")
-    return {
-        Path(str(output.get("path"))).name: str(output.get("kind"))
-        for output in (outputs if isinstance(outputs, list) else ())
-        if isinstance(output, dict)
-    }
+    kinds: dict[str, str] = {}
+    for output in outputs if isinstance(outputs, list) else ():
+        if isinstance(output, dict):
+            name, kind = Path(str(output.get("path"))).name, str(output.get("kind"))
+            kinds[name] = kind if kinds.get(name, kind) == kind else ""
+    return kinds
+
+
+def _is_duty_cycle(record: Mapping[Any, Any], name: str) -> bool:
+    """Whether one file of a run's record says when there are data, and holds no strain."""
+    return _output_kinds(record).get(Path(name).name, "").startswith("duty-cycle")
 
 
 def _held_by(record: Mapping[Any, Any], name: str, contents: set[str]) -> set[str]:
     """What one file of a record holds, of all the *contents* the record speaks of.
 
-    A run lists its signal and its noise apart, so one of its files has less than the run.
+    A run writes its signal and its noise apart, so one of its files has less than the run.
     """
+    if isinstance(record.get("source_files"), dict) or "signal" not in contents or contents == {"signal"}:
+        return contents
     kind = _output_kinds(record).get(Path(name).name, "")
-    return {"signal": contents & {"signal"}, "noise": contents - {"signal"}}.get(kind, contents)
+    return {"signal": {"signal"}, "noise": contents - {"signal"}}.get(kind, {_ONE_OF_BOTH})
 
 
 def _strain_digests(record: Mapping[Any, Any]) -> Iterator[tuple[str, set[str]]]:
@@ -344,23 +365,25 @@ def _strain_digests(record: Mapping[Any, Any]) -> Iterator[tuple[str, set[str]]]
     may well publish.
     """
     contents = _contents(record)
-    kinds = _output_kinds(record)
     for key in ("file_hashes", "content_hashes"):
         hashes = record.get(key)
         for name, digest in hashes.items() if isinstance(hashes, dict) else ():
-            if kinds.get(Path(str(name)).name, "").startswith("duty-cycle"):
+            if _is_duty_cycle(record, str(name)):
                 continue
             if held := _held_by(record, str(name), contents):
                 yield str(digest), held
 
 
 def _records(record: Mapping[Any, Any]) -> Iterator[Mapping[Any, Any]]:
-    """A record and the records of the files it was merged from."""
-    yield record
-    if isinstance(sources := record.get("source_files"), dict):
-        for source in sources.values():
-            if isinstance(source, dict):
-                yield from _records(source)
+    """A record and the records of the files it was merged from, each once."""
+    left, seen = [record], set()
+    while left:
+        if id(record := left.pop()) in seen:
+            continue
+        seen.add(id(record))
+        yield record
+        if isinstance(sources := record.get("source_files"), dict):
+            left.extend(source for source in sources.values() if isinstance(source, dict))
 
 
 class WithheldRun:
@@ -375,6 +398,7 @@ class WithheldRun:
         #: The channels each file of a stream holds, to recognise its data under other channel names.
         self.channels: set[tuple[str, ...]] = set()
         self.guessable: list[str] = []
+        self._reported: set[int] = set()
         records: list[tuple[Path, dict[Any, Any]]] = []
         configured = False
         for path, document in _withheld_documents(paths):
@@ -385,11 +409,12 @@ class WithheldRun:
                 records.append((path, document))
         for path, document in records:
             self._add_streams(document)
-            # The seeds of a record are those of its configuration, derived ones included; they are read only
-            # when no configuration is withheld to read them from.
-            for record in () if configured else _records(document):
+            # A record has the seeds of its configuration, derived ones included. With a configuration withheld those
+            # are known to be good, and what is looked for here is the record of another run.
+            for record in _records(document):
                 if isinstance(record.get("config"), dict):
-                    self._check_seeds(path.name, record["config"])
+                    self._check_seeds(path.name, record["config"], RECORDED_SEED_BITS if configured else None)
+                self._check_seeds(path.name, {"seed": record.get("seed")}, RECORDED_SEED_BITS)
 
     def _add_streams(self, document: Mapping[Any, Any]) -> None:
         for record in _records(document):
@@ -407,34 +432,47 @@ class WithheldRun:
                 if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
                     self.channels.add(tuple(sorted(set(map(str, channels)))))
 
-    def _check_seeds(self, name: str, document: Mapping[Any, Any]) -> None:
+    def _check_seeds(self, name: str, document: Mapping[Any, Any], bits: int | None = None) -> None:
         layout = isinstance(document.get("networks"), dict) or isinstance(document.get("sources"), dict)
         for where, value in _seeds(document):
-            needed = MASTER_SEED_BITS if layout and where == "seed" else SEED_BITS
-            if value.bit_length() < needed:
+            needed = bits or (MASTER_SEED_BITS if layout and where == "seed" else SEED_BITS)
+            # Once for each seed: every record of a run repeats it.
+            if value.bit_length() < needed and value not in self._reported:
+                self._reported.add(value)
                 # The value is not shown: the message may end up in a log.
                 self.guessable.append(f"{name}: '{where}' has {value.bit_length()} bits, fewer than {needed}")
 
-    def stream_reason(self, path: Path, sha256: str) -> tuple[str, bool] | None:
-        """Say why a file is or may be one stream's own output, and whether that is because it cannot be read."""
-        if not self.streams or f"sha256:{sha256}" in self.complete:
+    def data_reason(self, path: Path, sha256: str, *, streams: bool = True, unread: bool = True) -> str | None:
+        """Say why a data file cannot be published, or return None.
+
+        Args:
+            path: A file proposed for publication.
+            sha256: The digest of its bytes.
+            streams: Whether to refuse what is or may be one stream's own output.
+            unread: Whether to refuse a data file that cannot be read.
+        """
+        streams = streams and bool(self.streams)
+        if f"sha256:{sha256}" in self.complete or not (streams or unread):
             return None
         # The contents too: a frame written again, or copied through another tool, has other bytes.
         items = self._items(path)
+        if streams and (reason := self._stream_reason(items, sha256)):
+            return reason
+        return "a data file that cannot be read, so what it holds is not known" if unread and items is None else None
+
+    def _stream_reason(self, items: list[Any] | None, sha256: str) -> str | None:
         digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(items or []))
         contents = next((self.streams[digest] for digest in digests if digest in self.streams), None)
         if contents is not None:
-            return f"a stream's own output ({contents} alone); the strain minus it leaves the rest", False
-        if items is None:
-            return "a data file that cannot be read, so it is not known whether it is a stream's own output", True
-        if len(items) > MOST_CHANNELS and len(items) in map(len, self.channels):
+            return f"a stream's own output ({contents} alone); the strain minus it leaves the rest"
+        if items and len(items) > MOST_CHANNELS and len(items) in map(len, self.channels):
             from gwmock.cli.utils.hash import hash_content_items
 
             if hash_content_items(items) not in self.complete:
                 return (
                     f"a file of {len(items)} channels, as a stream's output has, too many to tell whether it is one with "
                     "its channels renamed; withhold the record of its merge if it is a merged file"
-                ), False
+                )
         return None
 
     def _items(self, path: Path) -> list[Any] | None:
@@ -473,8 +511,13 @@ class WithheldRun:
                 yield hash_content_items([(name, *item[1:]) for name, item in zip(channels, order, strict=True)])
 
 
-def _seeds(node: Any, where: Sequence[str] = ()) -> Iterator[tuple[str, int]]:
-    """Every integer given under a key named ``seed``, with its place."""
+def _seeds(node: Any, where: Sequence[str] = (), seen: set[int] | None = None) -> Iterator[tuple[str, int]]:
+    """Every integer given under a key named ``seed``, with its place, the first one for a part that YAML aliases repeat."""
+    seen = set() if seen is None else seen
+    if isinstance(node, Mapping | list):
+        if id(node) in seen:
+            return
+        seen.add(id(node))
     if isinstance(node, Mapping):
         for key, value in node.items():
             place = (*where, str(key))
@@ -484,7 +527,7 @@ def _seeds(node: Any, where: Sequence[str] = ()) -> Iterator[tuple[str, int]]:
                 if isinstance(value, int) and not isinstance(value, bool):
                     yield ".".join(place), value
             else:
-                yield from _seeds(value, place)
+                yield from _seeds(value, place, seen)
     elif isinstance(node, list):
         for index, value in enumerate(node):
-            yield from _seeds(value, (*where, str(index)))
+            yield from _seeds(value, (*where, str(index)), seen)
