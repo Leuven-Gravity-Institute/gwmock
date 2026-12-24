@@ -5,9 +5,14 @@ A sub-command to handle data generation using simulation plans.
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Annotated
 
 import typer
+
+if TYPE_CHECKING:
+    from gwmock.cli.utils.config import Config
+    from gwmock.cli.utils.networks import Component
 
 #: The resource-usage summary a run writes into its working directory.
 RESOURCE_USAGE_SUMMARY_FILE_NAME = "resource_usage_summary.json"
@@ -126,6 +131,31 @@ def _maybe_isolate(
     raise typer.Exit(exit_code)
 
 
+def _log_components(components: Iterable[Component], selected: Mapping[str, Config]) -> None:
+    """List the seeded components the selected streams are generated from, drawing each source to count its events."""
+    import logging  # pylint: disable=import-outside-toplevel
+
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator  # pylint: disable=import-outside-toplevel
+
+    logger = logging.getLogger("gwmock")
+    for component in components:
+        streams = [stream for stream in component.streams if stream in selected]
+        if not streams:
+            continue
+        orchestration = selected[streams[0]].orchestration
+        events = ""
+        if orchestration.population is not None:
+            events = f", {AdapterOrchestrator.count_events(orchestration.population, component.seed)} events"
+        logger.info(
+            "%s: seed %d (%s)%s, for %s",
+            component.name,
+            component.seed,
+            "derived" if component.derived else "given",
+            events,
+            ", ".join(streams),
+        )
+
+
 def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
     config_file_names: str | list[str],
     # Keyword-only: these are seven options of which five are bools, so a positional call binds them
@@ -184,7 +214,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         require_population_path_found,
     )
     from gwmock.cli.utils.streams import (  # pylint: disable=import-outside-toplevel
-        load_streams,
+        load_streams_and_components,
         refuse_override_into_sibling,
         select_streams,
     )
@@ -352,12 +382,13 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         else:
             logger.info("Config mode: %s", config_file_names_list[0])
             config_path = Path(config_file_names_list[0])
-            stream_configs = load_streams(config_path)
-            if stream_configs is None:
+            loaded = load_streams_and_components(config_path)
+            if loaded is None:
                 if streams:
                     raise ValueError(f"--stream was given, but {config_path} declares no streams.")
                 runs = [(None, load_config(file_name=config_path))]
             else:
+                stream_configs, components = loaded
                 if not metadata:
                     # gwmock writes the records regardless (resume reads them), so the flag only moves them
                     # to one fallback directory, where every stream's would overwrite the others'.
@@ -377,6 +408,8 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     refuse_override_into_sibling(stream_configs, next(iter(selected)), output_dir, metadata_dir)
                 logger.info("Running %d of %d stream(s): %s", len(selected), len(stream_configs), ", ".join(selected))
                 runs = list(selected.items())
+                if dry_run:
+                    _log_components(components, selected)
             if selected_part is not None:
                 if len(runs) > 1:
                     raise ValueError("--part splits one stream; name it with --stream.")

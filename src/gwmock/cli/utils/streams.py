@@ -43,6 +43,7 @@ from pydantic import ValidationError
 
 from gwmock.cli.duty_cycle import SEGMENTS_FILE, SEGMENTS_XML_FILE
 from gwmock.cli.utils.config import Config
+from gwmock.cli.utils.networks import Component, declares_networks, expand_networks
 
 #: The key that marks a multi-stream configuration.
 STREAMS_KEY = "streams"
@@ -59,9 +60,10 @@ def is_multi_stream(raw: Any) -> bool:
         raw: The configuration as parsed from YAML.
 
     Returns:
-        True when it is a mapping with a top-level ``streams`` key.
+        True when it is a mapping with top-level ``streams``, or with ``sources`` or ``networks``, which
+        expand to streams.
     """
-    return isinstance(raw, Mapping) and STREAMS_KEY in raw
+    return isinstance(raw, Mapping) and (STREAMS_KEY in raw or declares_networks(raw))
 
 
 def _same_key(key: Any) -> Any:
@@ -107,7 +109,7 @@ _KEYS_HANDED_ON = frozenset(
 _KEYS_FOLDED = {"signal": {"arguments", "waveform-backend-arguments"}, "noise": {"arguments"}}
 
 
-def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
+def refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
     """Refuse a mapping that spells one key with ``-`` and again with ``_``, at any depth.
 
     gwmock reads the two as one key and keeps one of the values. Where it hands the keys on as written they
@@ -130,22 +132,22 @@ def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str |
             continue
         name = _same_key(key)
         if section is None or name not in _KEYS_HANDED_ON:
-            _refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
+            refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
         elif name in _KEYS_FOLDED.get(section, ()):
-            _refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
+            refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
 
 
 def _refuse_two_spellings_in_stream(stream: Mapping[str, Any]) -> None:
     for part, section in (("globals", None), ("batch", "")):
         if isinstance(stream.get(part), Mapping):
-            _refuse_two_spellings(stream[part], part, section)
+            refuse_two_spellings(stream[part], part, section)
     orchestration = stream["orchestration"]
     if not isinstance(orchestration, Mapping):
         return
-    _refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
+    refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
     for section, settings in orchestration.items():
         if isinstance(settings, Mapping):
-            _refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
+            refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
 
 
 def _mapping(value: Any, what: str) -> Mapping[str, Any]:
@@ -694,13 +696,25 @@ def select_streams(configs: Mapping[str, Config], names: list[str] | None) -> di
 def load_streams(file_name: Path, encoding: str = "utf-8") -> dict[str, Config] | None:
     """Read a multi-stream configuration file into one validated configuration per stream.
 
+    See :func:`load_streams_and_components`, which also returns what the seeds belong to.
+    """
+    loaded = load_streams_and_components(file_name, encoding)
+    return None if loaded is None else loaded[0]
+
+
+def load_streams_and_components(
+    file_name: Path, encoding: str = "utf-8"
+) -> tuple[dict[str, Config], tuple[Component, ...]] | None:
+    """Read a multi-stream configuration file into its streams and its seeded components.
+
     Args:
         file_name: The configuration file.
         encoding: Its encoding.
 
     Returns:
-        Each stream's configuration by name, in the file's order; None when the file declares no
-        streams (it is then an ordinary configuration, read with ``load_config``).
+        Each stream's configuration by name, in the file's order, and the components of a file with
+        ``networks`` (none for one with ``streams``). None when the file declares neither: it is then an
+        ordinary configuration, read with ``load_config``.
 
     Raises:
         FileNotFoundError: If the file does not exist.
@@ -717,6 +731,9 @@ def load_streams(file_name: Path, encoding: str = "utf-8") -> dict[str, Config] 
         return None
     try:
         _refuse_repeated_keys(yaml.compose(text, Loader=yaml.SafeLoader))
-        return expand_streams(raw)
+        components: tuple[Component, ...] = ()
+        if declares_networks(raw):
+            raw, components = expand_networks(raw)
+        return expand_streams(raw), components
     except ValueError as error:
         raise ValueError(f"Configuration validation failed: {error}") from error

@@ -1026,7 +1026,7 @@ def load_config(file_name: Path, encoding: str = "utf-8") -> Config:
 
     if not isinstance(raw_config, dict):
         raise ValueError("Configuration must be a YAML dictionary")
-    if "streams" in raw_config:
+    if not {"streams", "sources", "networks"}.isdisjoint(raw_config):
         raise ValueError(
             f"{file_name} declares several streams. Run it with `gwmock simulate` (all streams, or one with "
             "--stream NAME); in Python, read it with gwmock.cli.utils.streams.load_streams."

@@ -205,6 +205,10 @@ the same submit file or log are refused. Log paths you set yourself under
 and between the tasks of an array, such as `%x-%a` for Slurm or
 `$(Cluster).$(Process)` for HTCondor.
 
+In a file with [sources and networks](configuration.md#sources-and-networks), a
+`batch` section under a source or network is merged over the shared one instead,
+so it holds only what differs.
+
 ### Split a signal stream into parts
 
 A stream of many long signals can take more time than one job may run. Its
