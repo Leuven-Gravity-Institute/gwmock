@@ -27,6 +27,7 @@ sources:
             arguments:
                 draw_orientation: true # sky position and orientation from the seed, not the catalogue
                 catalogues:
+                    # Dupletsa et al. 2026
                     - doi: 10.5281/zenodo.21682194
                       archive:
                           file: injections.zip
@@ -41,7 +42,7 @@ sources:
             minimum-frequency: 2.5
             projection-backend: jax
 
-    # Pop I/II and Pop III black holes, and primordial black holes.
+    # Three populations in one stream: Pop I/II black holes, Pop III black holes and primordial black holes (PBHs).
     bbh:
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
@@ -49,18 +50,21 @@ sources:
             arguments:
                 draw_orientation: true # sky position and orientation from the seed, not the catalogue
                 catalogues:
+                    # Pop I/II black holes, with their intermediate-mass black holes (Dupletsa et al. 2026)
                     - doi: 10.5281/zenodo.21682194
                       archive:
                           file: injections.zip
                           sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
                       file: injections/BBHs.h5
                       sha256: ee830ee8212f3c7109d2a08f52ffca58e6cd66ffd7fd5a06764009ee32d6d5fd
+                    # Pop III black holes (Dupletsa et al. 2026)
                     - doi: 10.5281/zenodo.21682194
                       archive:
                           file: injections.zip
                           sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
                       file: injections/BBHs_from_POP3.hdf5
                       sha256: 9bc491430b29f0f64512f9117c40c291d36750a14eb2961718a21f8a78038074
+                    # Primordial black holes, at 0.43 times the rate of Dupletsa et al. 2026
                     - doi: 10.5281/zenodo.25008073
                       file: PBHs_rate_x0.43.h5
                       sha256: 846be86cab9e9289f8fb5ec0ce0050f1c0de81bda8e2d9be8ae66ae17e184431
@@ -83,6 +87,7 @@ sources:
             arguments:
                 draw_orientation: true # sky position and orientation from the seed, not the catalogue
                 catalogues:
+                    # Iorio et al. 2023
                     - doi: 10.5281/zenodo.24127546
                       file: nsbh_iorio2023_F_alpha1.h5
                       sha256: 91057e685e5298a9f3b5d5611d41f414e9e10fc25d50f777b285b0afd23c50ac

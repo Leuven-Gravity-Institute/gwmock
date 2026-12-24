@@ -20,6 +20,23 @@ Both designs see the same sources. Each stream is written to frames of its own,
 in the channel `<detector>:RAW_STRAIN`. The strain a detector would record is
 the sum of its six streams.
 
+## Sources
+
+The compact binaries are drawn from published catalogues. Each catalogue is one
+year of mergers, and `gwmock simulate config.yaml --dry-run` prints how many
+events your seed draws.
+
+| Stream | Population                                                                           | Zenodo record                                   | File                         | Mergers a year |
+| ------ | ------------------------------------------------------------------------------------ | ----------------------------------------------- | ---------------------------- | -------------- |
+| `bns`  | Binary neutron stars, Dupletsa et al. 2026                                           | [21682194](https://zenodo.org/records/21682194) | `BNSs.hdf5`                  | 351,205        |
+| `bbh`  | Pop I/II black holes, Dupletsa et al. 2026                                           | [21682194](https://zenodo.org/records/21682194) | `BBHs.h5`                    | 129,491        |
+| `bbh`  | Pop III black holes, Dupletsa et al. 2026                                            | [21682194](https://zenodo.org/records/21682194) | `BBHs_from_POP3.hdf5`        | 3,393          |
+| `bbh`  | Primordial black holes (PBHs), Dupletsa et al. 2026 at 0.43 times their rate density | [25008073](https://zenodo.org/records/25008073) | `PBHs_rate_x0.43.h5`         | 825,678        |
+| `nsbh` | Neutron star + black hole binaries, Iorio et al. 2023                                | [24127546](https://zenodo.org/records/24127546) | `nsbh_iorio2023_F_alpha1.h5` | 39,027         |
+
+The three black-hole populations share the `bbh` stream and its waveform model.
+To leave one out, delete its entry under `catalogues`.
+
 ## What you need
 
 - gwmock with its `gwpy`, `jax` and `deepextractor` extras.

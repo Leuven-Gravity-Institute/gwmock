@@ -76,7 +76,8 @@ What you are most likely to change:
 - **Networks.** `detectors`, and the `psd_file` of the noise and glitches. To
   leave a source out of a network, take it off the network's list.
 - **Sources.** The `catalogues` of each population, named by Zenodo DOI, file
-  and SHA-256. gwmock downloads and checks them, so there are no population
+  and SHA-256. The `bbh` source holds three: Pop I/II, Pop III and primordial
+  black holes. gwmock downloads and checks them, so there are no population
   files to prepare. See the
   [gwmock-pop documentation](https://leuven-gravity-institute.github.io/gwmock-pop/user_guide/published_populations/#in-a-gwmock-configuration).
 - **Signals.** `waveform-model` and `minimum-frequency`. A lower
@@ -113,6 +114,10 @@ gwmock run ../short.yaml --local
 This samples the events, generates all twelve streams and adds them up. The
 strain is in `output/triangle/strain/` and `output/2l/strain/`.
 
+To run the short file on the cluster instead, add the `batch` section of
+[step 3](#3-describe-the-jobs) and leave out `--local`. Leave out the `chunks`
+too: parts beyond the number of events do nothing, but still wait in the queue.
+
 The first run downloads the source catalogues and a 2.3 GB glitch dataset into a
 cache in your home directory. The full run finds them there.
 
@@ -133,8 +138,6 @@ stream:
         submit:
             account: my_account
             time: '72:00:00' # keep the quotes: YAML reads 72:00:00 as a number
-        extra_lines:
-            - source ~/venvs/gwmock/bin/activate
     ```
 
 === "HTCondor"
@@ -147,9 +150,12 @@ stream:
             request_cpus: 1
             request_memory: 16GB
             request_disk: 4GB
-        extra_lines:
-            - source ~/venvs/gwmock/bin/activate
     ```
+
+The jobs use the gwmock you submit with, so its environment must be in a
+directory the compute nodes can read. If your cluster needs more set-up, such as
+loading modules, put those commands under `extra_lines`
+([Submitting to a Cluster](cluster.md)).
 
 This gives one job per stream, and one more for sampling the events, for merging
 each network and for sealing. The binary sources hold most of the work, and one

@@ -58,3 +58,13 @@ def test_each_source_has_a_seed_and_catalogues_of_its_own(streams):
     assert len({draw["seed"] for draw in draws}) == len(draws)
     files = [entry["file"] for draw in draws for entry in draw["catalogues"]]
     assert len(files) == len(set(files)) == 5
+
+
+def test_the_black_holes_are_pop_i_ii_pop_iii_and_primordial(streams):
+    for design in ("triangle", "2l"):
+        entries = streams[f"{design}-bbh"].orchestration.population.arguments["catalogues"]
+        assert [(entry["doi"], entry["file"]) for entry in entries] == [
+            ("10.5281/zenodo.21682194", "injections/BBHs.h5"),
+            ("10.5281/zenodo.21682194", "injections/BBHs_from_POP3.hdf5"),
+            ("10.5281/zenodo.25008073", "PBHs_rate_x0.43.h5"),
+        ]
