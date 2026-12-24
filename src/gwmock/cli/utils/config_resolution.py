@@ -137,3 +137,25 @@ def resolve_max_samples(
     # Default
     logger.debug("No max_samples or total_duration specified, defaulting to 1")
     return 1
+
+
+def resolve_timing(global_args: dict[str, Any]) -> dict[str, float]:
+    """The numbers a run takes its segments from, as arguments of its simulator.
+
+    Args:
+        global_args: Global simulator arguments (normalized with underscores)
+
+    Returns:
+        ``max_samples``, ``duration``, ``sampling_frequency``, ``start_time`` and ``segment_gap``.
+
+    Raises:
+        ValueError: If one of them is not a number, or a gapped configuration's span does not divide into
+            whole segments.
+    """
+    return {
+        "max_samples": resolve_max_samples({}, global_args),
+        "duration": float(global_args.get("duration", 4.0)),
+        "sampling_frequency": float(global_args.get("sampling_frequency", 4096.0)),
+        "start_time": float(global_args.get("start_time", 0.0)),
+        "segment_gap": resolve_segment_gap({}, global_args),
+    }

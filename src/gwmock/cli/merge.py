@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -72,8 +73,29 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         ),
     ]
     | None = None,
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            help=(
+                "Merge the streams of every network of this configuration into one strain file per detector and "
+                "frame, adding up the parts of split sources first."
+            ),
+        ),
+    ]
+    | None = None,
+    network: Annotated[
+        list[str],
+        typer.Option("--network", help="With --config, merge this network only. Repeat for several."),
+    ]
+    | None = None,
+    part: Annotated[
+        str,
+        typer.Option("--part", help="With --config, merge the k-th of n shares of the frames (k/n), as one job."),
+    ]
+    | None = None,
     overwrite: Annotated[
-        bool, typer.Option("--overwrite", help="With --parts, replace merged files that exist.")
+        bool, typer.Option("--overwrite", help="With --parts or --config, replace merged files that exist.")
     ] = False,
     skip_unmatched: Annotated[
         bool,
@@ -164,7 +186,10 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
 
         output_dir (Path | None): Directory a whole-segment merge or a merge of parts writes its files to.
         parts (Path | None): Metadata directory of a split stream whose parts are to be added up.
-        overwrite (bool): In a merge of parts, replace output files that exist.
+        config (Path | None): Configuration with ``networks`` whose streams are to be merged.
+        network (list[str] | None): In a merge of a configuration, the networks to merge instead of all.
+        part (str | None): In a merge of a configuration, ``k/n``, the share of the frames to merge.
+        overwrite (bool): In a merge of parts or of a configuration, replace output files that exist.
         skip_unmatched (bool): In a whole-segment merge, skip with a warning each channel written to
             one file only, instead of refusing the record.
         copy_channel (list[str] | None): Channels carried into the merged file unchanged, each read
@@ -181,6 +206,19 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         "split_metadata": split_metadata,
         "embed_metadata": embed_metadata,
     }
+    if config is not None:
+        if file_names or metadata or output or output_channel or copy_channel or parts or output_dir:
+            raise ValueError(
+                "--config finds the files, their records and where the merged ones go itself; it takes only "
+                "--network, --part, --overwrite and the options about the record."
+            )
+        from gwmock.cli.merge_networks import merge_networks
+
+        merge_networks(config, networks=network, part=part, overwrite=overwrite, options=options)
+        return
+    if network or part:
+        raise ValueError("--network and --part go with --config.")
+
     if parts is not None:
         if file_names or metadata or output or output_channel or copy_channel:
             raise ValueError(
@@ -558,10 +596,32 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
     if options["embed_metadata"] is None:
         # One answer for the stream: a frame that the part told not to embed does not reach is released with the rest.
         options = {**options, "embed_metadata": not split.withholds_record}
-    typer.echo("Validating files...")
-    for _, sources in split.frames.values():
-        _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
-    for whole, (channels, sources) in sorted(split.frames.items()):
+    write_split_frames(targets, split.frames, options=options)
+    typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
+
+
+def write_split_frames(
+    targets: Mapping[Path, Path],
+    frames: Mapping[Path, tuple[list[str], list[tuple[Path, Path]]]],
+    *,
+    options: dict,
+    checked: bool = False,
+) -> None:
+    """Add up the part files of each of *frames*, as :class:`~gwmock.cli.utils.parts.SplitStream` holds them.
+
+    Every part file is compared with its record before the first frame is written.
+
+    Args:
+        targets: Where each frame is written.
+        frames: The channels of each frame, and its part files with their records.
+        options: The options about the record, passed to each merge.
+        checked: Whether the caller has compared the part files with their records.
+    """
+    if not checked:
+        typer.echo("Validating files...")
+        for _, sources in frames.values():
+            _check_hashes([path for path, _ in sources], [str(record) for _, record in sources])
+    for whole, (channels, sources) in sorted(frames.items()):
         targets[whole].parent.mkdir(parents=True, exist_ok=True)
         _merge_files(
             file_names=[path for path, _ in sources],
@@ -571,7 +631,6 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
             checked=True,
             **options,
         )
-    typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
 
 
 def _merge_run_segments(
