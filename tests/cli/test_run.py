@@ -1450,8 +1450,7 @@ def test_only_what_the_tasks_have_written_is_sealed(challenge, monkeypatch, file
     elif change == "link":
         file.symlink_to(kept.absolute())
     output = " ".join(_run(code=1).split())
-    if change == "other":
-        assert f"is not the file that {writer} wrote" in output
+    assert f"is not the file that {writer} wrote" in output
     assert not Path("withheld.tar").exists()
     assert not Path("release/SHA256SUMS").exists()
     file.unlink(missing_ok=True)

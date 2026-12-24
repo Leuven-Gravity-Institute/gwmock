@@ -824,6 +824,8 @@ class Pipeline:
         for name, source in merged.items():
             network = name.partition("/")[0]
             self._refuse_changed(source.with_suffix(".metadata.yaml"), noted[network], f"the merge of '{network}'")
+            if source.is_symlink() or not source.is_file():  # some versions of Python link to what a link leads to
+                self._refuse_changed(source, noted[network], f"the merge of '{network}'")
         for name, source in merged.items():
             _clear_for(source, release / name, aside / name)
             _link(source, release / name)
