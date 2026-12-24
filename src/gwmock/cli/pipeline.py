@@ -106,8 +106,27 @@ def _write(path: Path, content: Any) -> None:
     temporary.replace(path)
 
 
-def _number_of_parts(batch: BatchConfig | None) -> int | None:
+def _number_of_parts(batch: BatchConfig | None, what: str) -> int | None:
+    """How many parts the settings of *what* ask for, or None for one job.
+
+    Raises:
+        ValueError: If they ask for a split that would not happen.
+    """
     chunks = None if batch is None else batch.chunks
+    if chunks is not None:
+        if chunks.model_extra:
+            raise ValueError(
+                f"'chunks' of {what} does not take {', '.join(sorted(chunks.model_extra))}; it takes enabled, "
+                "n-chunks and parallel."
+            )
+        given = chunks.model_fields_set
+        if chunks.enabled and "n_chunks" not in given:
+            raise ValueError(f"'chunks' of {what} is enabled without a number of parts. Add 'n-chunks'.")
+        if "n_chunks" in given and "enabled" not in given:
+            raise ValueError(
+                f"'chunks' of {what} has 'n-chunks' but not 'enabled'. Add 'enabled: true' to split it, or "
+                "'enabled: false' to keep the number for later."
+            )
     return chunks.n_chunks if chunks is not None and chunks.enabled and chunks.parallel else None
 
 
@@ -156,21 +175,36 @@ class Pipeline:
         base = {key: value for key, value in shared.items() if key not in (_STAGES_KEY, "chunks")}
         return BatchConfig.model_validate(merge_globals(base, stages.get(stage) or {}))
 
+    def _refuse_chunks_without_effect(self) -> None:
+        """Refuse 'chunks' where nothing is split. Those at the top level are for the sources, so they may stay."""
+        stages = (self._raw.get("batch") or {}).get(_STAGES_KEY) or {}
+        networks = self._raw.get(NETWORKS_KEY) or {}
+        sections = {f"the stage '{stage}'": stages.get(stage) for stage in (SAMPLE, SEAL)} if stages else {}
+        sections |= {
+            f"the noise and glitches of network '{name}'": section.get("batch") for name, section in networks.items()
+        }
+        for what, section in sections.items():
+            if isinstance(section, Mapping) and section.get("chunks"):
+                raise ValueError(
+                    f"'chunks' is set for {what}, which cannot be split. Only a source's events and the merge can."
+                )
+
     def _plan(self) -> Iterator[Job]:
         from gwmock.cli.utils.parts import config_for_part
         from gwmock.cli.utils.streams import segment_starts
 
+        self._refuse_chunks_without_effect()
         yield Job(SAMPLE, SAMPLE, batch=self._stage_batch(SAMPLE))
         for stream, config in self.streams.items():
             orchestration = config.orchestration
             splits = orchestration.noise is None and orchestration.population is not None
-            count = _number_of_parts(config.batch) if splits else None
+            count = _number_of_parts(config.batch, f"stream '{stream}'") if splits else None
             if count is not None:
                 config_for_part(config, PopulationPart(index=1, count=count))  # refuses what cannot be split
             yield Job(f"{GENERATE}-{stream}", GENERATE, stream, count, (SAMPLE,), config.batch)
         merge = self._stage_batch(MERGE)
         for network, strain in self.strains.items():
-            count = _number_of_parts(merge)
+            count = _number_of_parts(merge, "the merge")
             if count is not None:
                 count = min(count, len(segment_starts(self.streams[strain.streams[0]])))
             needs = tuple(f"{GENERATE}-{stream}" for stream in strain.streams)
@@ -352,6 +386,11 @@ class Pipeline:
         file = self._events_file(stream)
         return None if file is None else json.loads(file.read_text(encoding="utf-8"))["events_sha256"]
 
+    def _number_of_events(self, stream: str) -> int:
+        file = self._events_file(stream)
+        assert file is not None  # noqa: S101 - only a source's stream is split
+        return json.loads(file.read_text(encoding="utf-8"))["n_events"]
+
     def _sample(self) -> None:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
         from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events, plain_value
@@ -394,6 +433,14 @@ class Pipeline:
                     f"The events drawn for stream '{stream}' are not those in {self._events_file(stream)}. Are its "
                     "catalogue and the versions of gwmock and gwmock-pop the same as when they were sampled?"
                 )
+        if part is not None:
+            # More parts than events would each write a frame of zeros, so the events are split into fewer.
+            index, count = (int(number) for number in part.split("/"))
+            used = min(count, max(1, self._number_of_events(stream)))
+            if index > used:
+                logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
+                return
+            part = f"{index}/{used}"
         _simulate_impl(str(self.config), streams=[stream], part=part)
 
     def _merge(self, network: str, part: str | None) -> None:
@@ -541,9 +588,10 @@ class Pipeline:
             number = 1 + max((int(path.name) for path in jobs_directory.glob("[0-9]*")), default=0)
             directory = jobs_directory / f"{number:04d}"
             scripts = self._write_scripts(directory)
+            tasks = sum(len(self.left(job)) for job in self.jobs.values())
             submission = self._submit_slurm(scripts) if self.scheduler == "slurm" else self._submit_condor(directory)
             _write(self._submission_file, submission)
-        typer.echo(f"Submitted {len(scripts)} job(s). Their logs are in {directory}.")
+        typer.echo(f"Submitted {len(scripts)} job(s) with {tasks} task(s) in all. Their logs are in {directory}.")
         typer.echo("When they have ended, give the same command again: it submits whatever has not finished.")
 
     # ----- schedulers
@@ -641,13 +689,16 @@ class Pipeline:
     def _script(self, job: Job, index: str) -> list[str]:
         """The lines that run a task, whose number is the shell expression *index*."""
         assert job.batch is not None  # noqa: S101 - a file without 'batch' runs here
-        # The user's own set-up says which gwmock to use; without one it is the one running now.
+        # The user's own set-up says which gwmock to use; where it finds none, it is the one running now.
         beside = Path(sys.executable).with_name("gwmock")
-        program = "gwmock" if job.batch.extra_lines or not beside.exists() else shlex.quote(str(beside))
+        found = beside.exists()
+        program = shlex.quote(str(beside)) if found and not job.batch.extra_lines else "gwmock"
+        fallback = [f'export PATH="$PATH":{shlex.quote(str(beside.parent))}'] if found and job.batch.extra_lines else []
         task = f'"{job.task(index)}"' if job.count is not None else shlex.quote(job.task(1))
         return [
             f"cd {shlex.quote(str(Path.cwd()))} || exit 1",
             *(job.batch.extra_lines or []),
+            *fallback,
             f"exec {program} run {shlex.quote(str(self.config))} --task {task} --submitted",
         ]
 
