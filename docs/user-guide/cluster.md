@@ -98,7 +98,8 @@ records; keep it back until the reveal. See
 The settings are checked before the first job. Refused are:
 
 - a master seed that can be guessed
-- a network without noise, whose strain would show its signals
+- a network without noise, whose strain would show its signals, and one without
+  a source
 - an archive inside the release directory or the other way round, and one named
   like a network or the checksum file
 - names of merged files or networks that the seal does not take
@@ -114,7 +115,9 @@ Everything is under `pipeline/` in the working directory: `events/` has the
 event list of each source, `done/` a marker for each finished task, and
 `jobs/0001/` the scripts and logs of the first submission. The event lists give
 the answer to a blind challenge, so keep the directory private. To generate a
-finished stream again, delete its marker, frames and records.
+finished stream again, delete its markers, frames and records. Its network is
+then merged and sealed again too, so if there is a sealed release already, move
+its directory and archive away first.
 
 Every job takes its events from these lists, so all networks and parts hold the
 same ones, whatever processors the nodes have. Each job also draws the events
@@ -137,7 +140,8 @@ Let the task finish first: a job that finds its task running already fails, and
 the jobs that need it do not start.
 
 Every node must see the working directory and your home directory, where the
-cache is.
+caches are. If you set `XDG_CACHE_HOME` to keep them elsewhere, set it in the
+jobs as well, with `extra_lines`.
 
 ## Overview
 

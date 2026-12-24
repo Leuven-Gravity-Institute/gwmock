@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from typer.testing import CliRunner
 
 from gwmock.cli.main import app
 from gwmock.cli.pipeline import Pipeline, PipelineError, _ranges
+from gwmock.cli.utils.checkpoint import CheckpointManager
 
 pytestmark = pytest.mark.requires_gwpy
 
@@ -70,6 +73,12 @@ CHALLENGE: dict[str, Any] = {
             "sources": ["burst"],
         },
     },
+}
+_BLIP = {
+    "kind": "blip",
+    "rate": 0.2,
+    "amplitude_distribution": {"distribution": "lognormal", "mean": 1.0e-21, "std": 0.0},
+    "width": 0.01,
 }
 _BATCH = {
     "slurm": {"scheduler": "slurm", "job-name": "mdc", "resources": {"mem": "4GB"}, "submit": {"time": "1:00:00"}},
@@ -226,11 +235,11 @@ def test_the_same_command_goes_on_after_a_failure(challenge, monkeypatch):
     ran: list[str] = []
     simulate = simulate_module._simulate_impl
 
-    def failing_once(config, *, streams, part):
+    def failing_once(config, *, streams, part, configuration_sha256):
         ran.append(streams[0])
         if streams == ["one-burst"] and ran.count("one-burst") == 1:
             raise simulate_module.typer.Exit(1)
-        simulate(config, streams=streams, part=part)
+        simulate(config, streams=streams, part=part, configuration_sha256=configuration_sha256)
 
     monkeypatch.setattr(simulate_module, "_simulate_impl", failing_once)
     assert "generate:one-burst failed" in _run(code=1)
@@ -959,6 +968,221 @@ def test_two_commands_do_not_work_on_one_pipeline(challenge):
     pipeline = Pipeline(_write(challenge))
     with pipeline._alone(), pytest.raises(PipelineError, match="Another"), Pipeline(Path("mdc.yaml"))._alone():
         pass
+
+
+# ----- going on after a stop at a bad moment
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_stopped_stream_resumes_after_its_job_settings_changed(challenge, monkeypatch, split):
+    _with_batch(challenge, "slurm")
+    if not split:
+        challenge["sources"]["burst"]["batch"] = {}
+    whole = copy.deepcopy(challenge)
+    whole["globals"]["working-directory"] = "whole"
+    _write(whole)
+    _run("--local")
+
+    _write(challenge)
+    _run("--task", "sample")
+    task = "generate:one-burst" + (":1/3" if split else "")
+
+    save = CheckpointManager.save_checkpoint
+
+    def stop(self, **state):
+        save(self, **state)
+        raise RuntimeError("time limit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointManager, "save_checkpoint", stop)
+        assert "time limit" in _run("--task", task, code=1)
+
+    assert len(list(Path("output/one/burst").rglob("*.hdf5"))) == 1
+    challenge["batch"]["submit"]["time"] = "72:00:00"
+    challenge["sources"]["burst"].setdefault("batch", {})["resources"] = {"mem": "64GB"}
+    _write(challenge)
+    _run("--local")
+    for file in Path("output/one/strain").glob("*.hdf5"):
+        np.testing.assert_array_equal(_strain(file), _strain(Path("whole") / file))
+
+
+def test_a_configuration_can_be_named_like_a_metadata_file(challenge):
+    Path("metadata-challenge.yaml").write_text(yaml.safe_dump(challenge))
+    result = CliRunner().invoke(app, ["run", "metadata-challenge.yaml"])
+    assert result.exit_code == 0, result.output
+    assert len(list(Path("output").glob("*/strain/*.hdf5"))) == 4
+
+
+def test_a_working_directory_that_is_a_link_is_sealed(challenge):
+    Path("disk").mkdir()
+    Path("work").symlink_to("disk")
+    challenge["globals"]["working-directory"] = "work"
+    challenge["seal"] = {}
+    _write(challenge)
+    _run()
+    assert sorted(path.name for path in Path("disk/release").iterdir()) == ["SHA256SUMS", "one", "two"]
+
+
+def test_noise_and_glitches_without_a_source_are_not_sealed(challenge):
+    """The seal takes them for a stream's own output, but only once everything has been generated."""
+    challenge["networks"]["one"]["glitches"] = {"models": [_BLIP]}
+    del challenge["networks"]["one"]["sources"]
+    challenge["seal"] = {}
+    _write(challenge)
+    assert "noise and a source in every network" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+def test_the_event_directory_is_there_without_a_population(challenge):
+    """The seal withholds it; a source such as a stochastic background has no events."""
+    pipeline = Pipeline(_write(challenge))
+    pipeline.components = []
+    pipeline._sample()
+    assert Path("pipeline/events").is_dir()
+
+
+@pytest.mark.parametrize("stopped_in", ["_write_sums", "rmtree"])
+def test_a_seal_that_was_stopped_is_made_again(challenge, monkeypatch, stopped_in):
+    import gwmock.cli.pipeline as pipeline_module
+    import gwmock.cli.seal as seal_module
+
+    challenge["seal"] = {}
+    path = _write(challenge)
+    _run("--task", "sample")
+    pipeline = Pipeline(path)
+    for job in pipeline.jobs.values():
+        if job.stage != "seal":
+            pipeline.run_task(job.task(1))
+
+    def stop(*_, **options):
+        if not options:  # the first removal of what is withheld ignores errors
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            *{"_write_sums": (seal_module, stopped_in), "rmtree": (pipeline_module.shutil, stopped_in)}[stopped_in],
+            stop,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.run_task("seal")
+    assert Path("withheld.tar").exists()
+    assert Path("release/SHA256SUMS").exists() == (stopped_in == "rmtree")
+    _run()
+    sums = dict(reversed(line.split("  ")) for line in Path("release/SHA256SUMS").read_text().splitlines())
+    assert sums["withheld.tar"] == hashlib.sha256(Path("withheld.tar").read_bytes()).hexdigest()
+    assert not Path("pipeline/sealing.json").exists()
+
+
+def test_a_seal_that_was_refused_leaves_later_archives_alone(challenge, monkeypatch):
+    import gwmock.cli.seal as seal_module
+
+    challenge["seal"] = {}
+    _write(challenge)
+
+    def refuse(*_, **__):
+        raise ValueError("a leak")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(seal_module, "_refuse_leaks", refuse)
+        assert "a leak" in _run(code=1)
+    Path("withheld.tar").write_text("of another challenge")
+    assert "exists already" in " ".join(_run(code=1).split())
+    assert Path("withheld.tar").read_text() == "of another challenge"
+
+
+def test_a_stream_generated_again_is_merged_and_sealed_again(challenge):
+    challenge["seal"] = {}
+    path = _write(challenge)
+    _run()
+    pipeline = Pipeline(path)
+    for file in Path("output/one/burst").glob("*"):
+        file.unlink()
+    for file in Path("metadata/one/burst").glob("*"):
+        file.unlink()
+    pipeline._marker("generate:one-burst").unlink()
+    assert {name: len(pipeline.left(job)) for name, job in pipeline.jobs.items() if pipeline.left(job)} == {
+        "generate-one-burst": 1,
+        "merge-one": 1,
+        "seal": 1,
+    }
+    assert "exists already" in " ".join(_run(code=1).split())  # the sealed release is of the earlier data
+    Path("withheld.tar").rename("earlier.tar")
+    Path("release").rename("earlier")
+    pipeline.run_task("generate:one-burst")
+    assert not pipeline._marker("merge:one").exists()
+    assert pipeline._marker("merge:two").exists()
+    _run()
+    assert Path("release/SHA256SUMS").exists()
+
+
+@pytest.mark.parametrize("number", [1, 3])
+def test_a_job_slurm_took_without_answering_is_found_by_its_script(challenge, programs, monkeypatch, number):
+    """Submitting it again would run its task twice."""
+    import gwmock.cli.pipeline as pipeline_module
+
+    _write(_with_batch(challenge, "slurm"))
+    command = Pipeline._command
+
+    def stopped(self, *arguments, **options):
+        result = command(self, *arguments, **options)
+        if arguments[0] == "sbatch" and len(_calls(programs, "sbatch")) == number:
+            raise pipeline_module.PipelineError("'sbatch' did not answer within 300 s.")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Pipeline, "_command", stopped)
+        assert "did not answer" in _run(code=1)
+    script = _calls(programs, "sbatch")[-1].split()[-1]
+    (programs / "running").write_text(f"{100 + number} {script}\n7 /elsewhere/seal.submit\n")
+    message = " ".join(_run(code=1).split())
+    assert f"have not ended: {100 + number}. Wait" in message
+    (programs / "running").unlink()
+    _run()
+    assert len(_calls(programs, "sbatch")) == number + 8
+
+
+def test_a_graph_htcondor_took_without_answering_is_not_submitted_again(challenge, programs, monkeypatch):
+    import gwmock.cli.pipeline as pipeline_module
+
+    _write(_with_batch(challenge, "htcondor"))
+    command = Pipeline._command
+
+    def stopped(self, *arguments, **options):
+        result = command(self, *arguments, **options)
+        if arguments[0] == "condor_submit_dag":
+            raise pipeline_module.PipelineError("'condor_submit_dag' did not answer within 300 s.")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Pipeline, "_command", stopped)
+        _run(code=1)
+    message = " ".join(_run(code=1).split())
+    assert "have not ended" in message
+    assert "condor_q" in message
+    assert len(_calls(programs, "condor_submit_dag")) == 1
+
+
+def test_a_graph_htcondor_refused_can_be_submitted_again(challenge, programs):
+    _write(_with_batch(challenge, "htcondor"))
+    answer = (programs / "condor_submit_dag").read_text()
+    (programs / "condor_submit_dag").write_text("#!/bin/bash\necho no >&2; exit 1\n")
+    assert "HTCondor refused" in _run(code=1)
+    (programs / "condor_submit_dag").write_text(answer)
+    _run()
+    assert json.loads(Path("pipeline/submission.json").read_text())["jobs"] == ["77"]
+
+
+def test_a_cluster_set_in_the_environment_is_asked_for_its_jobs(challenge, programs, monkeypatch):
+    monkeypatch.setenv("SBATCH_CLUSTERS", "far")
+    _write(_with_batch(challenge, "slurm"))
+    _run()
+    assert all(call.endswith("--clusters=far") for call in _calls(programs, "squeue"))
+
+
+def test_a_system_without_file_locks_runs_the_challenge(challenge, monkeypatch):
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    _write(challenge)
+    _run("--task", "sample")
 
 
 def test_ranges():

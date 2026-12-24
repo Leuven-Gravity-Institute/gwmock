@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-import tempfile
+import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
@@ -220,7 +220,7 @@ def _is_remote_url(value: Any) -> bool:
 
 def _glitch_population_cache_directory() -> Path:
     """Return the cache directory for downloaded glitch population/PSD files."""
-    return Path(tempfile.gettempdir()) / "gwmock" / "noise_glitches"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "gwmock" / "noise_glitches"
 
 
 #: Any rate serves the waveform that makes a glitch model fetch its data.

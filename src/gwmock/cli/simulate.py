@@ -175,6 +175,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     isolate: bool = False,
     streams: list[str] | None = None,
     part: str | None = None,
+    configuration_sha256: str | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -198,6 +199,8 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         isolate: Reproduction mode: re-run inside the recorded environment.
         streams: Names of the streams to run from a multi-stream configuration; all when empty.
         part: ``k/n`` to generate only part k of n of the one signal stream being run.
+        configuration_sha256: What identifies the configuration when a stopped run is resumed, in place of the digest
+            of the whole file. The file is then a configuration, whatever its name.
 
     Returns:
         None
@@ -242,7 +245,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         selected_part = None if part is None else parse_part(part)
 
         # ===== Auto-detect mode: Config file vs Metadata files =====
-        if len(config_file_names_list) == 1:
+        if configuration_sha256 is not None:
+            is_metadata = False
+        elif len(config_file_names_list) == 1:
             # Single argument: could be YAML config or metadata file
             single_path = Path(config_file_names_list[0])
             is_metadata = (
@@ -431,7 +436,12 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     logger.info("Running part %s", part_label(selected_part))
                 stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
                 plan = create_plan_from_config(
-                    config, stream_checkpoint_dir, author=author, email=email, config_file=config_path
+                    config,
+                    stream_checkpoint_dir,
+                    author=author,
+                    email=email,
+                    config_file=config_path,
+                    resume_sha256=configuration_sha256,
                 )
                 logger.info(
                     "Created simulation plan%s with %d batches",

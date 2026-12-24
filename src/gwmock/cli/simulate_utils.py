@@ -3088,7 +3088,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     # The projection effects as resolved, not only as written: a configuration that omits them gets
     # the defaults, which are not in the config hash and are not what an older gwmock projected with.
     plan_sha256 = run_fingerprint(
-        [batch.config_sha256 for batch in plan.batches],
+        [batch.resume_sha256 or batch.config_sha256 for batch in plan.batches],
         output_directory,
         metadata_directory,
         referenced_populations,
