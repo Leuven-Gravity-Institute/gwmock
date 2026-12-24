@@ -269,17 +269,18 @@ class Pipeline:
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
             raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
-        if archive.is_relative_to(self.directory):
-            raise PipelineError(f"The archive {archive} must be outside {self.directory}, which the seal clears up.")
         # It is published beside the data in the end.
         if archive.name in {DEFAULT_SUMS_NAME, *self.strains} or re.search(r"[\n\r\\]", archive.name):
             raise PipelineError(f"The archive cannot be named {archive.name!r}. Give another 'archive' under 'seal'.")
-        for own in self._own_paths():
-            if release.is_relative_to(own) or own.is_relative_to(release):
-                raise PipelineError(
-                    f"The release directory {release} overlaps {own}, which is not published. Give another "
-                    "'directory' under 'seal'."
-                )
+        for key, path in (("directory", release), ("archive", archive)):
+            for own in self._own_paths():
+                if path.is_relative_to(own) or own.is_relative_to(path):
+                    raise PipelineError(
+                        f"The '{key}' under 'seal', {path}, overlaps {own}, which the pipeline reads or writes itself. "
+                        "Give another."
+                    )
+        if release.is_relative_to(archive):
+            raise PipelineError(f"The release directory {release} cannot be inside the archive {archive}.")
         unexpected = self._unexpected_in_release(release)
         if unexpected:
             raise PipelineError(
@@ -425,7 +426,7 @@ class Pipeline:
         return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
 
     def _own_paths(self) -> list[Path]:
-        """What the pipeline reads and writes, none of which may be in the release directory or hold it."""
+        """What the pipeline reads and writes, which what the seal writes must stay clear of."""
         outputs = [config.globals.output_directory or "output" for config in self.streams.values()]
         outputs += [strain.directory for strain in self.strains.values()]
         own = [self.config, self.directory, *self._metadata(), *(self.working_directory / path for path in outputs)]
