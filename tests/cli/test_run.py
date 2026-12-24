@@ -1367,6 +1367,27 @@ def test_only_the_records_of_this_run_are_sealed(challenge, monkeypatch):
     assert not [name for name in names if "interrupted" in name or "another" in name]
 
 
+def test_a_record_put_there_after_a_stop_is_not_taken_for_the_streams_own(challenge, monkeypatch):
+    from gwmock.cli import simulate_utils
+
+    path = _write(challenge)
+    _run("--task", "sample")
+    save, count = simulate_utils.save_batch_metadata, itertools.count()
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", lambda *a, **k: _stop() if next(count) else save(*a, **k))
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task("generate:one-burst")
+    own = Path("metadata/one/burst/orchestration-0.metadata.json")
+    foreign = own.with_name("orchestration-99.metadata.json")
+    foreign.write_text(json.dumps(json.loads(own.read_text()) | {"output_files": ["ghost.hdf5"]}))
+    _run()
+    assert not foreign.exists()
+    assert "ghost.hdf5" in foreign.with_name(f"{foreign.name}.interrupted-1").read_text()
+    assert set(yaml.safe_load(own.with_name("index.yaml").read_text())) == {
+        file.name for file in Path("output/one/burst").glob("*.hdf5")
+    }
+
+
 def test_the_lock_of_an_index_stays_the_same_file(challenge, monkeypatch):
     """Or whoever holds it would keep out nobody."""
     from gwmock.cli import simulate_utils
@@ -1411,8 +1432,8 @@ def test_a_broken_link_is_not_taken_for_a_free_name(tmp_path):
     assert (tmp_path / "frame.interrupted-2").read_text() == "ours"
 
 
-@pytest.mark.parametrize("same", [False, True])
-def test_a_release_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, same):
+@pytest.mark.parametrize(("same", "taken"), [(False, None), (True, None), (False, "file"), (False, "link")])
+def test_a_release_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, same, taken):
     import gwmock.cli.seal as seal_module
 
     challenge["seal"] = {}
@@ -1425,9 +1446,15 @@ def test_a_release_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, s
     ours = frame.read_bytes()
     frame.unlink()
     frame.write_bytes(ours if same else b"of another run")
+    if taken == "file":
+        Path("release.interrupted-1").write_text("taken")
+    elif taken == "link":
+        Path("elsewhere").mkdir()
+        Path("release.interrupted-1").symlink_to("elsewhere")
     _run()
     assert frame.read_bytes() == ours
-    aside = Path("release.interrupted-1/one", frame.name)
+    aside = Path("release.interrupted-2" if taken else "release.interrupted-1", "one", frame.name)
+    assert not taken or not list(Path("elsewhere").glob("*"))
     assert aside.exists() is not same
     assert same or aside.read_bytes() == b"of another run"
     assert not list(Path("release").rglob("*.interrupted-*"))  # nothing but strain is published

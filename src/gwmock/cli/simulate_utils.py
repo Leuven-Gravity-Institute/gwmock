@@ -1915,14 +1915,15 @@ def _is_sidecar(file: Path) -> bool:
         return False
 
 
-def restore_indexes(metadata_directory: Path) -> None:
+def restore_indexes(metadata_directory: Path, is_own: Callable[[Path], bool]) -> None:
     """Make the indexes of a stopped run again from its batch records, so that it can add to them.
 
     What is there may have been put there since, and need not even be an index, so it is moved aside. So is a record
-    that is none.
+    that is none, or that the run has not written.
 
     Args:
         metadata_directory: Directory holding ``*.metadata.json`` and the indexes.
+        is_own: Says of a record whether the run has written it.
     """
     for name in INDEX_FILE_NAMES:
         lock_file = _index_lock_file(file := metadata_directory / name)
@@ -1938,6 +1939,9 @@ def restore_indexes(metadata_directory: Path) -> None:
                 os.truncate(lock_file, 0)  # the digest of the index that is gone
     index: dict[str, str] = {}
     for file in sorted(metadata_directory.glob("*.metadata.json")):
+        if not is_own(file):
+            _set_aside(file)
+            continue
         try:
             record = json.loads(file.read_text(encoding="utf-8"))
             for spec in TRUTH_INDEXES:

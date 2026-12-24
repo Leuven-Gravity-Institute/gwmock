@@ -14,6 +14,7 @@ import contextlib
 import filecmp
 import glob
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -569,7 +570,8 @@ class Pipeline:
                 )
             _write(begun, {"task": task, "files": {}})
         else:
-            restore_indexes(self._metadata_directory(config))
+            noted = self._files_in(begun)
+            restore_indexes(self._metadata_directory(config), is_own=lambda file: self._name(file) in noted)
 
         usage = self.directory / "usage" / begun.name
         usage.parent.mkdir(exist_ok=True)
@@ -778,8 +780,13 @@ class Pipeline:
         for file in release.glob(".*"):
             if _UNFINISHED_SUMS.fullmatch(file.name):
                 file.unlink()
+        aside = next(
+            path
+            for number in itertools.count(1)
+            if not os.path.lexists(path := release.with_name(f"{release.name}.interrupted-{number}"))
+        )
         for name, source in self._merged_files().items():
-            _clear_for(source, release, name)
+            _clear_for(source, release / name, aside / name)
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
@@ -1191,23 +1198,19 @@ def _put_in_place(staged: Path, archive: Path) -> None:
             Path(name).unlink(missing_ok=True)
 
 
-def _clear_for(source: Path, release: Path, name: str) -> None:
-    """Make way for *source* as *name* in the *release* directory, which a seal that was stopped may have filled.
+def _clear_for(source: Path, target: Path, aside: Path) -> None:
+    """Make way for *source* at *target* in the release directory, which a seal that was stopped may have filled.
 
-    Anything there but the same bytes is moved out of what will be published, and kept.
+    Anything there but the same bytes is moved to *aside*, out of what will be published.
     """
-    target = release / name
     if not os.path.lexists(target):
         return
     if target.is_file() and not target.is_symlink() and filecmp.cmp(source, target, shallow=False):
         target.unlink()
         return
-    number = 1
-    while os.path.lexists(kept := release.with_name(f"{release.name}.interrupted-{number}") / name):
-        number += 1
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    target.rename(kept)
-    logger.warning("Moved %s, which is not the merged frame, to %s.", target, kept)
+    aside.parent.mkdir(parents=True, exist_ok=True)
+    target.rename(aside)
+    logger.warning("Moved %s, which is not the merged frame, to %s.", target, aside)
 
 
 def _link(source: Path, target: Path) -> None:
