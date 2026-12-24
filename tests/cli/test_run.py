@@ -1029,6 +1029,11 @@ def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, mo
     def stop(*_, **__):
         raise KeyboardInterrupt
 
+    for job in Pipeline(path).jobs.values():  # the files of other streams and parts are there already
+        for index in job.indices if job.stage == "generate" else []:
+            if job.task(index) != task:
+                Pipeline(path).run_task(job.task(index))
+    before = _files("output/one")
     with monkeypatch.context() as patch:
         patch.setattr(
             *{
@@ -1041,7 +1046,7 @@ def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, mo
         with pytest.raises(KeyboardInterrupt):
             Pipeline(path).run_task(task)
     frames = _files("output/one")
-    assert frames
+    assert len(frames) > len(before)
     assert Pipeline(path)._marker(task).exists() == (moment == "checkpoint")
     _run("--task", task)
     if moment != "first frame":
@@ -1193,6 +1198,18 @@ def test_the_ephemeris_tables_are_there_before_the_jobs_start(challenge, monkeyp
     assert set(asked) == (tables if delays else set())
 
 
+@pytest.mark.parametrize("separator", ["-", "_"])
+def test_ephemeris_tables_of_ones_own_are_the_ones_looked_up(challenge, monkeypatch, separator):
+    from gwmock_signal.projection import solar_system
+
+    asked = []
+    monkeypatch.setattr(solar_system, "resolve_table", asked.append)
+    tables = {f"{body}{separator}ephemeris": f"tables/{body}.dat" for body in ("earth", "sun")}
+    challenge["sources"]["burst"]["signal"]["arguments"] = tables
+    Pipeline(_write(challenge))._sample()
+    assert set(asked) == {"tables/earth.dat", "tables/sun.dat"}
+
+
 def test_a_configuration_can_be_named_like_a_metadata_file(challenge):
     Path("metadata-challenge.yaml").write_text(yaml.safe_dump(challenge))
     result = CliRunner().invoke(app, ["run", "metadata-challenge.yaml"])
@@ -1228,8 +1245,8 @@ def test_the_event_directory_is_there_without_a_population(challenge):
     assert Path("pipeline/events").is_dir()
 
 
-@pytest.mark.parametrize("stopped_in", ["_write_sums", "rmtree"])
-def test_a_seal_that_was_stopped_is_made_again(challenge, monkeypatch, stopped_in):
+@pytest.mark.parametrize("stopped_in", ["_write_archive", "_write_sums", "_put_in_place", "rmtree"])
+def test_a_seal_that_was_stopped_goes_on_and_replaces_no_other_archive(challenge, monkeypatch, stopped_in):
     import gwmock.cli.pipeline as pipeline_module
     import gwmock.cli.seal as seal_module
 
@@ -1245,19 +1262,86 @@ def test_a_seal_that_was_stopped_is_made_again(challenge, monkeypatch, stopped_i
         if not options:  # the first removal of what is withheld ignores errors
             raise KeyboardInterrupt
 
+    module = {"_put_in_place": pipeline_module, "rmtree": pipeline_module.shutil}.get(stopped_in, seal_module)
     with monkeypatch.context() as patch:
-        patch.setattr(
-            *{"_write_sums": (seal_module, stopped_in), "rmtree": (pipeline_module.shutil, stopped_in)}[stopped_in],
-            stop,
-        )
+        patch.setattr(module, stopped_in, stop)
         with pytest.raises(KeyboardInterrupt):
             pipeline.run_task("seal")
-    assert Path("withheld.tar").exists()
-    assert Path("release/SHA256SUMS").exists() == (stopped_in == "rmtree")
+
+    archive = Path("withheld.tar")
+    assert archive.exists() == (stopped_in == "rmtree")
+    own = archive.read_bytes() if archive.exists() else None
+    archive.write_text("of another challenge")
+    assert "exists already" in " ".join(_run(code=1).split())
+    assert archive.read_text() == "of another challenge"
+    if own is None:
+        archive.rename("another.tar")
+    else:
+        archive.write_bytes(own)
     _run()
+    assert own is None or archive.read_bytes() == own  # it was finished, so it is not made again
     sums = dict(reversed(line.split("  ")) for line in Path("release/SHA256SUMS").read_text().splitlines())
-    assert sums["withheld.tar"] == hashlib.sha256(Path("withheld.tar").read_bytes()).hexdigest()
+    assert sums["withheld.tar"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     assert not list(Path("pipeline/begun").iterdir())
+    assert not Path("pipeline/sealing").exists()
+
+
+def test_a_seal_killed_while_it_wrote_the_checksums_goes_on(challenge, monkeypatch):
+    import gwmock.cli.seal as seal_module
+
+    challenge["seal"] = {}
+    _write(challenge)
+
+    def killed(sums_file, lines):
+        (sums_file.parent / ".SHA256SUMS.abc.tmp").write_text("".join(lines)[:70])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(seal_module, "_write_sums", killed)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(Path("mdc.yaml")).run_here()
+    _run()
+    assert {path.name for path in Path("release").iterdir()} == {"one", "two", "SHA256SUMS"}
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_an_archive_on_another_file_system_is_copied_whole(challenge, monkeypatch, taken):
+    import gwmock.cli.pipeline as pipeline_module
+
+    def no_link(*_):
+        raise OSError(18, "Invalid cross-device link")
+
+    monkeypatch.setattr(pipeline_module.os, "link", no_link)
+    staged, archive = Path("staged.tar"), Path("disk/withheld.tar")
+    staged.write_text("ours")
+    archive.parent.mkdir()
+    if taken:
+        archive.write_text("another")
+        with pytest.raises(PipelineError, match="exists already"):
+            pipeline_module._put_in_place(staged, archive)
+    else:
+        pipeline_module._put_in_place(staged, archive)
+    assert archive.read_text() == ("another" if taken else "ours")
+    assert [path.name for path in archive.parent.iterdir()] == ["withheld.tar"]
+
+
+def test_streams_that_share_a_directory_tell_their_own_files(challenge):
+    from gwmock.cli.utils.streams import existing_outputs
+
+    pipeline = Pipeline(_write(challenge))
+    noise, burst = pipeline.streams["one-noise"], pipeline.streams["one-burst"]
+    noise.orchestration.noise.output.output_directory = "shared"
+    burst.orchestration.signal.output.output_directory = "shared"
+    names = {
+        "noise": Path("output/one/shared/E-H1_STRAIN_NOISE-1000000000-8.hdf5"),
+        "burst": Path("output/one/shared/E-H1_STRAIN_BURST-1000000008-8.hdf5"),
+        "neither": Path("output/one/shared/notes.txt"),
+    }
+    names["noise"].parent.mkdir(parents=True)
+    for name in names.values():
+        name.touch()
+    assert [path.name for path in existing_outputs(noise)] == [names["noise"].name]
+    assert [path.name for path in existing_outputs(burst)] == [names["burst"].name]
 
 
 def test_a_seal_that_was_refused_leaves_later_archives_alone(challenge, monkeypatch):

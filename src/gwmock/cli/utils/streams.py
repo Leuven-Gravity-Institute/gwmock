@@ -32,6 +32,7 @@ import ast
 import functools
 import inspect
 import itertools
+import os
 import re
 import textwrap
 from collections.abc import Iterator, Mapping
@@ -269,6 +270,20 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
 def output_directories(config: Config) -> dict[str, Path]:
     """The directory each kind of output file of a stream goes to: ``signal``, ``noise`` and ``duty-cycle``."""
     return {label: directory for label, directory, _, _ in _output_targets(config)}
+
+
+def existing_outputs(config: Config) -> Iterator[Path]:
+    """The files on disk that have a name the stream can write, whoever wrote them.
+
+    Files of other streams in the same directories are not among them: no two streams of a file can write one name.
+    """
+    found: dict[Path, list[Path]] = {}
+    for _, directory, name, is_template in _output_targets(config):
+        target = os.path.normpath(directory / name)
+        root = next(p for p in Path(target).parents if not (is_template and _TEMPLATE_VARIABLE.search(str(p))))
+        if root not in found:
+            found[root] = [path for path in root.rglob("*") if not path.is_dir()]
+        yield from (path for path in found[root] if _names_can_coincide((target, is_template), (str(path), False)))
 
 
 def section_detectors(config: Config) -> dict[str, list[str]]:

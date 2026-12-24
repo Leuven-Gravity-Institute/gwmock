@@ -53,6 +53,10 @@ _CLUSTER_KEYS = ("cluster", "clusters")
 _DAGMAN_ENDED = re.compile(r"^(005|009) \(", re.MULTILINE)
 
 
+#: The checksum file while the seal writes it, left if the seal is killed then.
+_UNFINISHED_SUMS = re.compile(r"\.SHA256SUMS\..*\.tmp")
+
+
 class PipelineError(RuntimeError):
     """A pipeline that cannot go on as asked."""
 
@@ -260,6 +264,8 @@ class Pipeline:
                 for marker in list(whole.parent.glob("*.json")):
                     if marker == whole or marker.name.startswith(f"{whole.stem}="):
                         marker.unlink(missing_ok=True)
+                if other.stage == SEAL:
+                    self._begun(SEAL).unlink(missing_ok=True)  # what it has written is of the earlier data
                 self._forget_what_needs(other)
 
     def _begun(self, task: str) -> Path:
@@ -275,10 +281,25 @@ class Pipeline:
         elif not marker.exists():
             _write(marker, {"task": task})
 
-    def _seal_was_stopped(self, archive: Path) -> bool:
-        """Whether *archive* and the checksum file, where they are there, come from a seal that did not finish."""
-        file = self._begun(SEAL)
-        return file.exists() and json.loads(file.read_text(encoding="utf-8"))["archive"] == str(archive)
+    def _sums_of_a_stopped_seal(self, release: Path, archive: Path) -> dict[str, str] | None:
+        """What the checksum file of a seal that did not finish lists, or None if there is none from this seal."""
+        from gwmock.cli.seal import DEFAULT_SUMS_NAME, SealError, read_sums
+
+        begun, sums = self._begun(SEAL), release / DEFAULT_SUMS_NAME
+        if not (begun.exists() and sums.is_file()):
+            return None
+        try:
+            listed = read_sums(sums)
+        except (SealError, UnicodeDecodeError):
+            return None
+        return listed if set(listed) == {*self._merged_files(), archive.name} else None
+
+    def _is_sealed(self, release: Path, archive: Path) -> bool:
+        """Whether a seal that was stopped had put its archive in place, so that only its marker is missing."""
+        from gwmock.cli.seal import file_sha256
+
+        listed = self._sums_of_a_stopped_seal(release, archive)
+        return listed is not None and archive.is_file() and file_sha256(archive) == listed[archive.name]
 
     @property
     def _state_file(self) -> Path:
@@ -354,7 +375,7 @@ class Pipeline:
                     f"The '{key}' under 'seal', {path}, cannot be written: {nearest} is not a directory you can write "
                     "to. Give another."
                 )
-        if archive.exists() and not self._seal_was_stopped(archive):
+        if archive.exists() and not self._is_sealed(release, archive):
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
             raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
@@ -371,7 +392,9 @@ class Pipeline:
         if release.is_relative_to(archive):
             raise PipelineError(f"The release directory {release} cannot be inside the archive {archive}.")
         unexpected = self._unexpected_in_release(release)
-        if self._seal_was_stopped(archive):
+        if self._begun(SEAL).exists():
+            unexpected = [name for name in unexpected if not _UNFINISHED_SUMS.fullmatch(name)]
+        if self._sums_of_a_stopped_seal(release, archive) is not None:
             unexpected = [name for name in unexpected if name != DEFAULT_SUMS_NAME]
         if unexpected:
             raise PipelineError(
@@ -454,7 +477,7 @@ class Pipeline:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
         from gwmock_signal.projection.solar_system import resolve_table
 
-        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events, plain_value
+        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, _normalize_keys, digest_events, plain_value
         from gwmock.cli.utils.streams import segment_timing
         from gwmock.noise.adapter import fetch_glitch_data
 
@@ -483,19 +506,19 @@ class Pipeline:
                 logger.info("%s: the glitch data is ready.", component.name)
             signal = config.orchestration.signal
             if signal is not None and signal.effects.to_projection_effects().solar_system:
+                given = _normalize_keys(signal.arguments or {})
                 for name, table in _EPHEMERIS_TABLES.items():
-                    resolve_table((signal.arguments or {}).get(name) or table)
+                    resolve_table(given.get(name) or table)
                 logger.info("%s: the ephemeris tables are ready.", component.name)
 
     def _files_of(self, config: Config) -> Iterator[Path]:
-        """What is in the directories that a stream, or a part of one, writes to."""
-        output = self.working_directory / (config.globals.output_directory or "output")
-        directories = {output, self._metadata_directory(config)}
-        for section in ("signal", "noise", "duty_cycle"):
-            settings = getattr(getattr(config.orchestration, section, None), "output", None)
-            directories.add(output / (getattr(settings, "output_directory", None) or "."))
-        for directory in directories:
-            yield from (path for path in directory.rglob("*") if not path.is_dir())
+        """The frames and records on disk that have a name a stream, or a part of one, can write."""
+        from gwmock.cli.utils.streams import existing_outputs
+
+        yield from existing_outputs(config)
+        # No other stream has its records in the same directory.
+        records = self._metadata_directory(config).glob("*")
+        yield from (path for path in records if ".metadata" in path.name or ".private." in path.name)
 
     def _generate(self, task: str, stream: str, part: str | None) -> None:
         from gwmock.cli.adapter_orchestration import digest_events, using_events
@@ -612,29 +635,32 @@ class Pipeline:
 
         self._check_seal()
         release, archive = self._release_paths()
-        withheld = self.directory / "withheld"
-        shutil.rmtree(withheld, ignore_errors=True)
+        withheld, staged = self.directory / "withheld", self.directory / "sealing" / archive.name
+        for directory in (withheld, staged.parent):
+            shutil.rmtree(directory, ignore_errors=True)
+        if self._is_sealed(release, archive):
+            return f"Publish {release}. Keep {archive.name} back until the reveal."
+        for file in release.glob(".*"):
+            if _UNFINISHED_SUMS.fullmatch(file.name):
+                file.unlink()
         for name, source in self._merged_files().items():
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
-        _write(self._begun(SEAL), {"task": SEAL, "archive": str(archive)})
-        try:
-            result = seal_release(
-                release,
-                [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"],
-                archive,
-                overwrite=True,  # only what a seal that was stopped has left: anything else was refused above
-            )
-        except BaseException:
-            if not archive.exists():
-                self._begun(SEAL).unlink()  # an archive put there later is not this one's
-            raise
+        _write(self._begun(SEAL), {"task": SEAL})
+        result = seal_release(
+            release,
+            [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"],
+            staged,
+            overwrite=True,  # only the checksum file of a seal that was stopped: another was refused above
+        )
+        _put_in_place(staged, archive)
         shutil.rmtree(withheld)
+        shutil.rmtree(staged.parent, ignore_errors=True)
         return (
-            f"Sealed {len(result.withheld_files)} withheld file(s) into {result.archive} (SHA-256 "
+            f"Sealed {len(result.withheld_files)} withheld file(s) into {archive} (SHA-256 "
             f"{result.archive_sha256}).\nPublish {release}, which holds {len(result.public_files)} frames and "
-            f"{result.sums_file.name}. Keep {result.archive.name} back until the reveal."
+            f"{result.sums_file.name}. Keep {archive.name} back until the reveal."
         )
 
     # ----- running
@@ -990,6 +1016,23 @@ def _ranges(indices: Sequence[int]) -> str:
         else:
             runs.append([index, index])
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
+
+
+def _put_in_place(staged: Path, archive: Path) -> None:
+    """Move the finished archive to where it is asked for, complete or not at all, and never over another file."""
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    exists = f"{archive} exists already. Move it, or give another 'archive' under 'seal'."
+    try:
+        os.link(staged, archive)
+    except FileExistsError:
+        raise PipelineError(exists) from None
+    except OSError:  # another file system, or one without links
+        partial_copy = archive.with_name(f".{archive.name}.incomplete")
+        shutil.copy2(staged, partial_copy)
+        if archive.exists():
+            partial_copy.unlink()
+            raise PipelineError(exists) from None
+        partial_copy.replace(archive)
 
 
 def _link(source: Path, target: Path) -> None:
