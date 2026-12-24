@@ -35,6 +35,13 @@ The configuration cannot change once the first task has finished, except for its
 `batch` settings: a longer time limit, for example. `n-chunks` of a stream can
 change until the stream has begun.
 
+`n-chunks` is the largest number of parts. If a source has fewer events, its
+events are split into one part each, and the other tasks end at once without
+writing anything. They still wait in the queue, so choose a number that suits
+the span. `chunks` is refused where it would have no effect: without `n-chunks`
+or `enabled`, with an unknown setting, or for noise, glitches, the sampling or
+the seal.
+
 ### Settings for the other stages
 
 A stream's job settings are the shared `batch` section and that of its source or
@@ -61,8 +68,10 @@ wait for jobs on another cluster.
 
 HTCondor needs a working directory without spaces, quotes or `$` in its path.
 
-Without `extra_lines`, the jobs use the gwmock that submitted them. With
-`extra_lines`, these lines set up the environment.
+The jobs use the gwmock that submitted them, so its environment must be in a
+directory the compute nodes can read. You need `extra_lines` only for other
+set-up, such as loading modules. If these lines activate an environment with a
+gwmock of its own, the jobs use that one.
 
 ### Sealing a blind release
 

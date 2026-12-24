@@ -5,11 +5,15 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shutil
 import stat
+import subprocess
 import tarfile
 from pathlib import Path
 from typing import Any
 
+import h5py
+import numpy as np
 import pytest
 import yaml
 from typer.testing import CliRunner
@@ -106,6 +110,13 @@ def _done(pipeline: Pipeline, *tasks: str) -> None:
         marker = pipeline._marker(task)
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("{}")
+
+
+def _strain(path: Path) -> np.ndarray:
+    values = []
+    with h5py.File(path) as file:
+        file.visititems(lambda _, item: values.append(item[()]) if isinstance(item, h5py.Dataset) else None)
+    return np.concatenate([np.ravel(value) for value in values if np.issubdtype(np.asarray(value).dtype, np.floating)])
 
 
 # ----- on this machine
@@ -583,6 +594,102 @@ def test_one_task_does_not_run_twice_at_the_same_time(challenge, monkeypatch):
     assert refused == [pipeline]
     pipeline.run_task("sample")  # finished, so the body does not run again
     assert refused == [pipeline]
+
+
+@pytest.mark.parametrize("has_its_own", [False, True])
+def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
+    challenge, programs, monkeypatch, tmp_path, has_its_own
+):
+    submitting, own = tmp_path / "submitting", tmp_path / "own"
+    for directory in (submitting, own):
+        directory.mkdir()
+        (directory / "gwmock").write_text(f"#!/bin/sh\necho {directory.name}\n")
+        (directory / "gwmock").chmod(0o755)
+    monkeypatch.setattr("sys.executable", str(submitting / "python"))
+    challenge = _with_batch(challenge, "slurm")
+    challenge["batch"]["extra_lines"] = [
+        f'export PATH="{own}:/usr/bin:/bin"' if has_its_own else f"export PATH=/usr/bin:/bin; . {tmp_path}/missing"
+    ]
+    pipeline = Pipeline(_write(challenge))
+    script = "\n".join(pipeline._script(pipeline.jobs["sample"], "1"))
+    done = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    assert done.stdout.split() == ["own" if has_its_own else "submitting"]
+
+
+def test_parts_beyond_the_events_do_nothing(challenge):
+    """A large 'n-chunks' for a short span must give the same strain, without a frame of zeros for each part."""
+    challenge["seal"] = {}
+    _write(challenge)
+    _run("--local")
+    whole = {path: _strain(path) for path in sorted(Path("output").rglob("strain/*.hdf5"))}
+    n_events = json.loads(Path("pipeline/events/burst.json").read_text())["n_events"]
+    for directory in ("output", "metadata", "pipeline", "release"):
+        shutil.rmtree(directory)
+    Path("withheld.tar").unlink()
+    challenge = _with_batch(challenge, "slurm")
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = n_events + 5
+    _write(challenge)
+    _run("--local")
+    parts = {path.name for path in Path("output").rglob("parts/*")}
+    assert parts == {f"{k:04d}-of-{n_events:04d}" for k in range(1, n_events + 1)}
+    assert whole
+    for path, strain in whole.items():
+        np.testing.assert_allclose(_strain(path), strain, rtol=1e-12, atol=0.0)
+
+
+def test_a_source_without_events_gives_one_part(challenge):
+    challenge = _with_batch(challenge, "slurm")
+    challenge["sources"]["burst"]["population"]["arguments"]["components"][0]["rate_density"] = 1e-9
+    _write(challenge)
+    _run("--local")
+    assert json.loads(Path("pipeline/events/burst.json").read_text())["n_events"] == 0
+    assert {path.name for path in Path("output").rglob("parts/*")} == {"0001-of-0001"}
+    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+
+
+def _source(chunks):
+    return lambda c: c["sources"]["burst"].update(batch={"chunks": chunks})
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_source({"enabled": True}), "without a number of parts"),
+        (_source({"n-chunks": 3}), "has 'n-chunks' but not 'enabled'"),
+        (_source({"enabled": True, "nchunks": 3}), "does not take nchunks"),
+        (lambda c: c["networks"]["one"].update(batch={"chunks": {"enabled": True, "n-chunks": 3}}), "cannot be split"),
+        (lambda c: c["batch"]["stages"].update(sample={"chunks": {"enabled": True, "n-chunks": 3}}), "cannot be split"),
+        (lambda c: c["batch"]["stages"].update(seal={"chunks": {"enabled": True, "n-chunks": 3}}), "cannot be split"),
+        (lambda c: c["batch"]["stages"].update(merge={"chunks": {"enabled": True}}), "without a number of parts"),
+    ],
+)
+def test_a_split_that_would_not_happen_is_refused(challenge, change, message):
+    challenge = _with_batch(challenge, "slurm")
+    change(challenge)
+    _write(challenge)
+    assert message in " ".join(_run("--dry-run", code=1).split())
+
+
+@pytest.mark.parametrize(
+    ("shared", "own", "tasks"),
+    [
+        ({"enabled": True}, {"n-chunks": 4}, "4 tasks"),
+        ({"enabled": True, "n-chunks": 4}, {"enabled": False}, "1 task"),
+        ({"enabled": True, "n-chunks": 4}, None, "4 tasks"),
+    ],
+)
+def test_a_source_completes_the_shared_split(challenge, shared, own, tasks):
+    challenge = _with_batch(challenge, "slurm")
+    challenge["batch"]["chunks"] = shared
+    challenge["sources"]["burst"]["batch"] = {"chunks": own} if own else {}
+    _write(challenge)
+    assert f"generate-one-burst: {tasks}, " in _run("--dry-run")
+
+
+def test_the_number_of_tasks_is_shown_when_they_are_submitted(challenge, programs):
+    _write(_with_batch(challenge, "slurm"))
+    # sample, 2 noise, 2 x 3 parts, 2 x 2 merges, seal
+    assert "with 14 task(s) in all" in " ".join(_run().split())
 
 
 @pytest.mark.parametrize("name", ["two words", "it's", "a$HOME"])
