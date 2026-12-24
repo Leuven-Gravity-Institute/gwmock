@@ -41,8 +41,13 @@ gwmock config --get mdc/et_triangle_and_2l --output config.yaml
 The whole challenge is a job for a cluster: there are about 114,000 binaries,
 and a binary neutron star is in band for hours from 2.5 Hz. The guide
 [Generating a Mock Data Challenge](https://leuven-gravity-institute.github.io/gwmock/user-guide/mock-data-challenge/)
-goes through it step by step: a check on a short span, the jobs, merging their
-output and adding the streams up.
+goes through it step by step. With a `batch` section for your cluster, one
+command generates every stream, adds them up and, if you ask for it, seals the
+result for a blind release:
+
+```bash
+gwmock run config.yaml
+```
 
 The frames go to `output/<network>/<stream>/` and the records of how each was
 made to `metadata/<network>/<stream>/`. All frames together take up to 5.2 TB.

@@ -6,17 +6,14 @@ finished strain frames, using a cluster. It follows the bundled example
 one month of data for the Einstein Telescope, for a 10 km triangle and for two
 15 km L-shaped detectors.
 
-| Step                                                           | Command                            |
-| -------------------------------------------------------------- | ---------------------------------- |
-| [1. Prepare the configuration](#1-prepare-the-configuration)   | `gwmock config --get`              |
-| [2. Check it on a short span](#2-check-it-on-a-short-span)     | `gwmock simulate`                  |
-| [3. Describe the jobs](#3-describe-the-jobs)                   | edit the `batch` section           |
-| [4. Choose the number of parts](#4-choose-the-number-of-parts) | `gwmock simulate --part`           |
-| [5. Submit](#5-submit)                                         | `gwmock batch --submit`            |
-| [6. Merge the parts](#6-merge-the-parts)                       | `gwmock merge --parts`             |
-| [7. Validate](#7-validate)                                     | `gwmock validate`                  |
-| [8. Combine the streams](#8-combine-the-streams)               | `gwmock merge`                     |
-| [9. Release](#9-release)                                       | `gwmock seal`, `gwmock repository` |
+| Step                                                           | Command                  |
+| -------------------------------------------------------------- | ------------------------ |
+| [1. Prepare the configuration](#1-prepare-the-configuration)   | `gwmock config --get`    |
+| [2. Check it on a short span](#2-check-it-on-a-short-span)     | `gwmock run short.yaml`  |
+| [3. Describe the jobs](#3-describe-the-jobs)                   | edit the `batch` section |
+| [4. Choose the number of parts](#4-choose-the-number-of-parts) | `gwmock simulate --part` |
+| [5. Run it](#5-run-it)                                         | `gwmock run mdc.yaml`    |
+| [6. Release](#6-release)                                       | `gwmock repository`      |
 
 Run every command from one working directory, on a file system that all the jobs
 can reach.
@@ -68,7 +65,12 @@ What you are most likely to change:
 
 - **Seed.** Every other seed is derived from the master seed. The one in the
   example is public, so anyone can work out its sources. For a challenge whose
-  answer must stay unknown, choose your own and keep it private.
+  answer must stay unknown, draw your own and keep it private:
+
+    ```bash
+    python -c "import secrets; print(secrets.randbits(128))"
+    ```
+
 - **Span and sampling.** `start-time`, `total-duration`, `duration` (the length
   of a frame) and `sampling-frequency`. The populations follow the span.
 - **Networks.** `detectors`, and the `psd_file` of the noise and glitches. To
@@ -94,7 +96,8 @@ It lists every component with its seed and, for a source, its number of events:
 sources/bns: seed 8595575583320765875 (derived), 29496 events, for triangle-bns, 2l-bns
 ```
 
-Then generate two frames. Copy `mdc.yaml` to `short.yaml` and change:
+Then take two frames through the whole pipeline on one machine. Copy `mdc.yaml`
+to `short.yaml` and change:
 
 - `total-duration` to `4096`
 - the `arguments` of the binary populations: add `rate_multiplier: 0.05`, so
@@ -104,13 +107,14 @@ Then generate two frames. Copy `mdc.yaml` to `short.yaml` and change:
 
 ```bash
 mkdir short && cd short
-gwmock simulate ../short.yaml --stream triangle-noise --stream triangle-bbh
+gwmock run ../short.yaml --local
 ```
 
-The dry run downloads the source catalogues, and the first glitch stream a 2.3
-GB glitch dataset. The files are kept in a cache in your home directory. **Run
-the dry run and one glitch stream before you submit**, so that the jobs find the
-files there. Compute nodes often have no network access.
+This samples the events, generates all twelve streams and adds them up. The
+strain is in `output/triangle/strain/` and `output/2l/strain/`.
+
+The first run downloads the source catalogues and a 2.3 GB glitch dataset into a
+cache in your home directory. The full run finds them there.
 
 ## 3. Describe the jobs
 
@@ -147,7 +151,8 @@ stream:
             - source ~/venvs/gwmock/bin/activate
     ```
 
-This gives one job per stream. The binary sources hold most of the work, and one
+This gives one job per stream, and one more for sampling the events, for merging
+each network and for sealing. The binary sources hold most of the work, and one
 job is too slow for them. Split `bns`, `bbh` and `nsbh` into parts, which run as
 a job array:
 
@@ -164,6 +169,19 @@ sources:
 A source's `batch` section is merged over the shared one and applies in every
 network. The parts share the source's _events_: part 3 of 400 generates the
 third block of consecutive events, over all the frames they reach.
+
+Merging needs less time than the binaries, and can be split as well. Give it
+settings of its own in `batch.stages`:
+
+```yaml
+batch:
+    # as before
+    stages:
+        merge:
+            chunks:
+                enabled: true
+                n-chunks: 50 # for each network
+```
 
 Noise, glitch and burst streams each run as one job. Noise and glitches cannot
 be split, because the noise continues from one frame to the next. See
@@ -186,126 +204,70 @@ the time limit, because some parts take longer than others, and set the memory
 request above the peak. Do this for each class of binary: a binary neutron star
 is in band much longer than a binary black hole.
 
-Settle `n-chunks` before you submit. Parts of different splits cannot be merged.
+Settle `n-chunks` before you submit: it cannot change once a stream has begun.
 Delete `trial` afterwards.
 
-## 5. Submit
+## 5. Run it
 
-Write the submit files first and look at them:
+For a blind challenge, first add a `seal` section at the top level:
+
+```yaml
+seal:
+    directory: release
+    archive: withheld.tar
+```
+
+Show the jobs and their order. This writes the scripts to `pipeline/dry-run/`
+and submits nothing:
 
 ```bash
-gwmock batch mdc.yaml
+gwmock run mdc.yaml --dry-run
 ```
 
-They are in `slurm/submit/` or `htcondor/submit/`, one for each stream, such as
-`mdc-triangle-bns.submit`. Then submit all of them:
+Then submit everything:
 
 ```bash
-gwmock batch mdc.yaml --overwrite --submit
+gwmock run mdc.yaml
 ```
 
-The jobs do not depend on each other and can run at the same time. Their logs
-are in `slurm/output/` and `slurm/error/`.
+The jobs wait for one another. Sampling draws the events of every source once
+and downloads what the run needs. The streams are generated next, then the parts
+and streams of each network are added up, and the result is sealed. Every file
+is checked against its record before it is added.
 
-**If a job fails or runs out of time**, submit it again. It resumes after its
-last finished frame. For one part of an array, name the part:
+If your compute nodes have no network access, run the sampling on the login node
+first with `gwmock run mdc.yaml --task sample`.
 
-```bash
-sbatch slurm/submit/mdc-triangle-noise.submit
-sbatch --array=17 slurm/submit/mdc-triangle-bns.submit
-```
+**If a job fails or runs out of time**, wait until the others have ended and
+give the same command again. It submits only what has not finished, and a
+stopped stream resumes after its last finished frame. The logs are in
+`pipeline/jobs/0001/`. You may change the `batch` settings in between, such as
+the time limit.
 
-**Do not edit `mdc.yaml` or upgrade gwmock until every job has finished.** A run
-stopped before the change is refused when it resumes. See
-[Checkpointing](configuration.md#checkpointing).
+**Do not change the rest of `mdc.yaml` or upgrade gwmock until the pipeline has
+finished.** A changed configuration is refused.
 
-## 6. Merge the parts
+When all is done, the command says so. The working directory then holds:
 
-When every part of a stream has finished, add them up:
+| Path                         | Content                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `output/<network>/strain/`   | The strain each detector records, with a record per frame |
+| `output/<network>/<stream>/` | The noise, glitches and each source on their own          |
+| `metadata/`                  | How every frame was made                                  |
+| `pipeline/`                  | The event lists, job scripts and logs                     |
+| `release/`                   | With `seal`: the strain and checksums, ready to publish   |
+| `withheld.tar`               | With `seal`: the configuration, event lists and records   |
 
-```bash
-gwmock merge --parts metadata/triangle/bns
-```
+See
+[A whole data challenge with one command](cluster.md#a-whole-data-challenge-with-one-command)
+for the details.
 
-Do this for each split source in each network, six times in all. The command is
-refused, before it writes anything, if a part is missing or unfinished. The
-merged frames are the ones the stream would have written as one job, in the same
-place.
+## 6. Release
 
-Each design now has these frames:
-
-```text
-output/triangle/noise/E-ET1_EMR_STRAIN_NOISE-1419724818-2048.gwf
-output/triangle/glitch/E-ET1_EMR_STRAIN_GLITCH-1419724818-2048.gwf
-output/triangle/bns/E-ET1_EMR_STRAIN_BNS-1419724818-2048.gwf
-...
-```
-
-## 7. Validate
-
-Check each stream's files against the hashes in its records:
-
-```bash
-gwmock validate output/triangle/noise --metadata-paths metadata/triangle/noise
-gwmock validate output/triangle/bns --metadata-paths metadata/triangle/bns
-```
-
-After that, the `parts` directories of the split streams can be deleted.
-
-## 8. Combine the streams
-
-gwmock keeps the streams apart, so that each can be released or studied alone.
-The strain a detector records is their sum. This script adds the six streams of
-the triangle for one frame, and `gwmock merge` checks every input file against
-its record. Save it as `combine.sh`:
-
-```bash
-#!/bin/bash
-# Usage: bash combine.sh <frame index, from 0>
-set -euo pipefail
-index=$1
-start=1419724818 # start-time
-duration=2048    # duration
-output=output/triangle
-metadata=metadata/triangle
-
-t0=$((start + index * duration))
-mkdir -p strain
-for detector in ET1_EMR ET2_EMR ET3_EMR; do
-    files=()
-    records=()
-    for component in noise glitch bns bbh nsbh burst; do
-        file=$(ls "$output/$component/E-${detector}_STRAIN_"*"-$t0-$duration.gwf")
-        record="${file%.gwf}.metadata.yaml" # a split stream, after 'gwmock merge --parts'
-        if [ ! -e "$record" ]; then
-            record="$metadata/$component/orchestration-$index.metadata.json"
-        fi
-        files+=("$file")
-        records+=(--metadata "$record")
-    done
-    gwmock merge "${files[@]}" "${records[@]}" \
-        --channel "$detector:RAW_STRAIN" \
-        --output "strain/E-${detector}_STRAIN-$t0-$duration.gwf"
-done
-```
-
-Run it for the 1300 frames, eight at a time, in a job of its own:
-
-```bash
-seq 0 1299 | xargs -P 8 -n 1 bash combine.sh
-```
-
-The combined frames are in `strain/`, each with a record that names its sources.
-For the other design, change the paths to `2l`, the detectors to those of its
-frames, and `strain` to another directory.
-
-## 9. Release
-
-- **A blind challenge:** put only the frames to publish in a release directory,
-  and seal the configuration and the records until the reveal. See
-  [Releasing Blind Data](blind-release.md). The names of the separate signal
-  frames, and the frames themselves, give the answer away: publish the combined
-  strain only.
+- **A blind challenge:** publish the content of `release/`, and nothing else.
+  Everything outside it gives the answer away, so keep the working directory and
+  `withheld.tar` private until the reveal. See
+  [Releasing Blind Data](blind-release.md).
 - **Publishing:** upload the release to Zenodo with
   [`gwmock repository`](repository.md).
 
@@ -314,8 +276,9 @@ frames, and `strain` to another directory.
 A frame of 2048 s at 8192 Hz takes up to 0.13 GB for each detector. The example
 has 1300 frames, five detectors and six streams, so allow:
 
-| Data                          | Up to                                       |
-| ----------------------------- | ------------------------------------------- |
-| All twelve streams            | 5.2 TB                                      |
-| Parts, until they are deleted | 2.6 TB and about one signal length per part |
-| Combined strain               | 0.9 TB                                      |
+| Data                       | Up to                                       |
+| -------------------------- | ------------------------------------------- |
+| All twelve streams         | 5.2 TB                                      |
+| Parts of the split streams | 2.6 TB and about one signal length per part |
+| Combined strain            | 0.9 TB                                      |
+| Sealed release             | 0.9 TB, or none where links to files work   |
