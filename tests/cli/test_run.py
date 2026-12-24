@@ -441,16 +441,28 @@ def test_streams_with_different_channels_are_refused(challenge, channel, detecto
     assert not Path("output").exists()
 
 
-@pytest.mark.parametrize("variable", ["minimum_frequency", "_source_type", "waveform_model", "_population_seed"])
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "start_time",
+        "duration",
+        "sampling_frequency",
+        "counter",
+        "minimum_frequency",
+        "_source_type",
+        "_population_seed",
+    ],
+)
+@pytest.mark.parametrize("template", ["{{ detectors }}_{{ %s }}:RAW", "{{ detectors }}:RAW_{{ %s }}"])
 @pytest.mark.parametrize("listed", [False, True])
-def test_a_channel_variable_that_streams_need_not_share_is_refused(challenge, variable, listed):
-    """The noise wrote H1:RAW_5.0 and the bursts H1:RAW_10.0, which the merge refused after all jobs."""
-    channel = f"{{{{ detectors }}}}:RAW_{{{{ {variable} }}}}"
+def test_a_channel_with_another_variable_is_refused(challenge, template, variable, listed):
+    """Its value can differ between streams, parts or files, which the merge refused after all jobs."""
+    channel = template % variable
     challenge["output"]["arguments"]["channel"] = [channel.replace("{{ detectors }}", "H1")] if listed else channel
     challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
     _write(challenge)
     output = " ".join(_run(code=1).split())
-    assert "takes only variables that are the same in all streams" in output
+    assert "takes no template variable but '{{ detectors }}'" in output
     assert f"'{variable}' not found" in output
     assert not Path("output").exists()
 
@@ -488,14 +500,6 @@ def test_channels_with_one_name_for_each_detector_are_merged(challenge, channel)
     _write(challenge)
     _run("--local")
     assert len(list(Path("output/one/strain").glob("*.hdf5"))) == 4  # two detectors, two segments
-
-
-def test_a_channel_may_end_in_what_only_the_run_knows(challenge):
-    challenge["output"]["arguments"]["channel"] = "{{ detectors }}:RAW_{{ sampling_frequency }}"
-    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
-    challenge["seal"] = {}
-    _write(challenge)
-    _run("--dry-run")
 
 
 @pytest.mark.parametrize(

@@ -26,9 +26,6 @@ if TYPE_CHECKING:
 _STATE_VECTOR = "duty-cycle"
 _SEPARATOR = ":"
 
-#: The template variables that have the same value in all streams of a network, which those of a section need not have.
-_SHARED_VARIABLES = ("detectors", "start_time", "duration", "sampling_frequency", "counter")
-
 
 @dataclass
 class _Frame:
@@ -225,7 +222,7 @@ def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> 
     )
     return [
         _rendered(strain, SimpleNamespace(detector=detector, t0=t0, duration=duration))[0]
-        for detector in _channel_detectors(config, t0, duration)
+        for detector in _channel_detectors(config)
     ]
 
 
@@ -233,13 +230,13 @@ def check_channel_names(network: str, strain: NetworkStrain, streams: Mapping[st
     """Refuse channel names under which the files of a network's streams could not be merged.
 
     Raises:
-        ValueError: If the names before the colon do not tell the detectors or are known only in the run, or if the
-            streams do not have the same channels.
+        ValueError: If the names before the colon do not tell the detectors, if they use another template variable, or
+            if the streams do not have the same channels.
     """
     first = strain.streams[0]
     for stream in strain.streams:
         try:
-            _channel_detectors(streams[stream], 0, 1)
+            _channel_detectors(streams[stream])
         except ValueError as error:
             raise ValueError(f"Network '{network}', stream '{stream}': {error}") from None
         one, other = (_channels(streams[name]) for name in (first, stream))
@@ -257,12 +254,12 @@ def _channels(config: Config) -> list[Any]:
     return [channel for index, channel in enumerate(given) if channel not in given[:index]]
 
 
-def _channel_detectors(config: Config, start_time: float, duration: float) -> list[str]:
+def _channel_detectors(config: Config) -> list[str]:
     """What a stream's channels call its detectors, which is what the merge names its files after.
 
     Raises:
-        ValueError: If there is not one channel for each detector, with the detector before the colon, or if that is
-            known only in the run.
+        ValueError: If there is not one channel for each detector, with the detector before the colon, or if they use
+            another template variable. Those can differ between the streams, parts or files that are merged.
     """
     from gwmock.cli.utils.streams import section_detectors
     from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
@@ -272,35 +269,24 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
         settings = getattr(config.orchestration, section, None)
         if section == "duty_cycle" or settings is None:
             continue
-        values = SimpleNamespace(detectors=detectors, start_time=start_time, duration=duration)
         given = settings.output.arguments.get("channel")
-        channels = given if isinstance(given, list) else [given]
-        before = [str(channel).partition(_SEPARATOR) for channel in channels]
         advice = (
             f"'channel' under 'output' is {given!r}, but needs the detector before the colon, as in "
             "'{{ detectors }}:STRAIN', or a list with one such name for each detector, in their order"
         )
         try:
-            names = [expand_template_variables(name, values) for name, _, _ in before]
-        except UnknownTemplateVariableError as error:
-            raise ValueError(f"{advice}: {error}") from None
-        try:
-            filled = expand_template_variables(channels, SimpleNamespace(**dict.fromkeys(_SHARED_VARIABLES, 0)))
-            if "{{" in str(filled):  # a filter, as in '{{ component | lower }}', which gwmock does not have
+            filled = expand_template_variables(given, SimpleNamespace(detectors=detectors))
+            if "{{" in str(filled):  # a filter, as in '{{ detectors | lower }}', which gwmock does not have
                 raise UnknownTemplateVariableError("it has a placeholder that is no variable's name")
         except UnknownTemplateVariableError as error:
-            raise ValueError(
-                f"'channel' under 'output' is {given!r}, but takes only variables that are the same in all streams "
-                f"({', '.join(_SHARED_VARIABLES)}): {error}"
-            ) from None
-        if not isinstance(given, list) and isinstance(names[0], list):
-            names = names[0]
-        names = [str(name) for name in names]
+            raise ValueError(f"{advice}. It takes no template variable but '{{{{ detectors }}}}': {error}") from None
+        parts = [str(channel).partition(_SEPARATOR) for channel in (filled if isinstance(filled, list) else [filled])]
+        names = [name for name, _, _ in parts]
         # Without the detector, the noise puts it in front of the name but the signal does not.
-        complete = all(separator for _, separator, _ in before) and len(set(names)) == len(names) == len(detectors)
+        complete = all(separator for _, separator, _ in parts) and len(set(names)) == len(names) == len(detectors)
         if not complete or not all(map(str.__contains__, names, detectors)):
             raise ValueError(f"{advice}.")
-        if section == "noise" and any(_SEPARATOR in after for _, _, after in before):
+        if section == "noise" and any(_SEPARATOR in after for _, _, after in parts):
             raise ValueError(f"'channel' under 'output' is {given!r}, but noise channels take one colon.")
         found |= set(names)
     return sorted(found)

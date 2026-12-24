@@ -71,9 +71,8 @@ HTCondor needs a working directory without spaces, quotes or `$` in its path.
 The `channel` under `output` needs the detector before the colon, as in
 `{{ detectors }}:STRAIN`, or must be a list with one such name for each
 detector, in their order. It must be the same in all streams of a network, so
-leave out `{{ component }}`. Of the template variables it takes only
-`detectors`, `start_time`, `duration`, `sampling_frequency` and `counter`. This
-is checked before the first job.
+leave out `{{ component }}`. It takes no template variable but
+`{{ detectors }}`. This is checked before the first job.
 
 The jobs use the gwmock that submitted them, so its environment must be in a
 directory the compute nodes can read. You need `extra_lines` only for other
