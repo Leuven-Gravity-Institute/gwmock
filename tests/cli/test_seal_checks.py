@@ -502,6 +502,18 @@ class TestSeeds:
             run.seal()
         assert str(error.value).count("11 bits") == 1  # both records have it
 
+    @pytest.mark.parametrize(("bits", "refused"), [(41, True), (55, True), (56, False)])
+    def test_the_seed_of_a_record_without_a_configuration_needs_56_bits(self, run, bits, refused):
+        run.records["noise"]["seed"] = 2 ** (bits - 1)
+        record = run.metadata / "noise.metadata.json"
+        record.write_text(json.dumps(run.records["noise"]))
+        withheld = [record, run.metadata / "strain.metadata.yaml"]
+        if not refused:
+            assert seal_release(run.release, withheld, run.root / "withheld.tar").public_files
+            return
+        with pytest.raises(SealError, match=rf"'seed' has {bits} bits, fewer than 56"):
+            seal_release(run.release, withheld, run.root / "withheld.tar")
+
     def test_a_derived_seed_that_happens_to_be_short_is_accepted(self, run):
         run.configure(seed=2**127)
         run.records["noise"]["seed"] = 2**54

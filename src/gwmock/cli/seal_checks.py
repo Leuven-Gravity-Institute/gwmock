@@ -412,9 +412,10 @@ class WithheldRun:
             # A record has the seeds of its configuration, derived ones included. With a configuration withheld those
             # are known to be good, and what is looked for here is the record of another run.
             for record in _records(document):
+                bits = RECORDED_SEED_BITS if configured else SEED_BITS
                 if isinstance(record.get("config"), dict):
-                    self._check_seeds(path.name, record["config"], RECORDED_SEED_BITS if configured else None)
-                self._check_seeds(path.name, {"seed": record.get("seed")}, RECORDED_SEED_BITS)
+                    self._check_seeds(path.name, record["config"], bits)
+                self._check_seeds(path.name, {"seed": record.get("seed")}, bits)
 
     def _add_streams(self, document: Mapping[Any, Any]) -> None:
         for record in _records(document):
