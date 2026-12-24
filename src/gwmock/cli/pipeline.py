@@ -11,6 +11,7 @@ stopped, and over no others, says in ``begun`` that it has started, and turns th
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import logging
@@ -175,6 +176,8 @@ class Pipeline:
             for stream in strain.streams:
                 refuse_repeated_names(self.streams[stream])
             refuse_repeated_names(self.streams[strain.streams[0]], strain.file_name)
+        #: What the running task has cleared the way for: it may write these again after an error.
+        self._claimed: set[str] = set()
         self.jobs = {job.name: job for job in self._plan()}
         self.scheduler = self._scheduler()
 
@@ -290,6 +293,8 @@ class Pipeline:
         marker, begun = self._marker(task), self._begun(task)
         if begun.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
+            names = self._files_in(begun)
+            _write(begun, {"task": task, "files": {name: _identity(self.directory / name) for name in names}})
             begun.replace(marker)
         elif not marker.exists():
             _write(marker, {"task": task})
@@ -313,6 +318,10 @@ class Pipeline:
 
         listed = self._sums_of_a_stopped_seal(release, archive)
         return listed is not None and archive.is_file() and file_sha256(archive) == listed[archive.name]
+
+    def _is_reserved(self, release: Path, archive: Path) -> bool:
+        """Whether a seal was stopped once it had taken the archive's name with an empty file, before it filled it."""
+        return archive.is_file() and not archive.stat().st_size and bool(self._sums_of_a_stopped_seal(release, archive))
 
     @property
     def _state_file(self) -> Path:
@@ -389,7 +398,7 @@ class Pipeline:
                     f"The '{key}' under 'seal', {path}, cannot be written: {nearest} is not a directory you can write "
                     "to. Give another."
                 )
-        if archive.exists() and not self._is_sealed(release, archive):
+        if archive.exists() and not self._is_reserved(release, archive) and not self._is_sealed(release, archive):
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
             raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
@@ -443,6 +452,7 @@ class Pipeline:
         if waiting:
             raise PipelineError(f"{task} needs {', '.join(waiting)}, which has not finished.")
         logger.info("Running %s", task)
+        self._claimed.clear()
         self._forget_what_needs(job)
         part = None if job.count is None else f"{index}/{job.count}"
         report = None
@@ -554,7 +564,7 @@ class Pipeline:
                     f"{task} has not begun, but there are records of its stream already, such as {min(records)}. Move "
                     "them and their frames away."
                 )
-            _write(begun, {"task": task, "files": []})
+            _write(begun, {"task": task, "files": {}})
 
         usage = self.directory / "usage" / begun.name
         usage.parent.mkdir(exist_ok=True)
@@ -571,7 +581,7 @@ class Pipeline:
                 str(self.config),
                 streams=[stream],
                 part=part,
-                overwrite=True,  # only what this task has written: anything else is refused in 'claim'
+                overwrite=True,  # 'claim' leaves nothing in the way but what this very process has written
                 before_writing=claim,
                 configuration_sha256=self.digest,
                 resource_file=usage,
@@ -584,30 +594,54 @@ class Pipeline:
         return Path(os.path.relpath(file.parent.resolve() / file.name, self.directory.resolve())).as_posix()
 
     @staticmethod
-    def _names_in(note: Path) -> list[str]:
+    def _files_in(note: Path) -> dict[str, list[int] | None]:
+        """The files a note names, each with what identified it when its task finished, or None before that."""
         try:
-            return json.loads(note.read_text(encoding="utf-8")).get("files", [])
+            return json.loads(note.read_text(encoding="utf-8")).get("files", {})
         except FileNotFoundError:  # never there, or renamed just now by its own task
-            return []
+            return {}
 
-    def _refuse_others(self, files: Iterable[Path], notes: Iterable[Path]) -> None:
-        """Refuse to write over files that are there and that none of the *notes* names."""
-        there = sorted(file for file in files if file.exists() or file.is_symlink())
-        own = {name for note in notes for name in self._names_in(note)} if there else set()
+    def _in_the_way(self, files: Iterable[Path], notes: Iterable[Path]) -> dict[Path, bool]:
+        """Which of *files* are there, and whether each is still as a task of this pipeline finished it.
+
+        Raises:
+            PipelineError: If one is there that none of the *notes* names.
+        """
+        there = sorted(file for file in files if os.path.lexists(file))
+        noted = [self._files_in(note) for note in notes] if there else []
+        found = {}
         for file in there:
-            if self._name(file) not in own:
+            own = [note[self._name(file)] for note in noted if self._name(file) in note]
+            if not own:
                 raise PipelineError(
                     f"{file} exists already, and this pipeline has not written it. Move it away, or give another "
                     "directory for the output."
                 )
+            found[file] = _identity(file) in own
+        return found
 
     def _claim(self, task: str, files: Iterable[Path], notes: Iterable[Path]) -> None:
-        """Note the files a task is about to write, which an attempt after this one may then write over."""
-        files = list(files)
-        self._refuse_others(files, notes)
-        noted = set(self._names_in(self._begun(task)))
-        if not noted.issuperset(names := {self._name(file) for file in files}):
-            _write(self._begun(task), {"task": task, "files": sorted(noted | names)})
+        """Clear the way for the files a task is about to write, and note them for an attempt after this one.
+
+        A file that a stopped task has left is moved aside, because nothing tells it from one that was put there since.
+        """
+        from gwmock.cli.simulate_utils import _set_aside
+        from gwmock.cli.utils.metadata import STATE_FILE_INFIX
+
+        files = [file for file in files if self._name(file) not in self._claimed]
+        for file, is_finished in self._in_the_way(files, notes).items():
+            if is_finished:
+                file.unlink()  # not written over in place: a release can hold a hard link to it
+            else:
+                _set_aside(file)
+        for file in files:
+            if file.name.endswith(".metadata.json"):  # the arrays of its state lie beside it
+                for state in list(file.parent.glob(f"{glob.escape(file.stem)}{STATE_FILE_INFIX}*.npy")):
+                    _set_aside(state)
+        if files:
+            self._claimed |= (names := {self._name(file) for file in files})
+            noted = self._files_in(self._begun(task))
+            _write(self._begun(task), {"task": task, "files": {**noted, **dict.fromkeys(sorted(names))}})
 
     def _merge_notes(self, network: str) -> list[Path]:
         """The notes of all merges of a network, begun or finished, however they were split."""
@@ -627,7 +661,7 @@ class Pipeline:
         for network, strain in self.strains.items():
             directory = self._given_directory / strain.directory
             names = first_merged_names(strain, self.streams)
-            self._refuse_others([directory / name for name in names], self._merge_notes(network))
+            self._in_the_way([directory / name for name in names], self._merge_notes(network))
 
     def _merge(self, task: str, network: str, part: str | None) -> None:
         from gwmock.cli.merge_networks import merge_networks
@@ -637,7 +671,7 @@ class Pipeline:
             self.config,
             networks=[network],
             part=part,
-            overwrite=True,  # only what this pipeline has written: anything else is refused in '_claim'
+            overwrite=True,  # '_claim' leaves nothing in the way
             before_writing=lambda files: self._claim(task, files, self._merge_notes(network)),
             events={stream: digest for stream, digest in events.items() if digest is not None},
             options={
@@ -706,6 +740,8 @@ class Pipeline:
 
         self._check_seal()
         release, archive = self._release_paths()
+        if self._is_reserved(release, archive):
+            archive.unlink()
         withheld, staged = self.directory / "withheld", self.directory / "sealing" / archive.name
         for directory in (withheld, staged.parent):
             shutil.rmtree(directory, ignore_errors=True)
@@ -1096,6 +1132,15 @@ def _ranges(indices: Sequence[int]) -> str:
         else:
             runs.append([index, index])
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
+
+
+def _identity(file: Path) -> list[int] | None:
+    """What tells a file from another one put in its place, or None if it is not there."""
+    try:
+        status = file.lstat()
+    except FileNotFoundError:
+        return None
+    return [status.st_size, status.st_mtime_ns]
 
 
 def _put_in_place(staged: Path, archive: Path) -> None:

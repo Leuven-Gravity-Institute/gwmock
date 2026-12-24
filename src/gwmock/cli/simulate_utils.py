@@ -3199,7 +3199,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
             first_files = None
-            if is_part and not resuming:
+            if is_part and not resuming and before_writing is None:  # who else knows what an earlier run left
                 recorded = any(metadata_directory.glob("*.metadata.json"))
                 if recorded and not stopped_in_first_batch and not overwrite:
                     raise FileExistsError(
@@ -3318,6 +3318,9 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                             first_files=_first_files,
                         )
 
+                        if before_writing is not None:
+                            record = metadata_directory / f"{_batch.simulator_name}-{_batch.batch_index}.metadata.json"
+                            before_writing([record, private_metadata_path(record)])
                         # Only save metadata if data save succeeded
                         # This ensures metadata only exists for successfully saved data
                         save_batch_metadata(

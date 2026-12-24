@@ -170,6 +170,7 @@ _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "d
 #: The files a duty-cycle section writes beside its state vectors, under fixed names (see
 #: ``gwmock.cli.duty_cycle``): the segment lists, and one observing-segment file per interferometer.
 _DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
+_DUTY_CYCLE_LIST_ENDINGS = tuple(name.replace("{{ detectors }}", "") for name in _DUTY_CYCLE_FIXED_NAMES)
 
 
 @dataclass(frozen=True)
@@ -556,26 +557,23 @@ def refuse_repeated_names(config: Config, merged: str | None = None) -> None:
     Raises:
         ValueError: If two segments have one file name, whatever the detector.
     """
-    names = [(merged, True)] if merged is not None else []
-    for section_name, _ in _WRITING_SECTIONS if merged is None else ():
-        section = getattr(config.orchestration, section_name, None)
-        if section is not None:
-            given = section.output.file_name
-            is_template = isinstance(given, str) or section_name == "signal"
-            names += [(str(name), is_template) for name in ([given] if isinstance(given, str) else given)]
-    segments = list(_values_by_segment(config)) if names else []
-    for name, is_template in names:
-        filled = {
-            _TEMPLATE_VARIABLE.sub(lambda match, values=values: values.get(match.group(1), match.group()), name)
-            if is_template
-            else name
-            for values in segments
-        }
-        if len(filled) < len(segments):
-            raise ValueError(
-                f"The file name {name!r} is the same for several segments, so each would replace the one before. Put "
-                "'{{ start_time }}' in it."
-            )
+    targets = (
+        [("merge", Path(), merged, True)] if merged is not None else _output_targets(config)
+    )  # each with a detector's own name, so two of one segment were compared when the file was read
+    owner: dict[Path, tuple[int, int]] = {}
+    for segment, values in enumerate(_values_by_segment(config)):
+        for index, (section, directory, name, is_template) in enumerate(targets):
+            filled = name
+            if is_template:
+                filled = _TEMPLATE_VARIABLE.sub(lambda match, values=values: values.get(match[1], match[0]), name)
+            before = owner.setdefault(directory / filled, (segment, index))
+            # The segment lists cover the whole run, and are the same in every segment.
+            is_list = section == "duty-cycle" and name.endswith(_DUTY_CYCLE_LIST_ENDINGS)
+            if before[0] != segment and not (is_list and before[1] == index):
+                raise ValueError(
+                    f"The file name {name!r} is the same for several segments, or as {targets[before[1]][2]!r} in "
+                    "another segment, so one file would replace the other. Put '{{ start_time }}' in it."
+                )
 
 
 def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:

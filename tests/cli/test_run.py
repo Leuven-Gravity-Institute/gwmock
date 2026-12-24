@@ -1061,7 +1061,8 @@ def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, mo
                 _strain(Path(f"output/{network}/strain/{name}")), _strain(Path(f"whole/output/{network}/strain/{name}"))
             )
     assert not list(Path("pipeline/begun").iterdir())
-    assert not list(Path("output").rglob("*.interrupted-*"))
+    # What a stopped attempt left without having finished it is moved aside, never deleted.
+    assert bool(list(Path("output").rglob("*.interrupted-*"))) == (moment == "first frame")
 
 
 @pytest.mark.parametrize("stream", ["noise", "burst"])
@@ -1107,7 +1108,7 @@ def test_only_the_names_a_stream_writes_count_as_its_own(challenge, monkeypatch,
         with pytest.raises(KeyboardInterrupt):
             Pipeline(path).run_task("generate:one-burst")
     noted = json.loads(Path("pipeline/begun/generate=one-burst.json").read_text())["files"]
-    written = {Path("pipeline", file).resolve() for file in noted}
+    written = {Path("pipeline", file).resolve() for file in noted if "metadata/" not in file}
     assert written == {file.resolve() for file in _files("output/one/burst")} - {like.resolve()}
     if "counter" in name:
         Pipeline(path).run_task("generate:one-burst")
@@ -1121,6 +1122,29 @@ def test_a_file_name_that_every_segment_would_share_is_refused(challenge, sectio
         challenge[section]["file_name"] = "E-{{ detectors }}-{{ duration }}.hdf5"
     _write(challenge)
     assert "the same for several segments" in " ".join(_run("--dry-run", code=1).split())
+
+
+@pytest.mark.parametrize(
+    ("name", "refused"), [("out-{{ start_time }}.hdf5", True), ("dq-{{ start_time }}.hdf5", False)]
+)
+def test_two_sections_do_not_share_a_name_in_different_segments(challenge, name, refused):
+    from gwmock.cli.utils.config import Config
+    from gwmock.cli.utils.streams import refuse_repeated_names
+
+    config = Pipeline(_write(challenge)).streams["one-noise"].model_dump(by_alias=True, exclude_none=True)
+    config["globals"]["simulator-arguments"] |= {"start-time": 1, "duration": 1, "total-duration": 2}
+    config["orchestration"]["noise"]["output"] |= {"file_name": "out-{{ counter }}.hdf5"}
+    config["orchestration"]["duty-cycle"] = {
+        "mean-uptime": 100.0,
+        "mean-downtime": 10.0,
+        "output": {"file_name": name, "output_directory": "noise"},
+    }
+    config = Config.model_validate(config)
+    if refused:
+        with pytest.raises(ValueError, match="in another segment"):
+            refuse_repeated_names(config)
+    else:
+        refuse_repeated_names(config)
 
 
 def test_records_of_another_run_are_kept(challenge):
@@ -1163,6 +1187,104 @@ def test_a_frame_that_changed_after_a_stopped_seal_is_not_published(challenge, m
     assert "has changed since the seal" in " ".join(_run(code=1).split())
     frame.write_bytes(whole)
     _run()
+
+
+def _stop(*_, **__):
+    raise KeyboardInterrupt
+
+
+def test_an_archive_name_that_a_stopped_seal_took_is_used(challenge, monkeypatch):
+    import gwmock.cli.pipeline as pipeline_module
+
+    challenge["seal"] = {}
+    _write(challenge)
+
+    def no_link(source, target):
+        if Path(target).name == "withheld.tar":
+            raise OSError(1, "Operation not permitted")
+        shutil.copy2(source, target)
+
+    monkeypatch.setattr(pipeline_module.os, "link", no_link)
+    replace = os.replace
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            pipeline_module.os, "replace", lambda a, b: _stop() if Path(b).name == "withheld.tar" else replace(a, b)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(Path("mdc.yaml")).run_here()
+    archive = Path("withheld.tar")
+    assert archive.stat().st_size == 0
+    _run()
+    sums = dict(reversed(line.split("  ")) for line in Path("release/SHA256SUMS").read_text().splitlines())
+    assert sums["withheld.tar"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("where", ["frame", "record", "private", "state", "link"])
+@pytest.mark.parametrize("task", ["generate:one-noise", "generate:one-burst:1/3"])
+def test_a_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, where, task):
+    """Also where the stopped task had named it, but not written it yet."""
+    from gwmock.cli import simulate_utils
+
+    _with_batch(challenge, "slurm")
+    path = _write(challenge)
+    _run("--task", "sample")
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", _stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task(task)
+    noted = json.loads(Path(f"pipeline/begun/{task.replace(':', '=').replace('/', '-of-')}.json").read_text())["files"]
+    named = {
+        "record": next(name for name in noted if name.endswith(".metadata.json")),
+        "private": next(name for name in noted if name.endswith(".private.json")),
+        "frame": next(name for name in noted if name.endswith(".hdf5")),
+    }
+    file = Path("pipeline", named["record" if where == "state" else "frame" if where == "link" else where])
+    if where == "state":
+        file = file.with_name(f"{file.stem}_state_x.npy")
+    file.unlink(missing_ok=True)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    target = Path("elsewhere") if where == "link" else file
+    target.write_text("of another run")
+    if where == "link":
+        file.symlink_to(target.absolute())
+    Pipeline(path).run_task(task)
+    kept = target if where == "link" else file.with_name(f"{file.name}.interrupted-1")
+    assert kept.read_text() == "of another run"
+
+
+def test_a_merge_keeps_what_was_put_beside_the_frames_it_adds_up(challenge):
+    _with_batch(challenge, "slurm")
+    _write(challenge)
+    pipeline = Pipeline(Path("mdc.yaml"))
+    pipeline.run_task("sample")
+    for job in pipeline.jobs.values():
+        for index in job.indices if job.stage == "generate" else []:
+            pipeline.run_task(job.task(index))
+    record = Path("output/one/burst/E-H1_STRAIN_BURST-1000000000-8.metadata.yaml")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("of another run")
+    assert "has not written it" in " ".join(_run("--local", code=1).split())
+    assert record.read_text() == "of another run"
+    record.unlink()
+    _run("--local")
+
+
+def test_a_release_that_was_moved_away_stays_as_it_was_sealed(challenge):
+    """Its frames can be hard links to the merged ones, which are made again."""
+    challenge["seal"] = {}
+    path = _write(challenge)
+    _run()
+    Path("release").rename("earlier")
+    Path("withheld.tar").rename("earlier.tar")
+    before = {file: file.read_bytes() for file in _files("earlier")}
+    for directory in ("output/one/burst", "metadata/one/burst"):
+        shutil.rmtree(directory)
+    Pipeline(path)._marker("generate:one-burst").unlink()
+    _run()
+    assert {file: file.read_bytes() for file in _files("earlier")} == before
+    for new in Path("release/one").glob("*.hdf5"):
+        assert not new.samefile(Path("earlier/one") / new.name)
+    assert not list(Path("output").rglob("*.interrupted-*"))  # finished files are replaced
 
 
 def test_a_stream_stopped_once_it_had_finished_can_be_generated_again(challenge, monkeypatch):

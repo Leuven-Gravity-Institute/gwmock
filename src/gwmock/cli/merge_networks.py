@@ -152,7 +152,10 @@ def _merge_network(
     missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
     unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
     if before_writing is not None:
-        before_writing(written | set(unwritten))
+        records = {whole.with_suffix(".metadata.yaml") for whole in unwritten}
+        if options["split_metadata"]:
+            records |= {private_metadata_path(record) for record in records}
+        before_writing(written | set(unwritten) | records)
     sources = {
         source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
     }
