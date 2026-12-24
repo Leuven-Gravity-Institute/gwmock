@@ -94,7 +94,10 @@ _logger = logging.getLogger("gwmock")
 #:
 #: 1.11.0: ``population.part`` says which part of a split signal stream the run is
 #: (``gwmock simulate --part``), ``null`` for a run that is not split.
-SCHEMA_VERSION = "1.11.0"
+#:
+#: 1.12.0: ``population.events_sha256`` is the digest of the event list, equal for two streams that
+#: inject the same sources.
+SCHEMA_VERSION = "1.12.0"
 
 #: Infix of a saved random-number state file beside its record: ``<record stem>_state_<key>.npy``.
 STATE_FILE_INFIX = "_state_"

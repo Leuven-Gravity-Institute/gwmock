@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 import yaml
 
+from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.batch import batch_command
 from gwmock.cli.merge import merge_command
 from gwmock.cli.seal import bookkeeping_reason
@@ -245,12 +246,49 @@ def test_the_span_covers_the_gaps_and_reads_durations_in_words(challenge):
     assert arguments["end_time"] == _START + 60
 
 
+def test_a_run_without_a_start_time_starts_at_zero_and_so_does_the_population(challenge):
+    del challenge["globals"]["simulator-arguments"]["start-time"]
+    arguments = _streams(challenge)["triangle-burst"].orchestration.population.arguments
+    assert (arguments["start_time"], arguments["end_time"]) == (0, _SEGMENTS * _DURATION)
+
+
+def test_numbers_that_yaml_reads_as_text_give_the_span_the_run_covers(tmp_path, challenge):
+    """YAML reads ``1e9`` as text. A run converts it, so the population's span must be that of the run's data."""
+    challenge["globals"]["simulator-arguments"] |= {"start-time": "1e9", "duration": "8"}
+    path = tmp_path / "mdc.yaml"
+    path.write_text(yaml.safe_dump(challenge).replace("'1e9'", "1e9"))
+    config = load_streams(path)["triangle-burst"]
+    assert config.globals.simulator_arguments["start-time"] == "1e9"
+    arguments = config.orchestration.population.arguments
+    run = AdapterOrchestrator.from_config(config.orchestration, config.globals.simulator_arguments)
+    assert float(run.start_time.value) == arguments["start_time"] == _START
+    assert arguments["end_time"] == _START + _SEGMENTS * _DURATION
+
+
+@pytest.mark.parametrize("empty", [{}, None])
+def test_an_empty_signal_section_means_the_defaults(challenge, empty):
+    challenge["sources"]["burst"]["signal"] = empty
+    streams, by_hand = _streams(challenge), _by_hand()
+    for name in ("triangle-burst", "hanford-burst"):
+        signal = by_hand["streams"][name]["orchestration"]["signal"]
+        by_hand["streams"][name]["orchestration"]["signal"] = {key: signal[key] for key in ("detectors", "output")}
+        expected = expand_streams(by_hand)[name]
+        assert streams[name].model_dump(by_alias=True) == expected.model_dump(by_alias=True)
+
+
 def test_a_span_the_population_gives_itself_is_kept_and_one_it_cannot_take_is_not_given(challenge):
     challenge["sources"]["burst"]["population"]["arguments"]["end_time"] = _START + 4
     streams = _streams(challenge)
     arguments = streams["triangle-burst"].orchestration.population.arguments
     assert (arguments["start_time"], arguments["end_time"]) == (_START, _START + 4)
     assert streams["triangle-bbh"].orchestration.population.arguments == {"path": "bbh.csv"}
+
+
+def test_a_backend_that_calls_its_span_gps_start_and_gps_end_is_given_it(challenge):
+    challenge["sources"]["bbh"]["population"] = {"backend": "cbc_prior", "source-type": "bbh", "n-samples": 3}
+    arguments = _streams(challenge)["triangle-bbh"].orchestration.population.arguments
+    assert (arguments["gps_start"], arguments["gps_end"]) == (_START, _START + _SEGMENTS * _DURATION)
+    assert "start_time" not in arguments
 
 
 # ---------------------------------------------------------------- seeds
@@ -337,7 +375,33 @@ def _drop(path: str):
         (_set("sources.burst.seed", -3), "seed of sources/burst.*got -3"),
         (_set("globals.simulator-arguments.seed", 1), "the master seed is 'seed' at the top level"),
         (_set("networks.hanford.sources", ["bns"]), "'hanford' consumes the source 'bns'.*sources are burst, bbh"),
+        (_set("networks.hanford.sources", [{"burst": None}]), "'hanford' consumes the source {'burst': None}"),
+        (_set("sources.unused", {"waveform": 1}), r"Source 'unused' has unrecognised key\(s\) waveform"),
         (_set("networks.hanford.sources", "burst"), "'sources' of network 'hanford' must be a list"),
+        *(
+            (_set("networks.hanford.sources", empty), "'sources' of network 'hanford' must be a list")
+            for empty in ("", {}, 0, False)
+        ),
+        (_set("globals.simulator-arguments.start-time", "soon"), "'start-time' .*a number of seconds, got 'soon'"),
+        (_set("globals.simulator-arguments.start-time", True), "'start-time' .*a number of seconds, got True"),
+        (_set("globals.simulator-arguments.start-time", float("nan")), "'start-time' .*a number of seconds, got nan"),
+        *(
+            (_set(f"globals.simulator-arguments.{key}", 10**400), message)
+            for key, message in {
+                "start-time": r"'start-time' .*a number of seconds, got 10+\.\.\.",
+                "duration": r"'duration' .*a number of seconds, got 10+\.\.\.",
+                "total-duration": "'globals.simulator-arguments' does not give the span",
+            }.items()
+        ),
+        (_set("globals.simulator-arguments.start-time", None), "'start-time' .*a number of seconds, got None"),
+        (_set("globals.simulator-arguments.duration", None), "'duration' .*a number of seconds, got None"),
+        (_set("globals.simulator-arguments.duration", [8]), r"'duration' .*a number of seconds, got \[8\]"),
+        (_set("globals.simulator-arguments.duration", 0), "'duration' .* must be positive, got 0"),
+        (
+            _set("globals.simulator-arguments.total-duration", [1]),
+            "'globals.simulator-arguments' does not give the span",
+        ),
+        (_set("sources.burst.population.seed", 1), "'population' of source 'burst' sets 'seed'.*'sources.burst.seed'"),
         (_set("networks.hanford.sources", ["burst", "burst"]), "both be the stream 'hanford-burst'"),
         (_set("sources.noise", {}), "cannot be named 'noise'"),
         (_set("sources.glitch", {}), "cannot be named 'glitch'"),
@@ -360,11 +424,18 @@ def _drop(path: str):
         (_set("networks.triangle.noise.arguments.seed", 1), "noise of network 'triangle' sets 'seed'"),
         (_set("networks.triangle.noise.arguments.detectors", ["H1"]), "noise of network 'triangle' sets 'detectors'"),
         (_set("networks.triangle.noise.arguments.glitches", []), "noise of network 'triangle' sets 'glitches'"),
-        (_set("sources.burst.population.arguments.seed", 1), "population of source 'burst' sets 'seed'"),
+        (
+            _set("sources.burst.population.arguments.seed", 1),
+            "population of source 'burst' sets 'seed'.*'sources.burst.seed', beside",
+        ),
         (_set("sources.burst.signal.detectors", ["H1"]), "'signal' of source 'burst' sets 'detectors'"),
         (_set("sources.burst.signal.output", {}), "'signal' of source 'burst' sets 'output'"),
         (_drop("sources.burst.signal"), "Source 'burst' needs a 'signal' section"),
         (_drop("sources.burst.population"), "Source 'burst' needs a population"),
+        (
+            _set("sources.burst.batch", {"job-name": "first", "job_name": "second"}),
+            "'batch' of sources/burst: 'job-name' and 'job_name' are two spellings of one key",
+        ),
         (_set("sources.burst.population.backend", "no_such"), "backend of the population of source 'burst'"),
     ],
 )
@@ -412,7 +483,20 @@ def test_seal_recognises_the_layout_as_a_configuration(tmp_path, challenge, kept
     path = tmp_path / "notes.txt"
     path.write_text(yaml.safe_dump({key: challenge[key] for key in kept}))
     assert "configuration" in bookkeeping_reason(path)
-    path.write_text(yaml.safe_dump({"sources": {"a": "b"}, "networks": ["H1"]}))
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        {"sources": {"a": "b"}, "networks": ["H1"]},
+        {"sources": {"census": {"population": 100}}},
+        {"sources": {"census": {"population": {"year": 2020}}}},
+        {"networks": {"triangle": {"detectors": ["ET1", "ET2", "ET3"]}}},
+    ],
+)
+def test_seal_leaves_unrelated_files_with_the_same_keys_alone(tmp_path, unrelated):
+    path = tmp_path / "notes.txt"
+    path.write_text(yaml.safe_dump(unrelated))
     assert bookkeeping_reason(path) is None
 
 
@@ -476,16 +560,19 @@ def test_a_run_equals_the_streams_written_by_hand_and_both_networks_see_the_same
 @pytest.mark.requires_gwpy
 @pytest.mark.integration
 @pytest.mark.slow
-def test_the_parts_of_a_source_add_up_to_its_unsplit_stream(tmp_path, monkeypatch):
+def test_merged_parts_equal_those_of_the_streams_file_and_add_up_to_the_unsplit_stream(tmp_path, monkeypatch):
     whole = _write(tmp_path, "whole", CHALLENGE)
     monkeypatch.chdir(whole.parent)
     _simulate_impl(str(whole), streams=["triangle-burst"])
-    split = _write(tmp_path, "split", CHALLENGE)
-    monkeypatch.chdir(split.parent)
-    for part in ("1/2", "2/2"):
-        _simulate_impl(str(split), streams=["triangle-burst"], part=part)
-    merge_command(parts=Path("metadata/triangle/burst"))
-    unsplit, merged = _strain(whole.parent), _strain(split.parent)
+    split, by_hand = _write(tmp_path, "split", CHALLENGE), _write(tmp_path, "by_hand", _by_hand())
+    for path in (split, by_hand):
+        monkeypatch.chdir(path.parent)
+        for part in ("1/2", "2/2"):
+            _simulate_impl(str(path), streams=["triangle-burst"], part=part)
+        merge_command(parts=Path("metadata/triangle/burst"))
+    unsplit, merged, by_hand_merged = (_strain(path.parent) for path in (whole, split, by_hand))
+    assert merged.keys() == by_hand_merged.keys()
+    assert all(np.array_equal(merged[name], by_hand_merged[name]) for name in merged)
     assert unsplit.keys() == merged.keys()
     for name, values in unsplit.items():
         np.testing.assert_allclose(merged[name], values, rtol=0.0, atol=1e-14 * max(np.abs(values).max(), 1e-300))

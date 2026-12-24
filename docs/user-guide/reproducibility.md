@@ -8,12 +8,12 @@ in a private file beside it; see
 
 ## Schema
 
-Each record is validated at write time and uses schema version `1.11.0`.
+Each record is validated at write time and uses schema version `1.12.0`.
 Consumers must reject unknown major versions.
 
 ```json
 {
-    "schema_version": "1.11.0",
+    "schema_version": "1.12.0",
     "gwmock_version": "x.y.z",
     "subpackage_versions": {
         "gwmock_signal": "x.y.z",
@@ -30,8 +30,10 @@ Consumers must reject unknown major versions.
         "backend": "module:Class",
         "source_type": "bbh",
         "n_events": 128,
+        "events_sha256": "sha256:...",
         "parameter_names": [],
-        "metadata": {}
+        "metadata": {},
+        "part": null
     },
     "signal": {
         "backend": "module:Class",
@@ -179,6 +181,10 @@ it gives the part's `index` and `count`, how many events it generates
 run), the first frame the part writes, whether this is its `last`, and
 `population_sha256`, a digest of the whole population that is the same in every
 part, and `file_name`, the output name as configured.
+
+Schema 1.12.0 added `population.events_sha256`, a digest of the run's event
+list. It is equal for two streams that inject the same events, such as one
+source in two networks. An older record has no such key.
 
 `private_metadata` names the private details file written beside the record and
 the SHA-256 of its bytes. It is absent from a record written with the split

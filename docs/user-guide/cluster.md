@@ -4,6 +4,99 @@ The `gwmock batch` command allows you to build and submit gwmock simulations as
 batch jobs on a cluster running either **Slurm** or **HTCondor**. For a complete
 worked case, see [Generating a Mock Data Challenge](mock-data-challenge.md).
 
+## A whole data challenge with one command
+
+`gwmock run` takes a configuration with
+[sources and networks](configuration.md#sources-and-networks) from its events to
+merged strain, and seals it for a blind release if the file asks for that:
+
+```bash
+gwmock run mdc.yaml --dry-run # show the jobs, and write their scripts
+gwmock run mdc.yaml
+```
+
+| Stage      | Jobs                                   | What it does                                                                                   |
+| ---------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `sample`   | one                                    | Draws the events of every source once, and downloads catalogues and glitch data into the cache |
+| `generate` | one per stream, split as `chunks` says | Generates the frames, after checking that the events are the sampled ones                      |
+| `merge`    | one per network                        | Adds up the parts, then the network's streams, after checking every file against its record    |
+| `seal`     | one, with a `seal` section             | Fills the release directory and writes the archive to withhold                                 |
+
+With a `batch` section, the stages are submitted together as jobs that wait for
+the ones they need: Slurm jobs with dependencies, or an HTCondor DAG. Without
+one, or with `--local`, they run one after another on this machine.
+
+**To go on after a failure, give the same command again.** It submits only the
+tasks that have not finished, and a stopped stream resumes after its last
+finished frame. The command is refused while jobs it submitted are still waiting
+or running. When a job fails, the jobs that need it do not start.
+
+The configuration cannot change once the first task has finished, except for its
+`batch` settings: a longer time limit, for example. `n-chunks` of a stream can
+change until the stream has begun.
+
+### Settings for the other stages
+
+A stream's job settings are the shared `batch` section and that of its source or
+network. The other stages use the shared section with their own part of
+`batch.stages` merged over it:
+
+```yaml
+batch:
+    scheduler: slurm
+    job-name: mdc
+    resources: { mem: 16GB, cpus-per-task: 1 }
+    submit: { time: '72:00:00' }
+    stages:
+        sample:
+            submit: { time: '2:00:00' }
+        merge:
+            chunks: { enabled: true, n-chunks: 50 } # 50 tasks for each network
+            submit: { time: '4:00:00' }
+```
+
+Without `extra_lines`, the jobs use the gwmock that submitted them. With
+`extra_lines`, these lines set up the environment.
+
+### Sealing a blind release
+
+Add a `seal` section:
+
+```yaml
+seal:
+    directory: release # the default
+    archive: withheld.tar # the default
+```
+
+The directory then holds the merged strain, in one folder for each network, and
+`SHA256SUMS`. The archive holds the configuration, the event lists and all
+records; keep it back until the reveal. See
+[Releasing Blind Data](blind-release.md). What the seal would refuse is refused
+before the first job: a master seed that can be guessed, a release directory
+with other files in it, or a network without noise, whose strain would show its
+signals.
+
+### Files
+
+Everything is under `pipeline/` in the working directory: `events/` has the
+event list of each source, `done/` a marker for each finished task, and
+`jobs/0001/` the scripts and logs of the first submission. The event lists give
+the answer to a blind challenge, so keep the directory private. To generate a
+finished stream again, delete its marker, frames and records.
+
+### Compute nodes without a network connection
+
+Run the first stage yourself on the login node. The jobs then find its files in
+the cache, and `gwmock run` starts with the second stage:
+
+```bash
+gwmock run mdc.yaml --task sample
+gwmock run mdc.yaml
+```
+
+Every node must see the working directory and your home directory, where the
+cache is.
+
 ## Overview
 
 The `gwmock batch` command has two mutually exclusive modes:

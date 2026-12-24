@@ -31,9 +31,10 @@ from __future__ import annotations
 import ast
 import functools
 import inspect
+import itertools
 import re
 import textwrap
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
@@ -43,7 +44,7 @@ from pydantic import ValidationError
 
 from gwmock.cli.duty_cycle import SEGMENTS_FILE, SEGMENTS_XML_FILE
 from gwmock.cli.utils.config import Config
-from gwmock.cli.utils.networks import Component, declares_networks, expand_networks
+from gwmock.cli.utils.networks import Component, NetworkStrain, declares_networks, expand_networks, network_strain
 
 #: The key that marks a multi-stream configuration.
 STREAMS_KEY = "streams"
@@ -109,7 +110,7 @@ _KEYS_HANDED_ON = frozenset(
 _KEYS_FOLDED = {"signal": {"arguments", "waveform-backend-arguments"}, "noise": {"arguments"}}
 
 
-def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
+def refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str | None = None) -> None:
     """Refuse a mapping that spells one key with ``-`` and again with ``_``, at any depth.
 
     gwmock reads the two as one key and keeps one of the values. Where it hands the keys on as written they
@@ -132,22 +133,22 @@ def _refuse_two_spellings(mapping: Mapping[str, Any], where: str, section: str |
             continue
         name = _same_key(key)
         if section is None or name not in _KEYS_HANDED_ON:
-            _refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
+            refuse_two_spellings(value, f"{where}.{key}", None if section is None else "")
         elif name in _KEYS_FOLDED.get(section, ()):
-            _refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
+            refuse_two_spellings(dict.fromkeys(value), f"{where}.{key}")
 
 
 def _refuse_two_spellings_in_stream(stream: Mapping[str, Any]) -> None:
     for part, section in (("globals", None), ("batch", "")):
         if isinstance(stream.get(part), Mapping):
-            _refuse_two_spellings(stream[part], part, section)
+            refuse_two_spellings(stream[part], part, section)
     orchestration = stream["orchestration"]
     if not isinstance(orchestration, Mapping):
         return
-    _refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
+    refuse_two_spellings(dict.fromkeys(orchestration), "orchestration")
     for section, settings in orchestration.items():
         if isinstance(settings, Mapping):
-            _refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
+            refuse_two_spellings(settings, f"orchestration.{section}", _same_key(section))
 
 
 def _mapping(value: Any, what: str) -> Mapping[str, Any]:
@@ -263,6 +264,11 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
             for rendered in _with_detector_tokens(name, tokens) if template else [name]:
                 targets.append((label, directory, rendered, template))
     return targets
+
+
+def output_directories(config: Config) -> dict[str, Path]:
+    """The directory each kind of output file of a stream goes to: ``signal``, ``noise`` and ``duty-cycle``."""
+    return {label: directory for label, directory, _, _ in _output_targets(config)}
 
 
 def _section_detectors(config: Config) -> dict[str, list[str]]:
@@ -491,6 +497,80 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
+def _timing(config: Config) -> dict[str, float]:
+    from gwmock.cli.utils.config_resolution import resolve_timing  # noqa: PLC0415
+
+    return resolve_timing({key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()})
+
+
+def segment_starts(config: Config) -> list[float]:
+    """The GPS start of every segment of a stream, added up as the run does.
+
+    With a duration such as 0.2 s, multiples of it differ from these in the last bits.
+    """
+    timing = _timing(config)
+    steps = itertools.repeat(timing["duration"] + timing["segment_gap"], int(timing["max_samples"]) - 1)
+    return list(itertools.accumulate(steps, initial=timing["start_time"]))
+
+
+#: The template variables whose value in each segment follows from the configuration's timing alone.
+_TIMING_VARIABLES = (
+    "counter",
+    "start_time",
+    "end_time",
+    "duration",
+    "segment_gap",
+    "sampling_frequency",
+    "max_samples",
+    "total_duration",
+    "final_end_time",
+    "analysed_livetime",
+    "segment_sample_count",
+)
+
+
+def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
+    """The text of every timing variable in each segment, from the class that gives a run its own."""
+    from astropy.units import Quantity  # noqa: PLC0415
+
+    from gwmock.cli.utils.template import expand_template_variables  # noqa: PLC0415
+    from gwmock.mixin.time_series import TimeSeriesMixin  # noqa: PLC0415
+    from gwmock.simulator.base import Simulator  # noqa: PLC0415
+
+    class Timing(TimeSeriesMixin, Simulator):
+        """The timing of a run, without what it generates."""
+
+    segment = Timing(**_timing(config))
+    for counter, start in enumerate(segment_starts(config)):
+        segment.counter, segment.start_time = counter, Quantity(start, unit="s")
+        yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}
+
+
+def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether two file names of one stream are one name in a segment of its run.
+
+    Both have the segment's timing there. Any other variable may have any value, which can only refuse too much.
+    """
+    if not _names_can_coincide(a, b):
+        return False
+
+    def filled_in(name: tuple[str, bool], values: Mapping[str, str]) -> tuple[str, bool]:
+        text, is_template = name
+        if is_template:
+            text = _TEMPLATE_VARIABLE.sub(lambda match: values.get(match.group(1), match.group()), text)
+        return text, is_template
+
+    try:
+        for values in _values_by_segment(config):
+            one, other = filled_in(a, values), filled_in(b, values)
+            known = not any(is_template and _TEMPLATE_VARIABLE.search(text) for text, is_template in (one, other))
+            if one[0] == other[0] if known else _names_can_coincide(one, other):
+                return True
+    except (TypeError, ValueError):
+        return True  # timing that no run accepts
+    return False
+
+
 def _written_path(stream: str, directory: Path, file_name: str, is_template: bool) -> tuple[Path, str]:
     """The directory a file name lands in, resolved, and the name within it.
 
@@ -532,8 +612,17 @@ def _refuse_shared_destinations(configs: Mapping[str, Config]) -> None:
                 "Give each stream its own 'metadata-directory'."
             )
         metadata_owner[key] = name
+        own: list[tuple[Path, tuple[str, bool]]] = []
         for section, directory, file_name, is_template in _output_targets(config):
             resolved, own_name = _written_path(name, directory, file_name, is_template)
+            for other_path, other_name in own:
+                if _coincide_in_a_segment(config, other_name, (own_name, is_template)):
+                    raise ValueError(
+                        f"Stream '{name}' would write two files of one name: {str(other_path)!r} and "
+                        f"{str(directory / file_name)!r}. Its records tell files apart by their names, whatever their "
+                        "directories, so the two could not be checked. Put '{{ detectors }}' in the file's own name."
+                    )
+            own.append((directory / file_name, (own_name, is_template)))
             in_directory = written.setdefault(resolved, [])
             for owner, owner_section, owner_path, owner_name in in_directory:
                 if owner != name and _names_can_coincide(owner_name, (own_name, is_template)):
@@ -737,3 +826,17 @@ def load_streams_and_components(
         return expand_streams(raw), components
     except ValueError as error:
         raise ValueError(f"Configuration validation failed: {error}") from error
+
+
+def load_network_strain(file_name: Path) -> tuple[dict[str, Config], dict[str, NetworkStrain]]:
+    """Read a configuration with ``networks`` into its streams and what each network's merged strain is.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If it is invalid or declares no networks.
+    """
+    streams = load_streams(file_name)
+    raw = yaml.safe_load(file_name.read_text(encoding="utf-8"))
+    if streams is None or not declares_networks(raw):
+        raise ValueError(f"{file_name} declares no 'networks', so it does not say which streams to merge.")
+    return streams, network_strain(raw)

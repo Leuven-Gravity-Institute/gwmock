@@ -1,0 +1,466 @@
+"""``gwmock run``: a data challenge from one configuration to merged, sealed strain."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import stat
+import tarfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from gwmock.cli.main import app
+from gwmock.cli.pipeline import Pipeline, PipelineError, _ranges
+
+pytestmark = pytest.mark.requires_gwpy
+
+#: 128 bits, as the seal wants it.
+_SEED = 0xD1CEB0075C0FFEE5EED5EED5EED5EED1
+
+CHALLENGE: dict[str, Any] = {
+    "seed": _SEED,
+    "globals": {
+        "simulator-arguments": {
+            "sampling-frequency": 256,
+            "duration": 8,
+            "total-duration": 16,
+            "start-time": 1_000_000_000,
+        },
+    },
+    "output": {
+        "file_name": "E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}-{{ duration }}.hdf5",
+        "arguments": {"channel": "{{ detectors }}:RAW"},
+    },
+    "sources": {
+        "burst": {
+            "population": {
+                "backend": "gwmock_pop.simulators:StandardCandleBurstPopulation",
+                "arguments": {
+                    "energy": 1.0e-6,
+                    "components": [
+                        {
+                            "family": {"burst_model": "sine_gaussian", "frequency": 36.0, "quality_factor": 9.0},
+                            "rate_density": 3.0e13,
+                            "max_distance": 5.0,
+                        }
+                    ],
+                },
+            },
+            "signal": {"backend": "burst", "minimum-frequency": 10},
+        },
+    },
+    "networks": {
+        "one": {
+            "detectors": ["H1"],
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "sources": ["burst"],
+        },
+        "two": {
+            "detectors": ["V1"],
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "sources": ["burst"],
+        },
+    },
+}
+_BATCH = {
+    "slurm": {"scheduler": "slurm", "job-name": "mdc", "resources": {"mem": "4GB"}, "submit": {"time": "1:00:00"}},
+    "htcondor": {"scheduler": "htcondor", "job-name": "mdc", "resources": {"request_memory": "4GB"}},
+}
+
+
+@pytest.fixture
+def challenge(tmp_path, monkeypatch) -> dict[str, Any]:
+    monkeypatch.chdir(tmp_path)
+    return copy.deepcopy(CHALLENGE)
+
+
+def _write(challenge: dict[str, Any]) -> Path:
+    path = Path("mdc.yaml")
+    path.write_text(yaml.safe_dump(challenge, sort_keys=False))
+    return path
+
+
+def _run(*arguments: str, code: int = 0) -> str:
+    result = CliRunner().invoke(app, ["run", "mdc.yaml", *arguments])
+    assert result.exit_code == code, result.output
+    return result.output
+
+
+def _with_batch(challenge: dict[str, Any], scheduler: str) -> dict[str, Any]:
+    challenge["batch"] = {
+        **copy.deepcopy(_BATCH[scheduler]),
+        "stages": {"merge": {"chunks": {"enabled": True, "n-chunks": 2}}},
+    }
+    challenge["sources"]["burst"]["batch"] = {"chunks": {"enabled": True, "n-chunks": 3}}
+    challenge["seal"] = {}
+    return challenge
+
+
+def _done(pipeline: Pipeline, *tasks: str) -> None:
+    for task in tasks:
+        marker = pipeline._marker(task)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("{}")
+
+
+# ----- on this machine
+
+
+def test_a_configuration_becomes_merged_strain_and_a_sealed_release(challenge):
+    challenge["seal"] = {}
+    _write(challenge)
+    _run()
+    frames = {f"{n}/E-{d}_STRAIN-{t}-8.hdf5" for n, d in (("one", "H1"), ("two", "V1")) for t in (10**9, 10**9 + 8)}
+    released = {str(p.relative_to("release")) for p in Path("release").rglob("*") if p.is_file()}
+    assert released == {*frames, "SHA256SUMS"}
+    with tarfile.open("withheld.tar") as tar:
+        names = set(tar.getnames())
+    assert {"mdc.yaml", "events/burst.json", "SALT"} <= names
+    assert {f"strain-records/{Path(frame).with_suffix('.metadata.yaml')}" for frame in frames} <= names
+    assert any(re.fullmatch(r"metadata/two/burst/.*\.metadata\.json", name) for name in names)
+    assert not any(name.endswith((".hdf5", ".gwf")) for name in names)
+    # Everything is done: nothing is run or sealed again.
+    archive = Path("withheld.tar").read_bytes()
+    assert "Everything has finished" in _run()
+    assert Path("withheld.tar").read_bytes() == archive
+
+
+def test_without_a_seal_section_nothing_is_released(challenge):
+    _write(challenge)
+    _run()
+    assert len(list(Path("output").glob("*/strain/*.hdf5"))) == 4
+    assert not Path("release").exists()
+    assert not Path("withheld.tar").exists()
+
+
+def test_the_sampled_events_are_those_in_the_records(challenge):
+    _write(challenge)
+    _run()
+    sampled = json.loads(Path("pipeline/events/burst.json").read_text())
+    assert sampled["n_events"] == len(sampled["events"]) > 0
+    for network in ("one", "two"):
+        for record in Path(f"metadata/{network}/burst").glob("*.metadata.json"):
+            assert json.loads(record.read_text())["population"]["events_sha256"] == sampled["events_sha256"]
+
+
+@pytest.mark.parametrize("task", ["generate:two-burst", "merge:two"])
+def test_other_events_than_the_sampled_ones_are_refused(challenge, task):
+    _write(challenge)
+    _run("--task", "sample")
+    if task.startswith("merge"):
+        _run("--task", "generate:two-noise")
+        _run("--task", "generate:two-burst")
+    file = Path("pipeline/events/burst.json")
+    file.write_text(json.dumps({**json.loads(file.read_text()), "events_sha256": "0" * 64}))
+    assert "burst" in _run("--task", task, code=1)
+    assert not Path("output/two/strain").exists()
+    assert Path("output/two/burst").exists() == task.startswith("merge")
+
+
+def test_the_same_command_goes_on_after_a_failure(challenge, monkeypatch):
+    import gwmock.cli.simulate as simulate_module
+
+    _write(challenge)
+    ran: list[str] = []
+    simulate = simulate_module._simulate_impl
+
+    def failing_once(config, *, streams, part):
+        ran.append(streams[0])
+        if streams == ["one-burst"] and ran.count("one-burst") == 1:
+            raise simulate_module.typer.Exit(1)
+        simulate(config, streams=streams, part=part)
+
+    monkeypatch.setattr(simulate_module, "_simulate_impl", failing_once)
+    assert "generate:one-burst failed" in _run(code=1)
+    _run()
+    assert ran == ["one-noise", "one-burst", "one-burst", "two-noise", "two-burst"]
+    assert len(list(Path("output").glob("*/strain/*.hdf5"))) == 4
+
+
+# ----- a configuration that changes, or cannot work
+
+
+def test_a_changed_configuration_is_refused_unless_only_its_jobs_differ(challenge):
+    _write(challenge)
+    _run("--task", "sample")
+    challenge["batch"] = _BATCH["slurm"]
+    _write(challenge)
+    _run("--dry-run")
+    challenge["seed"] += 1
+    _write(challenge)
+    assert "was changed" in _run("--dry-run", code=1)
+    assert "was changed" in _run("--task", "generate:two-burst", code=1)
+
+
+def test_a_configuration_can_change_while_nothing_is_done(challenge):
+    pipeline = Pipeline(_write(challenge))
+    pipeline._start()
+    challenge["seed"] += 1
+    _write(challenge)
+    _run("--dry-run")
+
+
+def test_another_number_of_parts_is_refused_once_a_stream_has_begun(challenge):
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    pipeline._start()
+    _done(pipeline, "sample")
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = 4
+    _write(challenge)
+    _run("--dry-run")  # sampled, but no part has begun
+    _done(pipeline, "generate:one-burst:2/3")
+    assert "'one-burst' was started in 3 part(s)" in _run("--dry-run", code=1)
+
+
+def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
+    challenge["seal"] = {}
+    challenge["seed"] = 20250101
+    _write(challenge)
+    assert "seed" in _run(code=1)
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize(
+    ("seal", "message"),
+    [
+        ({"directory": "used"}, "not merged strain, such as notes.txt"),
+        ({"archive": "used/notes.txt"}, "exists already"),
+        ({"directory": "new", "archive": "new/withheld.tar"}, "outside the release directory"),
+        ({"dir": "x"}, "dir"),
+        ({"archive": ""}, "must be a path"),
+    ],
+)
+def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal, message):
+    Path("used").mkdir()
+    Path("used/notes.txt").write_text("mine")
+    challenge["seal"] = seal
+    _write(challenge)
+    assert message in _run(code=1).replace("\n", " ")
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
+def test_a_network_that_would_show_one_component_is_not_sealed(challenge, without, left):
+    challenge["seal"] = {}
+    del challenge["networks"]["one"][without]
+    _write(challenge)
+    assert f"released as {left} alone" in _run(code=1).replace("\n", " ")
+    assert not Path("output").exists()
+
+
+def test_a_task_waits_for_the_ones_it_needs(challenge):
+    _write(challenge)
+    assert "needs sample" in _run("--task", "generate:one-noise", code=1)
+    assert "There is no task 'merge:three'" in _run("--task", "merge:three", code=1)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c: c.pop("batch") and c["sources"]["burst"].update(batch=_BATCH["slurm"]), "Give 'batch' at the top"),
+        (lambda c: c["sources"]["burst"]["batch"].update(scheduler="htcondor"), "the same for all jobs"),
+        (lambda c: c["batch"]["stages"].update(generate={}), "does not take generate"),
+    ],
+)
+def test_batch_settings_that_cannot_work_are_refused(challenge, change, message):
+    _with_batch(challenge, "slurm")
+    change(challenge)
+    _write(challenge)
+    assert message in _run("--dry-run", code=1).replace("\n", " ")
+
+
+# ----- schedulers
+
+
+@pytest.fixture
+def programs(tmp_path_factory, monkeypatch):
+    """Stand-ins for the schedulers' programs, which log their calls and answer from files."""
+    directory = tmp_path_factory.mktemp("bin")
+    log = directory / "calls"
+    log.touch()
+
+    def add(name: str, body: str) -> None:
+        file = directory / name
+        file.write_text(f'#!/bin/bash\necho "{name} $*" >> {log}\n{body}\n')
+        file.chmod(file.stat().st_mode | stat.S_IXUSR)
+
+    add("squeue", f"cat {directory}/running 2>/dev/null; exit 0")
+    add(
+        "sbatch",
+        f'[ ! -e {directory}/refuse ] || ! grep -q "$(cat {directory}/refuse)" <<<"$*" || exit 1\n'
+        f"echo $((100 + $(grep -c ^sbatch {log})))",
+    )
+    add("scancel", "")
+    add("condor_ping", f"[ ! -e {directory}/refuse ] || {{ echo no ticket; exit 1; }}")
+    add("condor_submit_dag", 'touch "$1.dagman.log"; echo "1 job(s) submitted to cluster 77."')
+    monkeypatch.setenv("PATH", f"{directory}:/usr/bin:/bin")
+    return directory
+
+
+def _calls(programs: Path, name: str) -> list[str]:
+    return [line for line in (programs / "calls").read_text().splitlines() if line.startswith(f"{name} ")]
+
+
+def test_slurm_jobs_wait_for_the_ones_they_need(challenge, programs):
+    _write(_with_batch(challenge, "slurm"))
+    _run()
+    calls = [(Path(call.split()[-1]).stem, re.findall(r"afterok:(\S+)", call)) for call in _calls(programs, "sbatch")]
+    assert calls == [
+        ("sample", []),  # 101
+        ("generate-one-noise", ["101"]),
+        ("generate-one-burst", ["101"]),
+        ("generate-two-noise", ["101"]),
+        ("generate-two-burst", ["101"]),
+        ("merge-one", ["102:103"]),
+        ("merge-two", ["104:105"]),
+        ("seal", ["106:107"]),
+    ]
+    assert all("--kill-on-invalid-dep=yes" in call for call in _calls(programs, "sbatch")[1:])
+    script = Path("pipeline/jobs/0001/generate-one-burst.submit").read_text()
+    assert "#SBATCH --array=1-3\n" in script
+    assert "#SBATCH --mem=4GB\n" in script
+    assert f'run {Path("mdc.yaml").resolve()} --task "generate:one-burst:${{SLURM_ARRAY_TASK_ID}}/3"' in script
+    assert f"\ncd {Path.cwd()} || exit 1\n" in script
+    assert "#SBATCH --array=1-2\n" in Path("pipeline/jobs/0001/merge-one.submit").read_text()
+    assert "--array" not in Path("pipeline/jobs/0001/sample.submit").read_text()
+
+
+def test_only_what_has_not_finished_is_submitted_again(challenge, programs):
+    path = _write(_with_batch(challenge, "slurm"))
+    _run()
+    pipeline = Pipeline(path)
+    _done(pipeline, "sample", "generate:one-noise", "generate:one-burst:1/3", "generate:one-burst:3/3")
+    _done(pipeline, "generate:two-noise", *(f"generate:two-burst:{k}/3" for k in (1, 2, 3)))
+    (programs / "running").write_text("105\n")
+    assert "have not ended: 105" in _run(code=1).replace("\n", " ")
+    (programs / "running").write_text("999\n")
+    (programs / "calls").write_text("")
+    _run()
+    calls = [(Path(c.split()[-1]).stem, re.findall(r"afterok:(\S+)", c)) for c in _calls(programs, "sbatch")]
+    assert calls == [("generate-one-burst", []), ("merge-one", ["101"]), ("merge-two", []), ("seal", ["102:103"])]
+    assert "#SBATCH --array=2\n" in Path("pipeline/jobs/0002/generate-one-burst.submit").read_text()
+
+
+def test_a_limit_on_running_tasks_is_kept(challenge, programs):
+    _with_batch(challenge, "slurm")["sources"]["burst"]["batch"]["submit"] = {"array": "1-3%2"}
+    _write(challenge)
+    _run("--dry-run")
+    script = Path("pipeline/dry-run/generate-one-burst.submit").read_text()
+    assert re.findall("--array=.*", script) == ["--array=1-3%2"]
+
+
+def test_jobs_submitted_before_a_refused_one_are_cancelled(challenge, programs):
+    (programs / "refuse").write_text("generate-two-burst")
+    _write(_with_batch(challenge, "slurm"))
+    assert "were cancelled" in _run(code=1)
+    assert _calls(programs, "scancel") == ["scancel 101 102 103 104"]
+    assert not Path("pipeline/submission.json").exists()
+
+
+def _graph(file: Path) -> tuple[dict[str, tuple[str, str]], dict[str, set[str]]]:
+    """Each node's submit file and task number, and the nodes it waits for."""
+    text = file.read_text()
+    numbers = dict(re.findall(r'^VARS (\S+) part="(\d+)"$', text, re.M))
+    nodes = {node: (Path(script).stem, numbers[node]) for node, script in re.findall(r"^JOB (\S+) (\S+)$", text, re.M)}
+    waits: dict[str, set[str]] = {node: set() for node in nodes}
+    for parents, children in re.findall(r"^PARENT (.*) CHILD (.*)$", text, re.M):
+        for child in children.split():
+            waits[child].update(parents.split())
+    return nodes, waits
+
+
+def test_the_htcondor_graph_has_every_task_waiting_for_the_ones_it_needs(challenge, programs):
+    path = _write(_with_batch(challenge, "htcondor"))
+    _run()
+    nodes, waits = _graph(Path("pipeline/jobs/0001/pipeline.dag"))
+    bursts = {n: {f"generate-{n}-burst-{k}" for k in (1, 2, 3)} for n in ("one", "two")}
+    merges = {n: {f"merge-{n}-{k}" for k in (1, 2)} for n in ("one", "two")}
+    assert nodes["generate-one-burst-3"] == ("generate-one-burst", "3")
+    assert waits == {
+        "sample": set(),
+        "generate-one-noise": {"sample"},
+        "generate-two-noise": {"sample"},
+        **{node: {"sample"} for node in bursts["one"] | bursts["two"]},
+        **{node: {"generate-one-noise", *bursts["one"]} for node in merges["one"]},
+        **{node: {"generate-two-noise", *bursts["two"]} for node in merges["two"]},
+        "seal": merges["one"] | merges["two"],
+    }
+    submit = Path("pipeline/jobs/0001/generate-one-burst.sub").read_text()
+    assert f"\ninitialdir = {Path.cwd()}\n" in submit
+    assert "\nrequest_memory = 4GB\n" in submit
+    wrapper = Path("pipeline/jobs/0001/generate-one-burst.sh")
+    assert wrapper.stat().st_mode & stat.S_IXUSR
+    assert '--task "generate:one-burst:${part}/3"' in wrapper.read_text()
+
+    # Given again: refused until HTCondor's log says that the graph has ended.
+    assert "condor_rm 77" in _run(code=1).replace("\n", " ")
+    Path("pipeline/jobs/0001/pipeline.dag.dagman.log").write_text("000 (77.0) submitted\n005 (077.000.000) ended\n")
+    _done(Pipeline(path), "sample", "generate:one-burst:2/3")
+    _run()
+    nodes, waits = _graph(Path("pipeline/jobs/0002/pipeline.dag"))
+    assert not {"sample", "generate-one-burst-2"} & set(nodes)
+    assert waits["merge-one-1"] == {"generate-one-noise", "generate-one-burst-1", "generate-one-burst-3"}
+    assert waits["generate-one-burst-1"] == set()
+
+
+def test_a_scheduler_that_refuses_the_user_is_reported_before_anything_is_submitted(challenge, programs):
+    (programs / "refuse").touch()
+    _write(_with_batch(challenge, "htcondor"))
+    assert "no ticket" in _run(code=1)
+    assert not _calls(programs, "condor_submit_dag")
+    assert not Path("pipeline/jobs").exists()
+
+
+@pytest.mark.parametrize("scheduler", ["slurm", "htcondor"])
+def test_a_dry_run_shows_the_jobs_and_submits_none(challenge, programs, scheduler):
+    _write(_with_batch(challenge, scheduler))
+    shown = _run("--dry-run")
+    assert "generate-one-burst: 3 tasks, after sample" in shown
+    assert "seal: 1 task, after merge-one, merge-two" in shown
+    assert (programs / "calls").read_text() == ""
+    assert {path.stem for path in Path("pipeline/dry-run").glob("*.sub*")} == {
+        "sample", "generate-one-noise", "generate-one-burst", "generate-two-noise", "generate-two-burst", "merge-one", "merge-two", "seal",
+    }  # fmt: skip
+    assert not Path("pipeline/submission.json").exists()
+
+
+def test_the_written_scripts_do_the_whole_challenge(challenge, programs):
+    """Run each node's script as the scheduler would, in the graph's order."""
+    import subprocess
+
+    _write(_with_batch(challenge, "htcondor"))
+    _run()
+    nodes, waits = _graph(Path("pipeline/jobs/0001/pipeline.dag"))
+    done: set[str] = set()
+    while len(done) < len(nodes):
+        ready = [node for node in nodes if node not in done and waits[node] <= done]
+        running = [
+            subprocess.Popen(  # noqa: S603
+                [f"pipeline/jobs/0001/{nodes[node][0]}.sh", nodes[node][1]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            for node in ready
+        ]
+        for node, process in zip(ready, running, strict=True):
+            output, _ = process.communicate(timeout=100)
+            assert process.returncode == 0, f"{node}: {output[-2000:]}"
+        done.update(ready)
+    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+    assert Path("withheld.tar").exists()
+
+
+def test_two_commands_do_not_work_on_one_pipeline(challenge):
+    pipeline = Pipeline(_write(challenge))
+    with pipeline._alone(), pytest.raises(PipelineError, match="Another"), Pipeline(Path("mdc.yaml"))._alone():
+        pass
+
+
+def test_ranges():
+    assert _ranges([1, 2, 3, 7, 9, 10]) == "1-3,7,9-10"

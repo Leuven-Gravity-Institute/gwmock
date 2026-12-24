@@ -22,7 +22,7 @@ from gwmock_signal.projection import ProjectionEffects
 from gwmock.cli.duty_cycle import LIGOLW_MAX_GPS, DutyCycle
 from gwmock.cli.utils.backend_resolver import instantiate_backend, resolve_backend_class, validate_backend
 from gwmock.cli.utils.config import OrchestrationConfig, check_default_noise_arguments
-from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap
+from gwmock.cli.utils.config_resolution import resolve_timing
 from gwmock.cli.utils.template import expand_template_variables
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.data.time_series.time_series_list import TimeSeriesList
@@ -155,7 +155,7 @@ class PartPlan:
     next_first_segment: int
 
 
-def _plain_value(value: Any) -> Any:
+def plain_value(value: Any) -> Any:
     """A numpy scalar as the Python number it holds, anything else unchanged."""
     return value.item() if isinstance(value, np.generic) else value
 
@@ -163,6 +163,14 @@ def _plain_value(value: Any) -> Any:
 def _normalize_keys(values: dict[str, Any]) -> dict[str, Any]:
     """Convert YAML-style hyphenated keys into Python identifiers."""
     return {key.replace("-", "_"): value for key, value in values.items()}
+
+
+def digest_events(events: Iterable[Mapping[str, Any]]) -> str:
+    """SHA-256 of a list of events, equal for two draws of the same population."""
+    digest = hashlib.sha256()
+    for event in events:
+        digest.update(repr(sorted((str(key), plain_value(value)) for key, value in event.items())).encode())
+    return digest.hexdigest()
 
 
 class _NoiseTemplateProxy:
@@ -402,11 +410,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     ) -> AdapterOrchestrator:
         """Instantiate the composite adapter-backed orchestration path."""
         global_args = _normalize_keys(global_simulator_arguments or {})
-        max_samples = resolve_max_samples(simulator_args={}, global_args=global_args)
-        duration = float(global_args.get("duration", 4.0))
-        sampling_frequency = float(global_args.get("sampling_frequency", 4096.0))
-        start_time = float(global_args.get("start_time", 0.0))
-        segment_gap = resolve_segment_gap(simulator_args={}, global_args=global_args)
+        timing = resolve_timing(global_args)
+        sampling_frequency = timing["sampling_frequency"]
 
         has_population = orchestration_config.population is not None
         has_signal = orchestration_config.signal is not None
@@ -446,7 +451,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 orchestration_config.signal,
                 source_type=source_type,
                 detector_network=detector_network,
-                duration=duration,
+                duration=timing["duration"],
             )
             source_detector_specs = list(orchestration_config.signal.detectors)  # type: ignore[union-attr]
             waveform_model = orchestration_config.signal.waveform_model  # type: ignore[union-attr]
@@ -473,12 +478,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             waveform_options=waveform_options,
             signal_parameters=signal_parameters,
             detectors=resolved_detectors,
-            duration=duration,
+            duration=timing["duration"],
             sampling_frequency=sampling_frequency,
-            start_time=start_time,
-            max_samples=max_samples,
+            start_time=timing["start_time"],
+            max_samples=int(timing["max_samples"]),
             minimum_frequency=minimum_frequency,
-            segment_gap=segment_gap,
+            segment_gap=timing["segment_gap"],
             effects=effects,
             noise_arguments=noise_arguments,
             orchestration_config=orchestration_config,
@@ -535,9 +540,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return noise_arguments, detector_network, detector_resolution, resolved_detectors
 
     @classmethod
-    def count_events(cls, population_config: Any, seed: int) -> int:
-        """Draw the population of a run with this seed and return its number of events."""
-        return len(cls._build_population_context(population_config, derive_seed(seed, "population"))[0])
+    def draw_events(cls, population_config: Any, seed: int) -> list[dict[str, Any]]:
+        """Draw the population of a run with this seed, in the order the run takes its events."""
+        return cls._build_population_context(population_config, derive_seed(seed, "population"))[0]
 
     @classmethod
     def _build_population_context(
@@ -1560,10 +1565,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     @cached_property
     def events_digest(self) -> str:
         """SHA-256 of every event of the whole population, by which two runs prove they drew the same one."""
-        digest = hashlib.sha256()
-        for event in self._population_events:
-            digest.update(repr(sorted((str(key), _plain_value(value)) for key, value in event.items())).encode())
-        return digest.hexdigest()
+        return digest_events(self._population_events)
 
     def _placement_key(self, position: int) -> float:
         """Return the time the event at *position* starts, for ordering consumption.

@@ -1288,7 +1288,7 @@ Declare each source once under `sources`, and let each network under `networks`
 name the sources it consumes. gwmock derives every seed from one master seed:
 
 ```yaml
-seed: 20250101 # the master seed
+seed: 20250101 # the master seed; draw it at random for a blind challenge
 
 globals:
     simulator-arguments:
@@ -1346,7 +1346,8 @@ derived from the master seed and its name, such as `sources/bbh` or
 leaves the data of the others unchanged, while renaming one gives it new data.
 To fix one yourself, give it a `seed` beside its other settings, such as
 `sources.bbh.seed` or `networks.triangle.noise.seed`. For a blind challenge,
-keep the master seed private.
+draw the master seed at random and keep it private: see
+[Releasing Blind Data](blind-release.md).
 
 **Same events in every network.** A source's seed does not depend on the
 network, so every network that consumes it sees the same events. Each run draws
@@ -1356,21 +1357,53 @@ equal for two streams that inject the same events.
 
 **What goes where:**
 
-| Key                          | Holds                                                                                                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sources.<name>.population`  | As `orchestration.population`. `start_time` and `end_time` are filled in with the span of the data, for a backend that takes them, unless you set them |
-| `sources.<name>.signal`      | As `orchestration.signal`, without `detectors` and `output`                                                                                            |
-| `networks.<name>.detectors`  | The interferometers or network aliases, for everything the network generates                                                                           |
-| `networks.<name>.noise`      | `arguments`, as in [Noise arguments](#noise-arguments), without the detectors; and optionally `backend`                                                |
-| `networks.<name>.glitches`   | `models`, the list otherwise given as `glitches` in the noise arguments. The glitches are written to frames of their own                               |
-| `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                          |
-| `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                          |
-| `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5 |
-| `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key       |
+| Key                          | Holds                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sources.<name>.population`  | As `orchestration.population`. `start_time` and `end_time` (or `gps_start` and `gps_end`) are filled in with the span of the data, for a backend that takes them, unless you set them |
+| `sources.<name>.signal`      | As `orchestration.signal`, without `detectors` and `output`                                                                                                                           |
+| `networks.<name>.detectors`  | The interferometers or network aliases, for everything the network generates                                                                                                          |
+| `networks.<name>.noise`      | `arguments`, as in [Noise arguments](#noise-arguments), without the detectors; and optionally `backend`                                                                               |
+| `networks.<name>.glitches`   | `models`, the list otherwise given as `glitches` in the noise arguments. The glitches are written to frames of their own                                                              |
+| `networks.<name>.duty-cycle` | A [duty cycle](#duty-cycle), written with the network's noise                                                                                                                         |
+| `networks.<name>.sources`    | The names of the sources the network consumes                                                                                                                                         |
+| `output`                     | `file_name` and `arguments`, for every frame file. `{{ component }}` is the source's name, `NOISE` or `GLITCH`, in upper case. The default writes HDF5                                |
+| `merge`                      | Optional: `file_name` and `channel` of the merged strain                                                                                                                              |
+| `batch`                      | The shared [batch](cluster.md) settings. A `batch` under a source, or under a network for its noise and glitches, is merged over them key by key                                      |
 
 Frames go to `output/<network>/<component>/` and records to
 `metadata/<network>/<component>/`. `output-directory` and `metadata-directory`
 under `globals` replace the first part.
+
+**Merge** the streams into the strain each detector records:
+
+```bash
+gwmock merge --config mdc.yaml
+```
+
+For every network this adds up the parts of split sources, then sums the noise,
+the glitches and the sources into one file per detector and frame, in
+`output/<network>/strain/`. Before a network's first file is written, all its
+streams are checked: a stream with a frame or a state vector missing, a stream
+run from other settings than this file's, and a file that differs from its
+record are refused, naming the stream or the file. Of a path outside the working
+directory, a record
+[without its private details](metadata.md#shareable-and-private-metadata) holds
+the file name only, so another directory is not noticed there. NaN outside a
+duty cycle's science segments stays NaN, and the merged file also holds the
+state-vector channel. Each merged file has a record that names its sources.
+
+A large run can be merged by a job array: `--part 3/20` merges the third of
+twenty shares of the frames, and `--network triangle` one network.
+
+Merged files are named as in `output`, without the component. To choose the name
+or the channel, add a `merge` section, which is needed when `output` gives a
+list of them. Both can use `detectors`, `start_time` and `duration`:
+
+```yaml
+merge:
+    file_name: E-{{ detectors }}_MDC-{{ start_time }}-{{ duration }}.gwf
+    channel: '{{ detectors }}:STRAIN'
+```
 
 **Check the file** before running it:
 
