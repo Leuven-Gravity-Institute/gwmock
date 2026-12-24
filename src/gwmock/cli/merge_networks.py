@@ -113,6 +113,7 @@ def _merge_network(
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
     from gwmock.cli.merge import _check_hashes, _merge_files, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
+    from gwmock.cli.utils.streams import section_detectors
 
     outputs = {}
     splits: dict[str, SplitStream] = {}
@@ -122,6 +123,15 @@ def _merge_network(
             splits[stream] = split
     masked = [stream for stream in strain.streams if streams[stream].orchestration.duty_cycle is not None]
     frames = _frames(name, outputs, segments, masked=masked)
+    found = {frame.detector for frame in frames}
+    for stream in strain.streams:
+        configured = {detector for names in section_detectors(streams[stream]).values() for detector in names}
+        # By their number: a channel can call a detector by another name.
+        if len(found) < len(configured):
+            raise ValueError(
+                f"The records of network '{name}' name only {', '.join(sorted(found))} of its detectors "
+                f"{', '.join(sorted(configured))}. Nothing was merged for this network."
+            )
     directory = Path(streams[strain.streams[0]].globals.working_directory or ".") / strain.directory
     targets = {directory / _rendered(strain, frame)[0]: frame for frame in frames}
     # Of every frame, not of this share's only: two jobs would otherwise write one file each after the other.
@@ -129,6 +139,16 @@ def _merge_network(
         raise ValueError(
             f"The merged files of network '{name}' would share a name: 'file_name' under 'merge' needs "
             "{{ detectors }} and {{ start_time }}."
+        )
+    # Those of the other shares too, whose jobs would find a missing file only after this one has written.
+    parts = {whole: sources for split in splits.values() for whole, (_, sources) in split.frames.items()}
+    paths = {path for frame in frames for path, _ in frame.sources}
+    paths |= {path for whole, sources in parts.items() if not whole.is_file() for path, _ in sources}
+    absent = sorted(str(path) for path in paths - set(parts) if not path.is_file())
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} file(s) of network '{name}' are missing though their records are there, such as "
+            f"{absent[0]}. Nothing was merged for this network."
         )
     targets = {target: frame for target, frame in targets.items() if float(frame.t0) in chosen}
     written = {path for target in targets for path in (target, target.with_suffix(".metadata.yaml"))}

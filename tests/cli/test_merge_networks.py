@@ -251,6 +251,39 @@ def test_a_share_is_refused_while_another_share_s_frames_are_missing(run):
         merge_command(config=run, network=["pair"], part=f"1/{_SEGMENTS}")
 
 
+@pytest.mark.parametrize("pattern", ["noise/*.gwf", "burst/parts/0002-of-0002/*.gwf", "duty-cycle/*.hdf5"])
+def test_a_share_is_refused_while_another_share_s_file_is_missing(run, pattern):
+    _remove(f"output/pair/{pattern}")()
+    with pytest.raises(FileNotFoundError, match="are missing though their records are there"):
+        merge_command(config=run, network=["pair"], part=f"1/{_SEGMENTS}")
+    assert not Path("output/pair/strain").exists()
+
+
+def test_parts_can_be_deleted_once_they_are_added_up(run):
+    merge_command(config=run, network=["pair"])
+    before = _strain("pair")
+    for file in Path("output/pair/burst/parts").rglob("*.gwf"):
+        file.unlink()
+    merge_command(config=run, network=["pair"], overwrite=True)
+    after = _strain("pair")
+    assert all(np.array_equal(after[name], strain, equal_nan=True) for name, strain in before.items())
+
+
+def test_records_that_leave_a_detector_out_are_refused(run):
+    """With one stream there is no other to miss the detector in."""
+    challenge = yaml.safe_load(run.read_text())
+    for key in ("sources", "glitches"):
+        del challenge["networks"]["pair"][key]
+    run.write_text(yaml.safe_dump(challenge, sort_keys=False))
+    for file in Path("metadata/pair/noise").glob("*.metadata.json"):
+        record = json.loads(file.read_text())
+        record["outputs"] = [output for output in record["outputs"] if output.get("channels") != ["H1:RAW"]]
+        file.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="name only L1 of its detectors H1, L1"):
+        merge_command(config=run, network=["pair"])
+    assert not Path("output/pair/strain").exists()
+
+
 def test_a_file_that_is_not_the_recorded_one_is_refused(run):
     name = _names(["V1"])[0].replace("STRAIN-", "STRAIN_NOISE-")
     other = _names(["V1"])[1].replace("STRAIN-", "STRAIN_NOISE-")

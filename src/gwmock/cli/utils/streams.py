@@ -245,7 +245,7 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
     globals_config = config.globals
     base = _resolved(globals_config.working_directory or ".", globals_config.output_directory or "output")
     targets = []
-    detectors = _section_detectors(config)
+    detectors = section_detectors(config)
     for section_name, fallback in _WRITING_SECTIONS:
         section = getattr(config.orchestration, section_name, None)
         if section is None:
@@ -271,7 +271,7 @@ def output_directories(config: Config) -> dict[str, Path]:
     return {label: directory for label, directory, _, _ in _output_targets(config)}
 
 
-def _section_detectors(config: Config) -> dict[str, list[str]]:
+def section_detectors(config: Config) -> dict[str, list[str]]:
     """The interferometer tokens each writing section names its files after, resolved as gwmock does.
 
     A network alias such as ``ET-Triangle-Sardinia`` becomes its tokens (``ET1_SARD``, ...). A section whose
