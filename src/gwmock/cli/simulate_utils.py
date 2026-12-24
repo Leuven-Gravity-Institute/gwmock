@@ -20,7 +20,7 @@ import stat
 import subprocess
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
 from functools import cache, partial
@@ -2614,6 +2614,7 @@ def process_batch(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
+            cast(AdapterOrchestrator, simulator).before_writing(signal_output_files)
             if first_files is not None:
                 first_files.prepare(signal_output_files)
             simulator.save_data(
@@ -3019,6 +3020,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     ignore_checkpoint: bool = False,
     allow_version_change: bool = False,
     max_retries: int = 3,
+    before_writing: Callable[[Iterable[Path]], None] | None = None,
     on_complete: Callable[[], None] | None = None,
 ) -> None:
     """Execute a complete simulation plan.
@@ -3298,6 +3300,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                                 batch=_batch,
                                 output_directory=_output_directory,
                                 overwrite=_overwrite,
+                                **({} if before_writing is None else {"before_writing": before_writing}),
                             )
 
                         # Generate data by calling next() - this advances simulator state

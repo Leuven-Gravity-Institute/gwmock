@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import stat
@@ -1064,16 +1065,104 @@ def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, mo
 
 
 @pytest.mark.parametrize("stream", ["noise", "burst"])
-def test_files_that_were_there_before_a_stream_began_are_kept(challenge, monkeypatch, stream):
+@pytest.mark.parametrize("start", [1000000000, 1000000008])
+@pytest.mark.parametrize("link", [False, True])
+def test_files_that_were_there_before_a_stream_began_are_kept(challenge, stream, start, link):
     path = _write(challenge)
     _run("--task", "sample")
-    foreign = Path(f"output/one/{stream}/E-H1_STRAIN_{stream.upper()}-1000000000-8.hdf5")
+    foreign = Path(f"output/one/{stream}/E-H1_STRAIN_{stream.upper()}-{start}-8.hdf5")
     foreign.parent.mkdir(parents=True)
-    foreign.write_text("of another run")
-    for _ in range(2):
+    target = Path("elsewhere.hdf5") if link else foreign
+    target.write_text("of another run")
+    if link:
+        foreign.symlink_to(target.absolute())
+    for _ in range(3):  # also once the frames before it are written, and the stream goes on from them
         with pytest.raises(typer.Exit):
             Pipeline(path).run_task(f"generate:one-{stream}")
-        assert foreign.read_text() == "of another run"
+        assert target.read_text() == "of another run"
+    foreign.unlink()
+    _run()
+
+
+@pytest.mark.parametrize(
+    "name", ["H1-{{ start_time }}-{{ _active_signal_output_directory }}.hdf5", "E-{{ detectors }}-{{ counter }}.hdf5"]
+)
+def test_only_the_names_a_stream_writes_count_as_its_own(challenge, monkeypatch, name):
+    """Neither its template nor its directory tells: a value can hold a '/', and a like name be of another run."""
+    from gwmock.cli import simulate_utils
+
+    challenge["output"]["file_name" if "file_name" in challenge["output"] else "file-name"] = name
+    challenge["merge"] = {"file_name": "{{ detectors }}-{{ start_time }}.hdf5"}
+    path = _write(challenge)
+    _run("--task", "sample")
+    like = Path("output/one/burst/E-H1-123.hdf5")
+    like.parent.mkdir(parents=True)
+    like.write_text("of another run")
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task("generate:one-burst")
+    noted = json.loads(Path("pipeline/begun/generate=one-burst.json").read_text())["files"]
+    written = {Path("pipeline", file).resolve() for file in noted}
+    assert written == {file.resolve() for file in _files("output/one/burst")} - {like.resolve()}
+    if "counter" in name:
+        Pipeline(path).run_task("generate:one-burst")
+    assert like.read_text() == "of another run"
+
+
+@pytest.mark.parametrize("section", ["output", "merge"])
+def test_a_file_name_that_every_segment_would_share_is_refused(challenge, section):
+    challenge[section] = {**challenge.get(section, {}), "file_name": "E-{{ detectors }}-{{ component }}.hdf5"}
+    if section == "merge":
+        challenge[section]["file_name"] = "E-{{ detectors }}-{{ duration }}.hdf5"
+    _write(challenge)
+    assert "the same for several segments" in " ".join(_run("--dry-run", code=1).split())
+
+
+def test_records_of_another_run_are_kept(challenge):
+    path = _write(challenge)
+    _run("--task", "sample")
+    record = Path("metadata/one/noise/one-noise-0.metadata.json")
+    record.parent.mkdir(parents=True)
+    record.write_text("of another run")
+    usage = Path("resource_usage_summary.one-noise.json")
+    usage.write_text("of another run")
+    for _ in range(2):
+        with pytest.raises(PipelineError, match="there are records of its stream already"):
+            Pipeline(path).run_task("generate:one-noise")
+    record.unlink()
+    Pipeline(path).run_task("generate:one-noise")
+    assert usage.read_text() == "of another run"
+    assert Path("pipeline/usage/generate=one-noise.json").is_file()
+
+
+def test_a_frame_that_changed_after_a_stopped_seal_is_not_published(challenge, monkeypatch):
+    import gwmock.cli.pipeline as pipeline_module
+
+    challenge["seal"] = {}
+    _write(challenge)
+    remove = shutil.rmtree
+
+    def stop(path, *args, **options):
+        if not options and Path(path).name == "withheld":
+            raise KeyboardInterrupt
+        remove(path, *args, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline_module.shutil, "rmtree", stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(Path("mdc.yaml")).run_here()
+    frame = min(Path("release/one").glob("*.hdf5"))
+    whole = frame.read_bytes()
+    frame.unlink()
+    frame.write_bytes(whole + b"changed")
+    assert "has changed since the seal" in " ".join(_run(code=1).split())
+    frame.write_bytes(whole)
+    _run()
 
 
 def test_a_stream_stopped_once_it_had_finished_can_be_generated_again(challenge, monkeypatch):
@@ -1304,44 +1393,89 @@ def test_a_seal_killed_while_it_wrote_the_checksums_goes_on(challenge, monkeypat
     assert {path.name for path in Path("release").iterdir()} == {"one", "two", "SHA256SUMS"}
 
 
-@pytest.mark.parametrize("taken", [False, True])
-def test_an_archive_on_another_file_system_is_copied_whole(challenge, monkeypatch, taken):
+@pytest.mark.parametrize("links", ["on the other side", "nowhere"])
+@pytest.mark.parametrize("taken", ["no", "before", "during"])
+def test_an_archive_on_another_file_system_is_copied_whole(challenge, monkeypatch, taken, links):
     import gwmock.cli.pipeline as pipeline_module
 
-    def no_link(*_):
-        raise OSError(18, "Invalid cross-device link")
-
-    monkeypatch.setattr(pipeline_module.os, "link", no_link)
     staged, archive = Path("staged.tar"), Path("disk/withheld.tar")
     staged.write_text("ours")
     archive.parent.mkdir()
-    if taken:
+    if taken == "before":
         archive.write_text("another")
+    link, copy = os.link, shutil.copyfileobj
+
+    def link_within(source, target):
+        if Path(source) == staged or links == "nowhere":
+            raise OSError(18, "Invalid cross-device link")
+        link(source, target)
+
+    def watched(source, target):
+        assert Path(target.name if isinstance(target.name, str) else f"/proc/self/fd/{target.name}").exists()
+        assert os.fstat(target.fileno()).st_mode & 0o077 == 0  # nobody else can read it while it is written
+        copy(source, target)
+        if taken == "during":
+            archive.write_text("another")
+
+    monkeypatch.setattr(pipeline_module.os, "link", link_within)
+    monkeypatch.setattr(pipeline_module.shutil, "copyfileobj", watched)
+    if taken == "no":
+        pipeline_module._put_in_place(staged, archive)
+        assert archive.stat().st_mode & 0o077 == 0
+    else:
         with pytest.raises(PipelineError, match="exists already"):
             pipeline_module._put_in_place(staged, archive)
-    else:
-        pipeline_module._put_in_place(staged, archive)
-    assert archive.read_text() == ("another" if taken else "ours")
+    assert archive.read_text() == ("ours" if taken == "no" else "another")
     assert [path.name for path in archive.parent.iterdir()] == ["withheld.tar"]
 
 
-def test_streams_that_share_a_directory_tell_their_own_files(challenge):
-    from gwmock.cli.utils.streams import existing_outputs
+@pytest.mark.parametrize("frame", ["first", "last"])
+def test_merged_files_of_another_run_are_kept(challenge, frame):
+    path = _write(challenge)
+    _run()
+    names = sorted(Path("output/one/strain").glob("*.hdf5"))
+    strain = names[0 if frame == "first" else -1]
+    shutil.move("pipeline", "elsewhere")
+    for name in _files("output"):
+        if name != strain:
+            name.unlink()
+    shutil.rmtree("metadata")
+    before = strain.read_bytes()
+    for _ in range(2):  # the second attempt too: a refusal is not a merge that began
+        assert "has not written it" in " ".join(_run(code=1).split())
+        assert strain.read_bytes() == before
+    assert Path("metadata").exists() == (frame == "last")  # the first is found before any work
+    strain.unlink()
+    _run()
+    assert Pipeline(path).left_before_seal() is False
 
+
+def test_a_task_run_by_hand_keeps_the_note_of_jobs_submitted_meanwhile(challenge, monkeypatch):
     pipeline = Pipeline(_write(challenge))
-    noise, burst = pipeline.streams["one-noise"], pipeline.streams["one-burst"]
-    noise.orchestration.noise.output.output_directory = "shared"
-    burst.orchestration.signal.output.output_directory = "shared"
-    names = {
-        "noise": Path("output/one/shared/E-H1_STRAIN_NOISE-1000000000-8.hdf5"),
-        "burst": Path("output/one/shared/E-H1_STRAIN_BURST-1000000008-8.hdf5"),
-        "neither": Path("output/one/shared/notes.txt"),
-    }
-    names["noise"].parent.mkdir(parents=True)
-    for name in names.values():
-        name.touch()
-    assert [path.name for path in existing_outputs(noise)] == [names["noise"].name]
-    assert [path.name for path in existing_outputs(burst)] == [names["burst"].name]
+    pipeline._submission_file.parent.mkdir(parents=True, exist_ok=True)
+    pipeline._submission_file.write_text(json.dumps({"scheduler": "slurm", "cluster": "", "jobs": ["1"]}))
+    newer = json.dumps({"scheduler": "slurm", "cluster": "", "jobs": ["2"]})
+
+    def submitted_meanwhile(*_):
+        pipeline._submission_file.write_text(newer)
+        return {}
+
+    monkeypatch.setattr(pipeline, "_slurm_jobs", submitted_meanwhile)
+    pipeline.run_by_hand("sample")
+    assert pipeline._submission_file.read_text() == newer
+
+
+def test_a_finished_task_does_not_fail_for_its_resource_usage(challenge, monkeypatch):
+    from gwmock.monitor.resource import ResourceMonitor
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ResourceMonitor, "save_metrics", full)
+    pipeline = Pipeline(_write(challenge))
+    pipeline.run_task("sample")
+    pipeline.run_task("generate:one-noise")
+    assert Path("pipeline/done/generate=one-noise.json").exists()
 
 
 def test_a_seal_that_was_refused_leaves_later_archives_alone(challenge, monkeypatch):

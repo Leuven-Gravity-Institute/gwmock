@@ -114,12 +114,16 @@ The seal then checks the files themselves, at the end.
 
 Everything is under `pipeline/` in the working directory: `events/` has the
 event list of each source, `done/` a marker for each finished task, `begun/` one
-for each task that was stopped or is running, and `jobs/0001/` the scripts and
-logs of the first submission. The event lists give the answer to a blind
-challenge, so keep the directory private. To generate a finished stream again,
-delete its markers, frames and records. Its network is then merged and sealed
-again too, so if there is a sealed release already, move its directory and
-archive away first.
+for each task that was stopped or is running, `usage/` the time and memory each
+stream took, and `jobs/0001/` the scripts and logs of the first submission. The
+event lists give the answer to a blind challenge, so keep the directory private.
+To generate a finished stream again, delete its markers, frames and records. Its
+network is then merged and sealed again too, so if there is a sealed release
+already, move its directory and archive away first.
+
+A task notes the names of its files before it writes them, and writes over a
+file only if it is in its note. If another file has the name of one, the task
+stops and names it: move that file away and give the same command again.
 
 Every job takes its events from these lists, so all networks and parts hold the
 same ones, whatever processors the nodes have. Each job also draws the events

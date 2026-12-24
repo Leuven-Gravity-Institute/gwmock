@@ -10,7 +10,7 @@ and sources into one file per detector and frame, with nothing named on the comm
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +63,7 @@ def merge_networks(
     part: str | None = None,
     overwrite: bool = False,
     events: Mapping[str, str] | None = None,
+    before_writing: Callable[[set[Path]], None] | None = None,
     options: dict[str, Any],
 ) -> None:
     """Write the combined strain of every network of a configuration, or of the ones named.
@@ -76,6 +77,8 @@ def merge_networks(
         part: ``k/n`` to merge the k-th of n shares of the frames, for a job array.
         overwrite: Whether to replace merged files that exist.
         events: The digest of the event list each stream was to be made from, by stream, to refuse any other.
+        before_writing: Called with the merged files and records of each network once its streams are found
+            complete, before anything is written; it may raise to refuse them.
         options: The options of a merge that concern its record.
 
     Raises:
@@ -100,7 +103,15 @@ def merge_networks(
             low, high = ((share.index - 1 + shift) * len(segments) // share.count for shift in (0, 1))
             chosen = segments[low:high]
         _merge_network(
-            name, strain, streams, segments, set(chosen), overwrite=overwrite, events=events or {}, options=options
+            name,
+            strain,
+            streams,
+            segments,
+            set(chosen),
+            overwrite=overwrite,
+            events=events or {},
+            before_writing=before_writing,
+            options=options,
         )
 
 
@@ -113,6 +124,7 @@ def _merge_network(
     *,
     overwrite: bool,
     events: Mapping[str, str],
+    before_writing: Callable[[set[Path]], None] | None,
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
@@ -137,9 +149,10 @@ def _merge_network(
     existing = sorted(str(path) for path in written if path.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
-
     missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
     unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
+    if before_writing is not None:
+        before_writing(written | set(unwritten))
     sources = {
         source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
     }

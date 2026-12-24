@@ -176,7 +176,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     streams: list[str] | None = None,
     part: str | None = None,
     configuration_sha256: str | None = None,
+    before_writing: Callable[[Iterable[Path]], None] | None = None,
     on_complete: Callable[[], None] | None = None,
+    resource_file: Path | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -318,21 +320,26 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     ignore_checkpoint=ignore_checkpoint,
                     allow_version_change=allow_version_change,
                     max_retries=3,
+                    before_writing=before_writing,
                     on_complete=on_complete,
                 )
 
-            resource_monitor.log_summary(logger)
-
             # Write the resource usage summary to a json file.
-            if selected_part is not None and final_metadata_dir is not None:
-                resource_file = final_metadata_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
+            if resource_file is not None:
+                usage_file = resource_file
+            elif selected_part is not None and final_metadata_dir is not None:
+                usage_file = final_metadata_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
             else:
-                resource_file = working_dir / (
+                usage_file = working_dir / (
                     RESOURCE_USAGE_SUMMARY_FILE_NAME
                     if stream is None
                     else STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream=stream)
                 )
-            resource_monitor.save_metrics(resource_file, overwrite=True)
+            try:
+                resource_monitor.log_summary(logger)
+                resource_monitor.save_metrics(usage_file, overwrite=True)
+            except Exception as error:  # the data is complete, and may be marked as such already
+                logger.warning("The resource usage could not be reported: %s", error)
 
             logger.info(
                 "Simulation%s completed successfully. Output written to %s",

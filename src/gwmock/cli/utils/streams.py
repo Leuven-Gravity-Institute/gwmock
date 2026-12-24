@@ -32,7 +32,6 @@ import ast
 import functools
 import inspect
 import itertools
-import os
 import re
 import textwrap
 from collections.abc import Iterator, Mapping
@@ -270,20 +269,6 @@ def _output_targets(config: Config) -> list[tuple[str, Path, str, bool]]:
 def output_directories(config: Config) -> dict[str, Path]:
     """The directory each kind of output file of a stream goes to: ``signal``, ``noise`` and ``duty-cycle``."""
     return {label: directory for label, directory, _, _ in _output_targets(config)}
-
-
-def existing_outputs(config: Config) -> Iterator[Path]:
-    """The files on disk that have a name the stream can write, whoever wrote them.
-
-    Files of other streams in the same directories are not among them: no two streams of a file can write one name.
-    """
-    found: dict[Path, list[Path]] = {}
-    for _, directory, name, is_template in _output_targets(config):
-        target = os.path.normpath(directory / name)
-        root = next(p for p in Path(target).parents if not (is_template and _TEMPLATE_VARIABLE.search(str(p))))
-        if root not in found:
-            found[root] = [path for path in root.rglob("*") if not path.is_dir()]
-        yield from (path for path in found[root] if _names_can_coincide((target, is_template), (str(path), False)))
 
 
 def section_detectors(config: Config) -> dict[str, list[str]]:
@@ -559,6 +544,38 @@ def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
     for counter, start in enumerate(segment_starts(config)):
         segment.counter, segment.start_time = counter, Quantity(start, unit="s")
         yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}
+
+
+def refuse_repeated_names(config: Config, merged: str | None = None) -> None:
+    """Refuse file names that do not tell the segments of a stream apart, since each would replace the one before.
+
+    Args:
+        config: The stream's configuration.
+        merged: The file name of the merged strain, to check it instead of the stream's own.
+
+    Raises:
+        ValueError: If two segments have one file name, whatever the detector.
+    """
+    names = [(merged, True)] if merged is not None else []
+    for section_name, _ in _WRITING_SECTIONS if merged is None else ():
+        section = getattr(config.orchestration, section_name, None)
+        if section is not None:
+            given = section.output.file_name
+            is_template = isinstance(given, str) or section_name == "signal"
+            names += [(str(name), is_template) for name in ([given] if isinstance(given, str) else given)]
+    segments = list(_values_by_segment(config)) if names else []
+    for name, is_template in names:
+        filled = {
+            _TEMPLATE_VARIABLE.sub(lambda match, values=values: values.get(match.group(1), match.group()), name)
+            if is_template
+            else name
+            for values in segments
+        }
+        if len(filled) < len(segments):
+            raise ValueError(
+                f"The file name {name!r} is the same for several segments, so each would replace the one before. Put "
+                "'{{ start_time }}' in it."
+            )
 
 
 def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:
