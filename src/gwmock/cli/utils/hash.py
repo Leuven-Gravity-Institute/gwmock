@@ -78,10 +78,19 @@ def _first_attribute(dataset: object, names: tuple[str, ...]) -> float | None:
     return None
 
 
-def _read_content_items(file_path: Path) -> list[tuple[str, dict, object]] | None:
-    """Decode *file_path* into ``(label, meta, array)`` items, or ``None`` if the
-    format is not understood (caller then falls back to the raw-file hash)."""
-    suffix = file_path.suffix.lower()
+def read_content_items(file_path: Path, suffix: str | None = None) -> list[tuple[str, dict, object]] | None:
+    """Decode a data file into ``(label, meta, array)`` items, one per channel or dataset.
+
+    Args:
+        file_path: The file.
+        suffix: The suffix to read it by, when its own name does not say what it is.
+
+    Returns:
+        The items, or ``None`` if the format is not understood (the caller then falls back to the raw-file hash).
+    """
+    # gwpy finds the GWF reader by the file's name unless it is told.
+    named = {} if suffix is None else {"format": "gwf"}
+    suffix = file_path.suffix.lower() if suffix is None else suffix
 
     if suffix == ".gwf":
         # Required rather than skipped: falling back to the raw-file hash would change what the
@@ -93,7 +102,7 @@ def _read_content_items(file_path: Path) -> list[tuple[str, dict, object]] | Non
         channels = sorted(iter_channel_names(str(file_path)))
         if not channels:
             return []
-        tsd = TimeSeriesDict.read(str(file_path), channels=channels)
+        tsd = TimeSeriesDict.read(str(file_path), channels=channels, **named)
         items = []
         for name in channels:
             series = tsd[name]
@@ -161,6 +170,13 @@ def _read_content_items(file_path: Path) -> list[tuple[str, dict, object]] | Non
     return None
 
 
+def hash_content_items(items: list[tuple[str, dict, object]], algorithm: str = "sha256") -> str:
+    """The content hash of items that :func:`read_content_items` returned."""
+    hash_func = hashlib.new(algorithm)
+    _hash_named_arrays(hash_func, items)
+    return f"{algorithm}:{hash_func.hexdigest()}"
+
+
 def compute_content_hash(file_path: str | Path, algorithm: str = "sha256") -> str | None:
     """Compute a hash of the *scientific content* of an output file.
 
@@ -184,7 +200,7 @@ def compute_content_hash(file_path: str | Path, algorithm: str = "sha256") -> st
     """
     path = Path(file_path)
     try:
-        items = _read_content_items(path)
+        items = read_content_items(path)
     except MissingExtraError:
         # Not a file that could not be decoded: falling back to the raw-file hash here would record a
         # different hash for the same file depending on what is installed.
@@ -192,8 +208,4 @@ def compute_content_hash(file_path: str | Path, algorithm: str = "sha256") -> st
     except Exception as exc:
         logger.debug("Could not compute content hash for %s: %s", path, exc)
         return None
-    if items is None:
-        return None
-    hash_func = hashlib.new(algorithm)
-    _hash_named_arrays(hash_func, items)
-    return f"{algorithm}:{hash_func.hexdigest()}"
+    return None if items is None else hash_content_items(items, algorithm)

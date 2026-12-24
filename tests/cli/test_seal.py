@@ -38,6 +38,9 @@ runner = CliRunner()
 #: coreutils sha256sum, which participants check a release with.
 SHA256SUM = shutil.which("sha256sum")
 
+#: A seed nobody finds by trying.
+_SEED = 0x5D3A_91C7_E2B8_4F61
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -61,12 +64,12 @@ def layout(tmp_path: Path) -> dict[str, Path]:
     run = tmp_path / "run"
     metadata = run / "metadata"
     metadata.mkdir(parents=True)
-    (metadata / "orchestration-0.metadata.json").write_text('{"config": {"seed": 7}}\n')
+    (metadata / "orchestration-0.metadata.json").write_text(json.dumps({"config": {"seed": _SEED}, "output_files": []}))
     (metadata / "orchestration-0_state_key.npy").write_bytes(b"\x93NUMPY state")
     (metadata / "signal_index.yaml").write_text("events: []\n")
     (metadata / "orchestration-0.private.json").write_text('{"author": "someone", "hostname": "box"}\n')
     config = run / "config.yaml"
-    config.write_text("globals: {}\norchestration:\n  population:\n    seed: 7\n")
+    config.write_text(f"globals: {{}}\norchestration:\n  population:\n    seed: {_SEED}\n")
     return {"tmp": tmp_path, "release": release, "metadata": metadata, "config": config}
 
 
@@ -232,7 +235,7 @@ class TestSealRefusals:
 
     def test_a_binary_file_is_not_parsed_as_a_configuration(self, layout):
         (layout["release"] / "blob.dat").write_bytes(b"orchestration: {}\n\x00")
-        assert "blob.dat" in _seal(layout).public_files
+        assert "blob.dat" in _seal(layout, allow_unchecked=True).public_files
 
     def test_a_yaml_file_that_is_not_a_configuration_is_published(self, layout):
         (layout["release"] / "segments.yaml").write_text("segments: [[1000, 5096]]\n")
@@ -627,7 +630,7 @@ class TestLargeTextFiles:
     def _small_limit(self, monkeypatch):
         import gwmock.cli.seal as seal_module
 
-        monkeypatch.setattr(seal_module, "_CONFIG_SCAN_LIMIT_BYTES", 64)
+        monkeypatch.setattr(seal_module.seal_checks, "SCAN_LIMIT_BYTES", 64)
 
     @pytest.mark.parametrize(
         ("name", "text"),
@@ -651,7 +654,7 @@ class TestLargeTextFiles:
 
     def test_a_large_binary_file_is_published_without_the_override(self, layout):
         (layout["release"] / "frames.bin").write_bytes(b"\x00binary" * 100)
-        assert "frames.bin" in _seal(layout).public_files
+        assert "frames.bin" in _seal(layout, allow_unchecked=True).public_files
 
 
 class TestLargeFilesAtTheRealLimits:
@@ -661,7 +664,7 @@ class TestLargeFilesAtTheRealLimits:
     def _fits_like(header_bytes: int, payload: bytes) -> bytes:
         # A FITS-shaped file: 80-character ASCII header cards in 2880-byte blocks, then binary data.
         card = b"COMMENT " + b"x" * 72
-        header = card * (header_bytes // 80) + b"END".ljust(80)
+        header = b"SIMPLE  =".ljust(29) + b"T".ljust(51) + card * (header_bytes // 80) + b"END".ljust(80)
         header += b" " * (-len(header) % 2880)
         return header + payload
 
@@ -697,7 +700,7 @@ class TestLargeFilesAtTheRealLimits:
         # Valid UTF-8 up to a final cut character: what a UTF-8 parser would refuse, so it cannot be a configuration.
         data = ("a" * (17 * 1024 * 1024)).encode() + "✓".encode()[:2]
         (layout["release"] / "cut.txt").write_bytes(data)
-        assert "cut.txt" in _seal(layout).public_files
+        assert "cut.txt" in _seal(layout, allow_unchecked=True).public_files
 
 
 class TestMoreArchiveNames:
