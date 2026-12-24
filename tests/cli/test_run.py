@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
@@ -235,11 +236,11 @@ def test_the_same_command_goes_on_after_a_failure(challenge, monkeypatch):
     ran: list[str] = []
     simulate = simulate_module._simulate_impl
 
-    def failing_once(config, *, streams, part, configuration_sha256):
+    def failing_once(config, *, streams, **options):
         ran.append(streams[0])
         if streams == ["one-burst"] and ran.count("one-burst") == 1:
             raise simulate_module.typer.Exit(1)
-        simulate(config, streams=streams, part=part, configuration_sha256=configuration_sha256)
+        simulate(config, streams=streams, **options)
 
     monkeypatch.setattr(simulate_module, "_simulate_impl", failing_once)
     assert "generate:one-burst failed" in _run(code=1)
@@ -1006,6 +1007,108 @@ def test_a_stopped_stream_resumes_after_its_job_settings_changed(challenge, monk
         np.testing.assert_array_equal(_strain(file), _strain(Path("whole") / file))
 
 
+def _files(directory: str) -> dict[Path, float]:
+    return {file: file.stat().st_mtime_ns for file in Path(directory).rglob("*") if file.is_file()}
+
+
+@pytest.mark.parametrize("task", ["generate:one-noise", "generate:one-burst", "generate:one-burst:2/3"])
+@pytest.mark.parametrize("moment", ["first frame", "marker", "checkpoint"])
+def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, moment):
+    from gwmock.cli import simulate_utils
+
+    _with_batch(challenge, "slurm")
+    if not task.endswith("/3"):
+        challenge["sources"]["burst"]["batch"] = {}
+    whole = copy.deepcopy(challenge)
+    whole["globals"]["working-directory"] = "whole"
+    _write(whole)
+    _run("--local")
+    path = _write(challenge)
+    _run("--task", "sample")
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            *{
+                "first frame": (simulate_utils, "save_batch_metadata"),
+                "marker": (Pipeline, "_finish"),
+                "checkpoint": (CheckpointManager, "cleanup"),
+            }[moment],
+            stop,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task(task)
+    frames = _files("output/one")
+    assert frames
+    assert Pipeline(path)._marker(task).exists() == (moment == "checkpoint")
+    _run("--task", task)
+    if moment != "first frame":
+        assert _files("output/one") == frames  # nothing was generated again
+    _run("--local")
+    for network in ("one", "two"):
+        names = {file.name for file in Path(f"whole/output/{network}/strain").glob("*.hdf5")}
+        assert {file.name for file in Path(f"output/{network}/strain").glob("*.hdf5")} == names
+        for name in names:
+            np.testing.assert_array_equal(
+                _strain(Path(f"output/{network}/strain/{name}")), _strain(Path(f"whole/output/{network}/strain/{name}"))
+            )
+    assert not list(Path("pipeline/begun").iterdir())
+    assert not list(Path("output").rglob("*.interrupted-*"))
+
+
+@pytest.mark.parametrize("stream", ["noise", "burst"])
+def test_files_that_were_there_before_a_stream_began_are_kept(challenge, monkeypatch, stream):
+    path = _write(challenge)
+    _run("--task", "sample")
+    foreign = Path(f"output/one/{stream}/E-H1_STRAIN_{stream.upper()}-1000000000-8.hdf5")
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("of another run")
+    for _ in range(2):
+        with pytest.raises(typer.Exit):
+            Pipeline(path).run_task(f"generate:one-{stream}")
+        assert foreign.read_text() == "of another run"
+
+
+def test_a_stream_stopped_once_it_had_finished_can_be_generated_again(challenge, monkeypatch):
+    """Its checkpoint was left, though nothing is unfinished."""
+    path = _write(challenge)
+    _run("--task", "sample")
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointManager, "cleanup", lambda self: None)
+        Pipeline(path).run_task("generate:one-noise")
+    frames = {file: _strain(file) for file in Path("output/one/noise").glob("*.hdf5")}
+    for directory in ("output/one/noise", "metadata/one/noise"):
+        shutil.rmtree(directory)
+    Pipeline(path)._marker("generate:one-noise").unlink()
+    _run("--task", "generate:one-noise")
+    assert frames
+    for file, strain in frames.items():
+        np.testing.assert_array_equal(_strain(file), strain)
+
+
+def test_a_seal_stopped_once_it_had_finished_leaves_later_archives_alone(challenge, monkeypatch):
+    challenge["seal"] = {}
+    path = _write(challenge)
+    finish = Pipeline._finish
+
+    def stop(self, task):
+        finish(self, task)
+        if task == "seal":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Pipeline, "_finish", stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_here()
+    Pipeline(path)._marker("seal").unlink()
+    shutil.rmtree("release")
+    Path("withheld.tar").write_text("of another challenge")
+    assert "exists already" in " ".join(_run(code=1).split())
+    assert Path("withheld.tar").read_text() == "of another challenge"
+
+
 def test_a_configuration_can_be_named_like_a_metadata_file(challenge):
     Path("metadata-challenge.yaml").write_text(yaml.safe_dump(challenge))
     result = CliRunner().invoke(app, ["run", "metadata-challenge.yaml"])
@@ -1070,7 +1173,7 @@ def test_a_seal_that_was_stopped_is_made_again(challenge, monkeypatch, stopped_i
     _run()
     sums = dict(reversed(line.split("  ")) for line in Path("release/SHA256SUMS").read_text().splitlines())
     assert sums["withheld.tar"] == hashlib.sha256(Path("withheld.tar").read_bytes()).hexdigest()
-    assert not Path("pipeline/sealing.json").exists()
+    assert not list(Path("pipeline/begun").iterdir())
 
 
 def test_a_seal_that_was_refused_leaves_later_archives_alone(challenge, monkeypatch):

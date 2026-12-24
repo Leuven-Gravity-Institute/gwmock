@@ -5,7 +5,7 @@ A sub-command to handle data generation using simulation plans.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -176,6 +176,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     streams: list[str] | None = None,
     part: str | None = None,
     configuration_sha256: str | None = None,
+    on_complete: Callable[[], None] | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -201,6 +202,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         part: ``k/n`` to generate only part k of n of the one signal stream being run.
         configuration_sha256: What identifies the configuration when a stopped run is resumed, in place of the digest
             of the whole file. The file is then a configuration, whatever its name.
+        on_complete: Called once every batch of a stream is written, before its checkpoint is removed.
 
     Returns:
         None
@@ -316,6 +318,7 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     ignore_checkpoint=ignore_checkpoint,
                     allow_version_change=allow_version_change,
                     max_retries=3,
+                    on_complete=on_complete,
                 )
 
             resource_monitor.log_summary(logger)

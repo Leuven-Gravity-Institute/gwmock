@@ -27,9 +27,10 @@ one, or with `--local`, they run one after another on this machine.
 
 **To go on after a failure, give the same command again.** It submits only the
 tasks that have not finished, and a stopped stream resumes after its last
-finished frame. The command is refused while jobs it submitted are still waiting
-or running, also with `--task`. When a job fails, the jobs that need it do not
-start.
+finished frame, or starts over if it was still writing its first. It never
+writes over files that were there before it began. The command is refused while
+jobs it submitted are still waiting or running, also with `--task`. When a job
+fails, the jobs that need it do not start.
 
 The configuration cannot change once the first task has finished, except for its
 `batch` settings: a longer time limit, for example. `n-chunks` of a stream can
@@ -112,12 +113,13 @@ The seal then checks the files themselves, at the end.
 ### Files
 
 Everything is under `pipeline/` in the working directory: `events/` has the
-event list of each source, `done/` a marker for each finished task, and
-`jobs/0001/` the scripts and logs of the first submission. The event lists give
-the answer to a blind challenge, so keep the directory private. To generate a
-finished stream again, delete its markers, frames and records. Its network is
-then merged and sealed again too, so if there is a sealed release already, move
-its directory and archive away first.
+event list of each source, `done/` a marker for each finished task, `begun/` one
+for each task that was stopped or is running, and `jobs/0001/` the scripts and
+logs of the first submission. The event lists give the answer to a blind
+challenge, so keep the directory private. To generate a finished stream again,
+delete its markers, frames and records. Its network is then merged and sealed
+again too, so if there is a sealed release already, move its directory and
+archive away first.
 
 Every job takes its events from these lists, so all networks and parts hold the
 same ones, whatever processors the nodes have. Each job also draws the events

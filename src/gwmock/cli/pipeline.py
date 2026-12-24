@@ -4,7 +4,8 @@
 
 Everything the pipeline keeps is in ``pipeline`` under the working directory: the event list of each source, a marker
 for every finished task, and the scripts and logs of each submission. A task leaves its marker last, so running the
-command again finds what is left to do from the markers alone.
+command again finds what is left to do from the markers alone. A task that may write over its own files when it was
+stopped, and over no others, says in ``begun`` that it has started, and turns that into its marker at the end.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import subprocess  # nosec B404
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -255,14 +257,22 @@ class Pipeline:
                     self._marker(other.task(index)).unlink(missing_ok=True)
                 self._forget_what_needs(other)
 
-    @property
-    def _unfinished_seal(self) -> Path:
-        """Names the archive that a seal has begun to write; it is gone once the seal has finished."""
-        return self.directory / "sealing.json"
+    def _begun(self, task: str) -> Path:
+        """Says that what a task finds of its own files was left by an earlier attempt, which was stopped."""
+        return self.directory / "begun" / self._marker(task).name
+
+    def _finish(self, task: str) -> None:
+        """Mark a task as finished, in one step, so that it is never both begun and finished."""
+        marker, begun = self._marker(task), self._begun(task)
+        if begun.exists():
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            begun.replace(marker)
+        elif not marker.exists():
+            _write(marker, {"task": task})
 
     def _seal_was_stopped(self, archive: Path) -> bool:
         """Whether *archive* and the checksum file, where they are there, come from a seal that did not finish."""
-        file = self._unfinished_seal
+        file = self._begun(SEAL)
         return file.exists() and json.loads(file.read_text(encoding="utf-8"))["archive"] == str(archive)
 
     @property
@@ -396,14 +406,12 @@ class Pipeline:
         if job.stage == SAMPLE:
             self._sample()
         elif job.stage == GENERATE:
-            self._generate(str(job.subject), part)
+            self._generate(task, str(job.subject), part)
         elif job.stage == MERGE:
             self._merge(str(job.subject), part)
         else:
             self._seal()
-        _write(marker, {"task": task})
-        if job.stage == SEAL:
-            self._unfinished_seal.unlink(missing_ok=True)
+        self._finish(task)
 
     def _find(self, task: str) -> tuple[Job, int]:
         for job in self.jobs.values():
@@ -463,9 +471,20 @@ class Pipeline:
                 fetch_glitch_data(noise.arguments["glitches"])
                 logger.info("%s: the glitch data is ready.", component.name)
 
-    def _generate(self, stream: str, part: str | None) -> None:
+    def _files_of(self, config: Config) -> Iterator[Path]:
+        """What is in the directories that a stream, or a part of one, writes to."""
+        output = self.working_directory / (config.globals.output_directory or "output")
+        directories = {output, self._metadata_directory(config)}
+        for section in ("signal", "noise", "duty_cycle"):
+            settings = getattr(getattr(config.orchestration, section, None), "output", None)
+            directories.add(output / (getattr(settings, "output_directory", None) or "."))
+        for directory in directories:
+            yield from (path for path in directory.rglob("*") if not path.is_dir())
+
+    def _generate(self, task: str, stream: str, part: str | None) -> None:
         from gwmock.cli.adapter_orchestration import digest_events, using_events
         from gwmock.cli.simulate import _simulate_impl
+        from gwmock.cli.utils.parts import config_for_part, parse_part
 
         file = self._events_file(stream)
         events = None
@@ -482,9 +501,24 @@ class Pipeline:
                 logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
                 return
             part = f"{index}/{used}"
+        config = self.streams[stream] if part is None else config_for_part(self.streams[stream], parse_part(part))
+        begun = self._begun(task)
+        # Before its first frame is in the checkpoint, a stopped task has nothing to resume from: it may write over
+        # what it finds, but only if nothing was there when it began.
+        started_before = begun.exists()
+        if not started_before and not any(self._files_of(config)):
+            _write(begun, {"task": task})
         # The jobs may run on different processors, so all of them take the same list.
         with contextlib.nullcontext() if events is None else using_events(events):
-            _simulate_impl(str(self.config), streams=[stream], part=part, configuration_sha256=self.digest)
+            _simulate_impl(
+                str(self.config),
+                streams=[stream],
+                part=part,
+                overwrite=started_before,
+                configuration_sha256=self.digest,
+                # While the checkpoint is there, or a task stopped after its last frame would start from the first.
+                on_complete=partial(self._finish, task),
+            )
 
     def _merge(self, network: str, part: str | None) -> None:
         from gwmock.cli.merge_networks import merge_networks
@@ -564,7 +598,7 @@ class Pipeline:
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
-        _write(self._unfinished_seal, {"archive": str(archive)})
+        _write(self._begun(SEAL), {"task": SEAL, "archive": str(archive)})
         try:
             result = seal_release(
                 release,
@@ -574,7 +608,7 @@ class Pipeline:
             )
         except BaseException:
             if not archive.exists():
-                self._unfinished_seal.unlink()  # an archive put there later is not this one's
+                self._begun(SEAL).unlink()  # an archive put there later is not this one's
             raise
         shutil.rmtree(withheld)
         typer.echo(

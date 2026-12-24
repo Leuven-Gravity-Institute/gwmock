@@ -3019,6 +3019,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     ignore_checkpoint: bool = False,
     allow_version_change: bool = False,
     max_retries: int = 3,
+    on_complete: Callable[[], None] | None = None,
 ) -> None:
     """Execute a complete simulation plan.
 
@@ -3055,6 +3056,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             of refusing (:func:`require_matching_versions`), with a warning naming them. For a
             version change known not to alter what the run writes.
         max_retries: Maximum retries per batch
+        on_complete: Called once every batch is written, before the checkpoint is removed. A caller that notes
+            the end of the run here can be stopped at any time: a run without the note still has its checkpoint.
     """
     logger.info("Executing simulation plan: %d batches", plan.total_batches)
 
@@ -3392,6 +3395,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                     )
                     raise
 
+    if on_complete is not None:
+        on_complete()
     # All batches completed successfully - clean up checkpoint files.
     # First let go of every spilled tail, so its file can be removed: on Windows a file cannot be deleted
     # while it is mapped. The last simulator, the checkpoint's copy of each tail and the last batch's
