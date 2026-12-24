@@ -31,9 +31,9 @@ SCAN_LIMIT_BYTES = 16 * 1024 * 1024
 #: component's own seed cannot be asked for as many as the master seed.
 MASTER_SEED_BITS = 64
 SEED_BITS = 56
-#: Bits a recorded seed needs beside a withheld configuration. gwmock derives most of them, and of the 63 bits it
-#: draws the highest can be zero: one derived seed in 128 has fewer than 56, one in eight million fewer than 40.
-RECORDED_SEED_BITS = 40
+#: Bits a seed needs that a withheld configuration derives from its master seed. Of the 63 bits drawn for it the
+#: highest can be zero: one in 128 has fewer than 56, which nobody chose, and one in 32,768 fewer than 48.
+DERIVED_SEED_BITS = 48
 
 #: What a file holds if its run wrote signal and noise apart and the record does not say which one this is.
 _ONE_OF_BOTH = "signal or noise"
@@ -386,6 +386,19 @@ def _records(record: Mapping[Any, Any]) -> Iterator[Mapping[Any, Any]]:
             left.extend(source for source in sources.values() if isinstance(source, dict))
 
 
+def _derived_seeds(document: Mapping[Any, Any]) -> dict[str, int]:
+    """The seeds that a configuration's components get from its master seed, by component."""
+    from gwmock.cli.utils.networks import expand_networks
+
+    if not isinstance(document.get("networks"), dict):
+        return {}
+    try:
+        components = expand_networks(document)[1]
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return {}  # no configuration that gwmock runs, so no record has its seeds
+    return {component.name: component.seed for component in components if component.derived}
+
+
 class WithheldRun:
     """What the withheld files say about the run: which data are one stream's own, and the seeds."""
 
@@ -400,22 +413,21 @@ class WithheldRun:
         self.guessable: list[str] = []
         self._reported: set[int] = set()
         records: list[tuple[Path, dict[Any, Any]]] = []
-        configured = False
+        derived: set[int] = set()
         for path, document in _withheld_documents(paths):
             if is_configuration(document):
-                configured = True
                 self._check_seeds(path.name, document)
+                for name, seed in _derived_seeds(document).items():
+                    derived.add(seed)
+                    self._check_seed(f"{path.name}: the seed derived for '{name}'", seed, DERIVED_SEED_BITS)
             elif _is_record(document):
                 records.append((path, document))
         for path, document in records:
             self._add_streams(document)
-            # A record has the seeds of its configuration, derived ones included. With a configuration withheld those
-            # are known to be good, and what is looked for here is the record of another run.
             for record in _records(document):
-                bits = RECORDED_SEED_BITS if configured else SEED_BITS
                 if isinstance(record.get("config"), dict):
-                    self._check_seeds(path.name, record["config"], bits)
-                self._check_seeds(path.name, {"seed": record.get("seed")}, bits)
+                    self._check_seeds(path.name, record["config"], derived)
+                self._check_seeds(path.name, {"seed": record.get("seed")}, derived)
 
     def _add_streams(self, document: Mapping[Any, Any]) -> None:
         for record in _records(document):
@@ -433,15 +445,21 @@ class WithheldRun:
                 if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
                     self.channels.add(tuple(sorted(set(map(str, channels)))))
 
-    def _check_seeds(self, name: str, document: Mapping[Any, Any], bits: int | None = None) -> None:
+    def _check_seeds(self, name: str, document: Mapping[Any, Any], checked: Iterable[int] = ()) -> None:
+        """Note the guessable seeds of a document, but for those *checked* already."""
         layout = isinstance(document.get("networks"), dict) or isinstance(document.get("sources"), dict)
         for where, value in _seeds(document):
-            needed = bits or (MASTER_SEED_BITS if layout and where == "seed" else SEED_BITS)
-            # Once for each seed: every record of a run repeats it.
-            if value.bit_length() < needed and value not in self._reported:
-                self._reported.add(value)
-                # The value is not shown: the message may end up in a log.
-                self.guessable.append(f"{name}: '{where}' has {value.bit_length()} bits, fewer than {needed}")
+            if value not in checked:
+                self._check_seed(
+                    f"{name}: '{where}'", value, MASTER_SEED_BITS if layout and where == "seed" else SEED_BITS
+                )
+
+    def _check_seed(self, what: str, value: int, needed: int) -> None:
+        # Once for each seed: every record of a run repeats it.
+        if value.bit_length() < needed and value not in self._reported:
+            self._reported.add(value)
+            # The value is not shown: the message may end up in a log.
+            self.guessable.append(f"{what} has {value.bit_length()} bits, fewer than {needed}")
 
     def data_reason(self, path: Path, sha256: str, *, streams: bool = True, unread: bool = True) -> str | None:
         """Say why a data file cannot be published, or return None.

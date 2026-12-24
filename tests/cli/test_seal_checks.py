@@ -498,7 +498,7 @@ class TestSeeds:
         run.records["noise"]["seed"] = 1103
         (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
         run.merge("strain", run.root / "output" / "strain.hdf5", "noise", "bbh")
-        with pytest.raises(SealError, match=r"'seed' has 11 bits, fewer than 40") as error:
+        with pytest.raises(SealError, match=r"'seed' has 11 bits, fewer than 56") as error:
             run.seal()
         assert str(error.value).count("11 bits") == 1  # both records have it
 
@@ -514,11 +514,44 @@ class TestSeeds:
         with pytest.raises(SealError, match=rf"'seed' has {bits} bits, fewer than 56"):
             seal_release(run.release, withheld, run.root / "withheld.tar")
 
-    def test_a_derived_seed_that_happens_to_be_short_is_accepted(self, run):
-        run.configure(seed=2**127)
-        run.records["noise"]["seed"] = 2**54
+    @pytest.mark.parametrize("configured", [False, True])
+    @pytest.mark.parametrize(("bits", "refused"), [(63, True), (64, False)])
+    def test_the_master_seed_in_a_record_needs_64_bits(self, run, configured, bits, refused):
+        document = run.configure(seed=2 ** (bits - 1))
+        run.records["noise"]["config"] = document
         (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        run.configure(seed=2**127)
+        withheld = [run.metadata, *([run.config] if configured else [])]
+        if refused:
+            with pytest.raises(SealError, match=r"noise\.metadata\.json: 'seed' has 63 bits, fewer than 64"):
+                seal_release(run.release, withheld, run.root / "withheld.tar")
+        else:
+            assert seal_release(run.release, withheld, run.root / "withheld.tar").public_files
+
+    def test_a_short_seed_is_accepted_only_if_the_configuration_derives_it(self, run, monkeypatch):
+        from gwmock.simulator.seeds import derive_seed
+
+        masters = range(2**127, 2**127 + 10_000)
+        master, short = next((m, s) for m in masters if 48 <= (s := derive_seed(m, "sources", "bbh")).bit_length() < 56)
+        run.records["noise"]["seed"] = short
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        whole = {
+            "globals": {"simulator-arguments": {"start-time": 0, "duration": 8, "total-duration": 8}},
+            "sources": {"bbh": {"population": {"backend": "file"}, "signal": {"waveform-model": "IMRPhenomD"}}},
+        }
+        run.configure(seed=master, **whole)
         assert run.seal().public_files
+        (run.root / "withheld.tar").unlink()
+        (run.release / "SHA256SUMS").unlink()
+        monkeypatch.setattr("gwmock.cli.seal_checks.DERIVED_SEED_BITS", 56)
+        with pytest.raises(
+            SealError, match=r"mdc\.yaml: the seed derived for 'sources/bbh' has \d+ bits, fewer than 56"
+        ):
+            run.seal()
+        monkeypatch.undo()
+        run.configure(seed=2**127 + 20_000, **whole)  # a configuration that does not derive it
+        with pytest.raises(SealError, match=r"noise\.metadata\.json: 'seed' has \d+ bits, fewer than 56"):
+            run.seal()
 
     @pytest.mark.parametrize(
         "text",
