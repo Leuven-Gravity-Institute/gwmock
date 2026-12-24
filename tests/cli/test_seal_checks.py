@@ -553,7 +553,8 @@ class TestSeeds:
         (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
         run.configure()
         withheld = [run.metadata, *([run.config] if configured else [])]
-        with pytest.raises(SealError, match=rf"noise\.metadata\.json: '{where}' has 3 bits, fewer than 56"):
+        needed = 32 if "segment_seed" in where else 56
+        with pytest.raises(SealError, match=rf"noise\.metadata\.json: '{where}' has 3 bits, fewer than {needed}"):
             seal_release(run.release, withheld, run.root / "withheld.tar")
 
     def test_a_master_seed_that_equals_a_derived_seed_is_still_refused(self, run):
@@ -604,24 +605,61 @@ class TestSeeds:
         found = WithheldRun([run.config]).guessable
         assert [line.split("derived '")[1].split("'")[0] for line in found] == ([short] if short == used else [])
 
-    @pytest.mark.parametrize("counter", [{}, {"pre_batch_state": {"counter": 113}}])
-    def test_the_seed_of_a_segment_can_have_any_length(self, run, counter):
-        """A record says which segment it is of, or not: gwmock also writes records without that state."""
+    @pytest.mark.parametrize(("bits", "refused"), [(31, True), (32, False), (52, False)])
+    @pytest.mark.parametrize("key", ["segment_seed", "segment_seeds", "segment-seeds"])
+    def test_the_seed_of_a_segment_needs_32_bits(self, run, key, bits, refused):
+        """One in 128 has fewer than 56. Which segment it is of is not always recorded, so it cannot be derived here."""
+        value = 2 ** (bits - 1)
+        run.records["noise"]["simulator_metadata"] = {key: [value] if key.endswith("s") else value}
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        if not refused:
+            assert run.seal().public_files
+            return
+        with pytest.raises(SealError, match=rf"{key}.* has 31 bits, fewer than 32"):
+            run.seal()
+
+    @pytest.mark.parametrize("seed", [7, "7", "+7", " 7 ", 7.0, True])
+    def test_a_seed_is_read_as_gwmock_reads_it(self, run, seed):
+        run.configure(sources={"bbh": {"seed": seed, "population": {"backend": "file"}}})
+        with pytest.raises(SealError, match=r"'sources\.bbh\.seed' has [13] bits?, fewer than 56"):
+            run.seal()
+
+    @pytest.mark.parametrize("value", [True, False, None, "drawn", float("nan"), float("inf")])
+    def test_what_is_no_seed_is_accepted(self, run, value):
+        run.records["noise"]["simulator_metadata"] = {"draw_seed": value}
+        (run.metadata / "noise.metadata.yaml").write_text(yaml.safe_dump(run.records["noise"]))
+        assert run.seal().public_files
+
+    def test_a_run_without_a_seed_derives_none(self, run):
+        """The noise's null is kept beside a shared seed, so nothing is derived from the shared one."""
+        from gwmock.cli.seal_checks import WithheldRun
         from gwmock.simulator.seeds import derive_seed
 
-        seed = 2**62 + 123456789
-        short = derive_seed(seed, "signal", 113)
-        assert short.bit_length() < 56
-        run.records["noise"].update(seed=seed, simulator_metadata={"segment_seeds": [short]}, **counter)
-        record = run.metadata / "noise.metadata.json"
-        record.write_text(json.dumps(run.records["noise"]))
-        assert run.seal().public_files
-        (run.root / "withheld.tar").unlink()
-        (run.release / "SHA256SUMS").unlink()
-        run.records["noise"]["seed"] = seed + 1  # no segment of this run has that seed
-        record.write_text(json.dumps(run.records["noise"]))
-        with pytest.raises(SealError, match=r"segment_seeds\.0' has 52 bits, fewer than 56"):
-            run.seal()
+        shared = next(s for s in range(2**62, 2**62 + 10**6) if derive_seed(s, "noise", "stream").bit_length() < 48)
+        arguments = {"psd-file": "x", "seed": None}
+        config = {"globals": {"simulator-arguments": {"seed": shared}}}
+        run.config.write_text(yaml.safe_dump({**config, "orchestration": {"noise": {"arguments": arguments}}}))
+        assert WithheldRun([run.config]).guessable == []
+        del arguments["seed"]
+        run.config.write_text(yaml.safe_dump({**config, "orchestration": {"noise": {"arguments": arguments}}}))
+        assert len(WithheldRun([run.config]).guessable) == 1
+
+    @pytest.mark.parametrize(("bits", "refused"), [(47, True), (48, False), (54, False)])
+    def test_a_record_with_the_whole_configuration_derives_its_seeds(self, run, bits, refused):
+        from gwmock.simulator.seeds import derive_seed
+
+        masters = range(2**127, 2**127 + 10**6)
+        master = next(m for m in masters if derive_seed(m, "sources", "bbh").bit_length() == bits)
+        seed = derive_seed(master, "sources", "bbh")
+        document = run.configure(**{**_WHOLE, "seed": master})
+        run.records["noise"].update(config=document, seed=seed, globals_config={"simulator-arguments": {"seed": seed}})
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        withheld, archive = [run.metadata], run.root / "withheld.tar"
+        if not refused:
+            assert seal_release(run.release, withheld, archive).public_files
+            return
+        with pytest.raises(SealError, match=r"noise\.metadata\.json: the seed derived for 'sources/bbh' has 47 bits"):
+            seal_release(run.release, withheld, archive)
 
     def test_every_seed_that_a_run_records_is_given_or_derived(self, tmp_path, monkeypatch):
         """Were one not recognised, one run in 128 or so would be refused, after all its jobs."""
@@ -660,6 +698,7 @@ class TestSeeds:
         records = sorted(Path("metadata").rglob("*.metadata.json"))
         assert len(records) == 4  # two streams, two segments
         # With a limit that no seed meets, only those that are given or that nothing derives are named.
+        monkeypatch.setattr("gwmock.cli.seal_checks.MASTER_SEED_BITS", 65)
         monkeypatch.setattr("gwmock.cli.seal_checks.SEED_BITS", 64)
         monkeypatch.setattr("gwmock.cli.seal_checks.DERIVED_SEED_BITS", 0)
         assert WithheldRun([config, *records]).guessable == []
