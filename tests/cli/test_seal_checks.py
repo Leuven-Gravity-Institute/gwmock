@@ -92,6 +92,11 @@ class _Run:
         return seal_release(self.release, [self.config, self.metadata], self.root / archive, overwrite=True, **options)
 
 
+#: What makes the configuration of a run one that gwmock can expand.
+_WHOLE = {
+    "globals": {"simulator-arguments": {"start-time": 0, "duration": 8, "total-duration": 8}},
+    "sources": {"bbh": {"population": {"backend": "file"}, "signal": {"waveform-model": "IMRPhenomD"}}},
+}
 _KINDS = {"noise": (_NOISE, "noise"), "glitch": (_GLITCH, "noise"), "bbh": (_BBH, "signal")}
 
 
@@ -523,10 +528,96 @@ class TestSeeds:
         run.configure(seed=2**127)
         withheld = [run.metadata, *([run.config] if configured else [])]
         if refused:
-            with pytest.raises(SealError, match=r"noise\.metadata\.json: 'seed' has 63 bits, fewer than 64"):
+            with pytest.raises(SealError, match=r"noise\.metadata\.json: 'config\.seed' has 63 bits, fewer than 64"):
                 seal_release(run.release, withheld, run.root / "withheld.tar")
         else:
             assert seal_release(run.release, withheld, run.root / "withheld.tar").public_files
+
+    @pytest.mark.parametrize("configured", [False, True])
+    @pytest.mark.parametrize(
+        ("where", "added"),
+        [
+            ("simulator_metadata.orchestration.population.seed", {"population": {"seed": 7}}),
+            ("simulator_metadata.orchestration.signal.segment_seed", {"signal": {"segment_seed": 7}}),
+            ("simulator_metadata.orchestration.noise.stream_seed", {"noise": {"stream_seed": 7}}),
+            ("simulator_metadata.orchestration.segment_seeds", {"segment_seeds": [2**62, 7]}),
+            ("simulator_metadata.orchestration.random-seed", {"random-seed": "7"}),
+        ],
+    )
+    def test_every_seed_in_a_record_is_checked(self, run, configured, where, added):
+        run.records["noise"]["simulator_metadata"] = {"orchestration": added}
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        run.configure()
+        withheld = [run.metadata, *([run.config] if configured else [])]
+        with pytest.raises(SealError, match=rf"noise\.metadata\.json: '{where}' has 3 bits, fewer than 56"):
+            seal_release(run.release, withheld, run.root / "withheld.tar")
+
+    def test_a_master_seed_that_equals_a_derived_seed_is_still_refused(self, run):
+        from gwmock.simulator.seeds import derive_seed
+
+        document = run.configure(**_WHOLE)
+        master = derive_seed(_MASTER, "sources", "bbh")
+        run.records["noise"]["config"] = {**document, "seed": master}
+        (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
+        with pytest.raises(SealError, match=r"'config\.seed' has \d+ bits, fewer than 64"):
+            run.seal()
+
+    def test_a_derived_population_seed_that_is_too_short_is_refused_from_the_configuration(self, run, monkeypatch):
+        from gwmock.cli.seal_checks import WithheldRun
+
+        document = run.configure(**_WHOLE)
+        assert not WithheldRun([run.config]).guessable
+        monkeypatch.setattr("gwmock.cli.seal_checks._SUBSTREAMS", (("population",),))
+        monkeypatch.setattr(
+            "gwmock.simulator.seeds.derive_seed", lambda parent, *labels: 2 ** (46 + (labels[0] != "population"))
+        )
+        assert document["seed"] == _MASTER
+        assert WithheldRun([run.config]).guessable == [
+            "mdc.yaml: a component's derived 'population' seed has 47 bits, fewer than 48"
+        ]
+
+    def test_every_seed_that_a_run_records_is_given_or_derived(self, tmp_path, monkeypatch):
+        """Were one not recognised, one run in 128 or so would be refused, after all its jobs."""
+        from gwmock.cli.seal_checks import WithheldRun
+
+        monkeypatch.chdir(tmp_path)
+        frame = {"sampling-frequency": 256, "duration": 8, "total-duration": 16, "start-time": 1_000_000_000}
+        component = {"family": {"burst_model": "sine_gaussian", "frequency": 36.0, "quality_factor": 9.0}}
+        population = {"energy": 1e-6, "components": [{**component, "rate_density": 3e13, "max_distance": 5.0}]}
+        backend = "gwmock_pop.simulators:StandardCandleBurstPopulation"
+        document = {
+            "seed": _MASTER,
+            "globals": {"simulator-arguments": frame},
+            "output": {
+                "file_name": "E-{{ detectors }}_{{ component }}-{{ start_time }}-{{ duration }}.hdf5",
+                "arguments": {"channel": "{{ detectors }}:RAW"},
+            },
+            "sources": {
+                "burst": {
+                    "population": {"backend": backend, "arguments": population},
+                    "signal": {"backend": "burst", "minimum-frequency": 10},
+                }
+            },
+            "networks": {
+                "one": {
+                    "detectors": ["H1"],
+                    "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+                    "sources": ["burst"],
+                }
+            },
+        }
+        config = tmp_path / "mdc.yaml"
+        config.write_text(yaml.safe_dump(document))
+        result = CliRunner().invoke(app, ["simulate", str(config)])
+        assert result.exit_code == 0, result.output
+        records = sorted(Path("metadata").rglob("*.metadata.json"))
+        assert len(records) == 4  # two streams, two segments
+        # With a limit that no seed meets, only those that are given or that nothing derives are named.
+        monkeypatch.setattr("gwmock.cli.seal_checks.SEED_BITS", 64)
+        monkeypatch.setattr("gwmock.cli.seal_checks.DERIVED_SEED_BITS", 0)
+        assert WithheldRun([config, *records]).guessable == []
+        named = {line.split("'")[1] for line in WithheldRun(records).guessable}
+        assert named == {"config.orchestration.noise.arguments.seed", "config.globals.simulator-arguments.seed"}
 
     def test_a_short_seed_is_accepted_only_if_the_configuration_derives_it(self, run, monkeypatch):
         from gwmock.simulator.seeds import derive_seed
@@ -535,11 +626,7 @@ class TestSeeds:
         master, short = next((m, s) for m in masters if 48 <= (s := derive_seed(m, "sources", "bbh")).bit_length() < 56)
         run.records["noise"]["seed"] = short
         (run.metadata / "noise.metadata.json").write_text(json.dumps(run.records["noise"]))
-        whole = {
-            "globals": {"simulator-arguments": {"start-time": 0, "duration": 8, "total-duration": 8}},
-            "sources": {"bbh": {"population": {"backend": "file"}, "signal": {"waveform-model": "IMRPhenomD"}}},
-        }
-        run.configure(seed=master, **whole)
+        run.configure(seed=master, **_WHOLE)
         assert run.seal().public_files
         (run.root / "withheld.tar").unlink()
         (run.release / "SHA256SUMS").unlink()
@@ -549,7 +636,7 @@ class TestSeeds:
         ):
             run.seal()
         monkeypatch.undo()
-        run.configure(seed=2**127 + 20_000, **whole)  # a configuration that does not derive it
+        run.configure(seed=2**127 + 20_000, **_WHOLE)  # a configuration that does not derive it
         with pytest.raises(SealError, match=r"noise\.metadata\.json: 'seed' has \d+ bits, fewer than 56"):
             run.seal()
 
