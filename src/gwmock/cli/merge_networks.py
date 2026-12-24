@@ -245,7 +245,8 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
     """What a stream's channels call its detectors, which is what the merge names its files after.
 
     Raises:
-        ValueError: If a channel does not tell its detector before the colon, or tells it only in the run.
+        ValueError: If there is not one channel for each detector, with the detector before the colon, or if that is
+            known only in the run.
     """
     from gwmock.cli.utils.streams import section_detectors
     from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
@@ -256,23 +257,27 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
         if section == "duty_cycle" or settings is None:
             continue
         values = SimpleNamespace(detectors=detectors, start_time=start_time, duration=duration)
-        given = settings.output.arguments.get("channel") or ""
+        given = settings.output.arguments.get("channel")
         # What follows the colon may be known only in the run; it names no file.
-        before = [str(channel).partition(_SEPARATOR) for channel in ([given] if isinstance(given, str) else given)]
-        if not all(separator for _, separator, _ in before):
-            found |= set(detectors)
-            continue
-        advice = f"'channel' is {given!r}, but needs the detector before the colon, as in '{{{{ detectors }}}}:STRAIN'"
+        before = [str(channel).partition(_SEPARATOR) for channel in (given if isinstance(given, list) else [given])]
+        advice = (
+            f"'channel' under 'output' is {given!r}, but needs the detector before the colon, as in "
+            "'{{ detectors }}:STRAIN', or a list with one such name for each detector, in their order"
+        )
         try:
             names = [expand_template_variables(name, values) for name, _, _ in before]
         except UnknownTemplateVariableError as error:
             raise ValueError(f"{advice}: {error}") from None
-        if isinstance(given, str):
-            names = [names[0]] if isinstance(names[0], str) else names[0]
-            # A name that is the same for every detector is put after the detector in the noise, but not in the signal.
-            if len(names) != len(detectors) or not all(map(str.__contains__, names, detectors)):
-                raise ValueError(f"{advice}.")
-        found |= set(map(str, names))
+        if not isinstance(given, list) and isinstance(names[0], list):
+            names = names[0]
+        names = [str(name) for name in names]
+        # Without the detector, the noise puts it in front of the name but the signal does not.
+        complete = all(separator for _, separator, _ in before) and len(set(names)) == len(names) == len(detectors)
+        if not complete or not all(map(str.__contains__, names, detectors)):
+            raise ValueError(f"{advice}.")
+        if section == "noise" and any(_SEPARATOR in after for _, _, after in before):
+            raise ValueError(f"'channel' under 'output' is {given!r}, but noise channels take one colon.")
+        found |= set(names)
     return sorted(found)
 
 

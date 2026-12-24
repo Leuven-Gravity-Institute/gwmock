@@ -2489,7 +2489,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             first = str(channel_raw[0])
             channel_str = first.split(":", 1)[1] if ":" in first else first
-        elif len(noise_detectors) == 1 and noise_detectors[0] in str(channel_raw).partition(":")[0]:
+        elif (
+            len(noise_detectors) == 1
+            and ":" in str(channel_raw)
+            and noise_detectors[0] in str(channel_raw).partition(":")[0]
+        ):
             # `{{ detectors }}:STRAIN` over a one-element detector list expands to a string rather
             # than a one-element list, and the string already carries a prefix, the detector's name
             # or one built from it such as `ET1_SITE:STRAIN`. Adding another would name the channel

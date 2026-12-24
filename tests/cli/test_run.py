@@ -373,6 +373,73 @@ def test_a_channel_that_does_not_tell_its_detector_is_refused(challenge, channel
     assert not Path("output").exists()
 
 
+@pytest.mark.parametrize(
+    ("channel", "detectors"),
+    [
+        *(
+            (channel, detectors)
+            for detectors in (["H1"], ["H1", "V1"])
+            for channel in (
+                None,
+                "",
+                5,
+                [],
+                "RAW",
+                ":RAW",
+                "{{ detectors }}",
+                "{{ detectors }}_RAW",
+                ["RAW"],
+                ["H1_RAW"],
+            )
+        ),
+        (["V1:RAW"], ["H1"]),  # another detector
+        (["H1:RAW", "V1:RAW"], ["H1"]),
+        (["H1:RAW"], ["H1", "V1"]),
+        (["H1:RAW", "H1:RAW"], ["H1", "V1"]),
+        (["V1:RAW", "H1:RAW"], ["H1", "V1"]),  # another order
+        (["H1V1:RAW", "H1V1:RAW"], ["H1", "V1"]),
+        (["H1:RAW", "V1_RAW"], ["H1", "V1"]),
+        ("H1:RAW", ["H1", "V1"]),
+    ],
+)
+def test_channels_without_one_name_for_each_detector_are_refused(challenge, channel, detectors):
+    """They made a stream's job, or the merge after all of them, fail, or gave data another detector's name."""
+    challenge["output"]["arguments"]["channel"] = channel
+    if channel is None:
+        del challenge["output"]["arguments"]["channel"]
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["networks"]["one"]["detectors"] = detectors
+    del challenge["networks"]["two"]
+    _write(challenge)
+    assert "one such name for each detector" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_second_colon_in_a_noise_channel_is_refused(challenge, detectors, listed):
+    """The noise backend refuses it, in the job."""
+    channel = [f"{detector}:A:B" for detector in detectors] if listed else "{{ detectors }}:A:B"
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["networks"]["one"]["detectors"] = detectors
+    del challenge["networks"]["two"]
+    _write(challenge)
+    assert "noise channels take one colon" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("channel", ["{{ detectors }}:RAW", ["H1:RAW_A", "V1:RAW_B"], "{{ detectors }}_SITE:RAW"])
+def test_channels_with_one_name_for_each_detector_are_merged(challenge, channel):
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["networks"]["one"]["detectors"] = ["H1", "V1"]
+    del challenge["networks"]["two"]
+    _write(challenge)
+    _run("--local")
+    assert len(list(Path("output/one/strain").glob("*.hdf5"))) == 4  # two detectors, two segments
+
+
 def test_a_channel_may_end_in_what_only_the_run_knows(challenge):
     challenge["output"]["arguments"]["channel"] = "{{ detectors }}:RAW_{{ sampling_frequency }}"
     challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
@@ -382,7 +449,12 @@ def test_a_channel_may_end_in_what_only_the_run_knows(challenge):
 
 
 @pytest.mark.parametrize(
-    ("channel", "written"), [("MOCK:NOISE", "H1:MOCK:NOISE"), ("{{ detectors }}_SITE:NOISE", "H1_SITE:NOISE")]
+    ("channel", "written"),
+    [
+        ("MOCK:NOISE", "H1:MOCK:NOISE"),
+        ("{{ detectors }}_SITE:NOISE", "H1_SITE:NOISE"),
+        ("{{ detectors }}_NOISE", "H1:H1_NOISE"),
+    ],
 )
 def test_the_noise_channel_of_a_single_detector_has_its_name_once(challenge, channel, written):
     challenge["output"]["arguments"]["channel"] = channel
