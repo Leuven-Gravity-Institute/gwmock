@@ -1905,6 +1905,16 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     return RebuiltIndex(index_file=index_file, batches=contributing, events=len(index))
 
 
+def _is_sidecar(file: Path) -> bool:
+    """Whether *file* is what an index is locked through: a regular file with a digest, or nothing, in it."""
+    if file.is_symlink() or not file.is_file():
+        return False
+    try:
+        return re.fullmatch(r"\s*([0-9a-f]{64}|absent)?\s*", file.read_text(encoding="utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
+
+
 def restore_indexes(metadata_directory: Path) -> None:
     """Make the indexes of a stopped run again from its batch records, so that it can add to them.
 
@@ -1915,9 +1925,17 @@ def restore_indexes(metadata_directory: Path) -> None:
         metadata_directory: Directory holding ``*.metadata.json`` and the indexes.
     """
     for name in INDEX_FILE_NAMES:
-        for file in (metadata_directory / name, _index_lock_file(metadata_directory / name)):
+        lock_file = _index_lock_file(file := metadata_directory / name)
+        if not (os.path.lexists(file) or os.path.lexists(lock_file)):
+            continue
+        if os.path.lexists(lock_file) and not _is_sidecar(lock_file):
+            _set_aside(lock_file)
+        # The sidecar itself stays: another writer can hold the lock on it, which a new one would not honour.
+        with _exclusive_index_lock(file):
             if os.path.lexists(file):
                 _set_aside(file)
+            if lock_file.exists():
+                os.truncate(lock_file, 0)  # the digest of the index that is gone
     index: dict[str, str] = {}
     for file in sorted(metadata_directory.glob("*.metadata.json")):
         try:

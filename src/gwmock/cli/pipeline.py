@@ -644,9 +644,10 @@ class Pipeline:
                 for state in list(file.parent.glob(f"{glob.escape(file.stem)}{STATE_FILE_INFIX}*.npy")):
                     _set_aside(state)
         if files:
-            self._claimed |= (names := {self._name(file) for file in files})
+            names = {self._name(file) for file in files}
             noted = self._files_in(self._begun(task))
             _write(self._begun(task), {"task": task, "files": {**noted, **dict.fromkeys(sorted(names))}})
+            self._claimed |= names  # only now, or a batch tried again after this failed would write without a note
 
     def _merge_notes(self, network: str) -> list[Path]:
         """The notes of all merges of a network, begun or finished, however they were split."""
@@ -699,6 +700,20 @@ class Pipeline:
     def _metadata(self) -> list[Path]:
         """The directories with the records of all streams."""
         return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
+
+    def _is_own_record(self, file: Path) -> bool:
+        """Whether a file belongs in the archive.
+
+        Another run may keep its records below the same directory, and what was moved aside may be of one too.
+        """
+        streams = [self._metadata_directory(config) for config in self.streams.values()]
+        if file.is_relative_to(self.directory):  # the event lists, and the records of the merged frames
+            return True
+        return any(
+            file.is_relative_to(stream)
+            and not any(re.search(r"\.interrupted-\d+$", part) for part in file.relative_to(stream).parts)
+            for stream in streams
+        )
 
     def _own_paths(self) -> list[Path]:
         """What the pipeline reads and writes, which what the seal writes must stay clear of."""
@@ -774,6 +789,7 @@ class Pipeline:
             [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"],
             staged,
             overwrite=True,  # only the checksum file of a seal that was stopped: another was refused above
+            withhold_if=self._is_own_record,
         )
         _put_in_place(staged, archive)
         shutil.rmtree(withheld)

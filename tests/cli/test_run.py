@@ -1321,6 +1321,69 @@ def test_an_index_put_there_after_a_stop_is_kept(challenge, monkeypatch, name, b
     assert {name: yaml.safe_load(Path(records, name).read_text()) for name in names} == indexes
 
 
+def test_a_batch_tried_again_after_its_note_failed_is_noted(challenge, monkeypatch):
+    import gwmock.cli.pipeline as pipeline_module
+
+    path = _write(challenge)
+    _run("--task", "sample")
+    write, failed = pipeline_module._write, []
+
+    def fail_once(file, content):
+        if content.get("files") and not failed:
+            failed.append(file)
+            raise OSError(28, "No space left on device")
+        write(file, content)
+
+    monkeypatch.setattr(pipeline_module, "_write", fail_once)
+    Pipeline(path).run_task("generate:one-burst")
+    assert failed
+    noted = json.loads(Path("pipeline/done/generate=one-burst.json").read_text())["files"]
+    assert {Path("pipeline", name).resolve() for name in noted} >= set(Path("output/one/burst").resolve().glob("*"))
+
+
+def test_only_the_records_of_this_run_are_sealed(challenge, monkeypatch):
+    """What was moved aside, a link among it, neither gets into the archive nor stops the seal."""
+    from gwmock.cli import simulate_utils
+
+    challenge["seal"] = {}
+    path = _write(challenge)
+    _run("--task", "sample")
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", _stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task("generate:one-burst")
+    (elsewhere := Path("elsewhere")).write_text("of another run")
+    for link in ("index.yaml", "orchestration-0.metadata.json"):
+        Path("metadata/one/burst").mkdir(parents=True, exist_ok=True)
+        Path("metadata/one/burst", link).symlink_to(elsewhere.absolute())
+    (other := Path("metadata/another-challenge/bbh/orchestration-0.metadata.json")).parent.mkdir(parents=True)
+    other.write_text("{}")
+    _run()
+    assert len(list(Path("metadata").rglob("*.interrupted-1"))) >= 2
+    with tarfile.open("withheld.tar") as tar:
+        names = set(tar.getnames())
+    records = {file.as_posix() for file in Path("metadata/one").rglob("*.metadata.json")}
+    assert records <= names
+    assert not [name for name in names if "interrupted" in name or "another" in name]
+
+
+def test_the_lock_of_an_index_stays_the_same_file(challenge, monkeypatch):
+    """Or whoever holds it would keep out nobody."""
+    from gwmock.cli import simulate_utils
+
+    path = _write(challenge)
+    _run("--task", "sample")
+    save, count = simulate_utils.save_batch_metadata, itertools.count()
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", lambda *a, **k: _stop() if next(count) else save(*a, **k))
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task("generate:one-burst")
+    before = {file: file.stat().st_ino for file in Path("metadata/one/burst").glob("*.lock")}
+    assert before
+    Pipeline(path).run_task("generate:one-burst")
+    assert {file: file.stat().st_ino for file in before} == before
+
+
 def test_a_file_like_a_finished_one_in_size_and_time_is_kept(challenge):
     path = _write(challenge)
     _run()

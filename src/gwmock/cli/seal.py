@@ -23,7 +23,7 @@ import os
 import secrets
 import tarfile
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated
@@ -159,7 +159,9 @@ def _public_files(release_dir: Path, sums_name: str) -> list[Path]:
 PRIVATE_PATTERN = "*.private.*"
 
 
-def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple[list[tuple[Path, str]], list[str]]:
+def _withheld_files(
+    withheld: Sequence[Path], *, include_private: bool, withhold_if: Callable[[Path], bool] | None = None
+) -> tuple[list[tuple[Path, str]], list[str]]:
     """Expand the withheld paths into (file, archive member name) pairs, and the private files left out.
 
     A file keeps its own name; a directory keeps its name and its layout beneath it, so
@@ -174,7 +176,7 @@ def _withheld_files(withheld: Sequence[Path], *, include_private: bool) -> tuple
             pairs = [(given, given.name)]
         elif given.is_dir():
             pairs = []
-            for path in sorted(given.rglob("*")):
+            for path in sorted(path for path in given.rglob("*") if withhold_if is None or withhold_if(path)):
                 if path.is_symlink():
                     raise SealError(f"{path}: a withheld directory holds a symbolic link; replace it by the file.")
                 if path.is_file():
@@ -436,6 +438,7 @@ def seal_release(  # noqa: PLR0913
     allow_unchecked: bool = False,
     allow_guessable_seed: bool = False,
     include_private: bool = False,
+    withhold_if: Callable[[Path], bool] | None = None,
 ) -> SealResult:
     """Seal a blind release: pack the withheld files with a salt and write the published checksums.
 
@@ -456,6 +459,7 @@ def seal_release(  # noqa: PLR0913
         include_private: Pack the private details files (``*.private.*``: author, host name, absolute
             paths) found among the withheld files. Left out by default, since the archive is published
             at the reveal.
+        withhold_if: Says of each file in a withheld directory whether to pack it. All of them by default.
 
     Returns:
         What was written.
@@ -472,7 +476,7 @@ def seal_release(  # noqa: PLR0913
         raise SealError(f"{release_dir}: the release directory holds no files to publish.")
     if not withheld:
         raise SealError("Nothing is withheld: give the configurations and metadata with --withhold.")
-    members, skipped_private = _withheld_files(withheld, include_private=include_private)
+    members, skipped_private = _withheld_files(withheld, include_private=include_private, withhold_if=withhold_if)
     if not members:
         raise SealError("The withheld directories hold no files.")
 
