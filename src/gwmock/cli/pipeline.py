@@ -717,7 +717,7 @@ class Pipeline:
         """Refuse a file that is not as its task has left it, so that none of another run is sealed."""
         if (digest or _digest(file)) != (noted.get(self._name(file)) or "none"):
             raise PipelineError(
-                f"{file.resolve()} is not the file that {writer} wrote. Put that back, or make the files of {writer} "
+                f"{file.parent.resolve() / file.name} is not the file that {writer} wrote. Put that back, or make the files of {writer} "
                 "again."
             )
 
