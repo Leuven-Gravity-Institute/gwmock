@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import shutil
 import stat
@@ -157,6 +158,42 @@ def test_the_sampled_events_are_those_in_the_records(challenge):
     for network in ("one", "two"):
         for record in Path(f"metadata/{network}/burst").glob("*.metadata.json"):
             assert json.loads(record.read_text())["population"]["events_sha256"] == sampled["events_sha256"]
+
+
+def _drawing(monkeypatch, change):
+    """Let every machine after the one that samples draw its events with *change* applied to the numbers."""
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+
+    build = AdapterOrchestrator._build_population_context.__func__
+
+    def changed(cls, *arguments):
+        events, *others = build(cls, *arguments)
+        events = [{k: change(v) if isinstance(v, float) else v for k, v in event.items()} for event in events]
+        return events, *others
+
+    monkeypatch.setattr(AdapterOrchestrator, "_build_population_context", classmethod(changed))
+
+
+def test_processors_that_round_differently_give_the_same_events(challenge, monkeypatch):
+    _write(_with_batch(challenge, "slurm"))
+    _run("--task", "sample")
+    sampled = json.loads(Path("pipeline/events/burst.json").read_text())
+    assert sampled["n_events"] > 1
+    with monkeypatch.context() as other_machine:
+        _drawing(other_machine, lambda value: math.nextafter(value, math.inf))
+        _run("--task", "generate:one-burst:1/3")
+    _run("--local")
+    records = [json.loads(p.read_text()) for p in Path("metadata").rglob("*.metadata.json")]
+    digests = {r["population"]["events_sha256"] for r in records if (r.get("population") or {}).get("events_sha256")}
+    assert digests == {sampled["events_sha256"]}
+
+
+def test_a_population_that_changed_after_the_sampling_is_refused(challenge, monkeypatch):
+    _write(challenge)
+    _run("--task", "sample")
+    _drawing(monkeypatch, lambda value: value * (1 + 1e-6))
+    assert "other events than the sampled ones" in " ".join(_run("--task", "generate:two-burst", code=1).split())
+    assert not Path("output/two/burst").exists()
 
 
 @pytest.mark.parametrize("task", ["generate:two-burst", "merge:two"])

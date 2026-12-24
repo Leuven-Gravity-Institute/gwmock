@@ -107,6 +107,11 @@ event list of each source, `done/` a marker for each finished task, and
 the answer to a blind challenge, so keep the directory private. To generate a
 finished stream again, delete its marker, frames and records.
 
+Every job takes its events from these lists, so all networks and parts hold the
+same ones, whatever processors the nodes have. Each job also draws the events
+itself and stops if they differ from the list by more than rounding, which means
+that the catalogue or a package changed after the sampling.
+
 ### Compute nodes without a network connection
 
 Run the first stage yourself on the login node. The jobs then find its files in

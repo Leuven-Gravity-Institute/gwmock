@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from itertools import accumulate, repeat
@@ -171,6 +174,59 @@ def digest_events(events: Iterable[Mapping[str, Any]]) -> str:
     for event in events:
         digest.update(repr(sorted((str(key), plain_value(value)) for key, value in event.items())).encode())
     return digest.hexdigest()
+
+
+#: The sampled list that the runs inside ``using_events`` take their events from.
+_SAMPLED_EVENTS: ContextVar[Sequence[Mapping[str, Any]] | None] = ContextVar("sampled_events", default=None)
+
+# Processors round the last digit of a sine or a logarithm differently; anything larger is another population.
+_ROUNDING = 1e-9
+
+
+@contextmanager
+def using_events(events: Sequence[Mapping[str, Any]]) -> Iterator[None]:
+    """Give the runs inside the block exactly these events, sampled once from the population they are configured with.
+
+    Every run still draws its population and refuses events that differ by more than rounding. Machines with
+    different processors can disagree in the last digit, and then their files could not be told to hold the same events.
+    """
+    token = _SAMPLED_EVENTS.set(events)
+    try:
+        yield
+    finally:
+        _SAMPLED_EVENTS.reset(token)
+
+
+def _as_sampled(drawn: Sequence[Mapping[str, Any]], sampled: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The drawn events with the numbers of the sampled ones."""
+    scale: dict[str, float] = {}
+    for event in sampled:
+        for key, value in event.items():
+            if isinstance(value, float) and math.isfinite(value):
+                scale[key] = max(scale.get(key, 0.0), abs(value))
+
+    def same(key: str, one: Any, other: Any) -> bool:
+        if not (isinstance(one, float) and isinstance(other, float)):
+            return bool(one == other)
+        return (math.isnan(one) and math.isnan(other)) or math.isclose(
+            one, other, rel_tol=_ROUNDING, abs_tol=_ROUNDING * scale.get(key, 0.0)
+        )
+
+    events = []
+    for one, other in zip(drawn, sampled, strict=False):
+        if one.keys() != other.keys() or not all(same(key, plain_value(one[key]), other[key]) for key in one):
+            break
+        # In the type that was drawn, so that nothing else changes.
+        events.append(
+            {key: type(value)(other[key]) if isinstance(other[key], float) else value for key, value in one.items()}
+        )
+    if not len(events) == len(drawn) == len(sampled):
+        raise DeterministicRefusalError(
+            f"The population gives other events than the sampled ones ({len(drawn)} and {len(sampled)} events, the "
+            f"first difference in number {len(events) + 1}). Are its catalogue and the versions of gwmock and "
+            "gwmock-pop the same as when they were sampled?"
+        )
+    return events
 
 
 class _NoiseTemplateProxy:
@@ -442,6 +498,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 orchestration_config.population,  # type: ignore[arg-type]
                 population_seed,
             )
+            if (sampled := _SAMPLED_EVENTS.get()) is not None:
+                population_events = _as_sampled(population_events, sampled)
         elif has_signal:
             source_type = str(orchestration_config.signal.source_type)  # type: ignore[union-attr]
 
