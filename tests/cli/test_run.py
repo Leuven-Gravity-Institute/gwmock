@@ -196,6 +196,14 @@ def test_a_population_that_changed_after_the_sampling_is_refused(challenge, monk
     assert not Path("output/two/burst").exists()
 
 
+def test_a_whole_number_in_place_of_a_float_is_refused(challenge, monkeypatch):
+    """They are equal, but the records would give another digest and the merge refuse them after all jobs."""
+    _write(challenge)
+    _run("--task", "sample")
+    _drawing(monkeypatch, lambda value: int(value) if value == 9 else value)  # the quality factor
+    assert "other events than the sampled ones" in " ".join(_run("--task", "generate:two-burst", code=1).split())
+
+
 @pytest.mark.parametrize("task", ["generate:two-burst", "merge:two"])
 def test_other_events_than_the_sampled_ones_are_refused(challenge, task):
     _write(challenge)
@@ -349,6 +357,44 @@ def test_a_detector_name_in_the_channel_is_checked_for_the_seal(challenge, chann
     _write(challenge)
     assert "one/E-H1.private.X_STRAIN-1000000000-8.hdf5: it would be taken for" in " ".join(_run(code=1).split())
     assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+@pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
+@pytest.mark.parametrize("channel", ["{{ num_of_channels }}.private.X:RAW", "{{ counter }}:RAW", "MOCK:RAW"])
+def test_a_channel_that_does_not_tell_its_detector_is_refused(challenge, channel, detectors, sealed):
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["networks"]["one"]["detectors"] = detectors
+    if sealed:
+        challenge["seal"] = {}
+    _write(challenge)
+    assert "needs the detector before the colon, as in '{{ detectors }}:STRAIN'" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+def test_a_channel_may_end_in_what_only_the_run_knows(challenge):
+    challenge["output"]["arguments"]["channel"] = "{{ detectors }}:RAW_{{ sampling_frequency }}"
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    challenge["seal"] = {}
+    _write(challenge)
+    _run("--dry-run")
+
+
+@pytest.mark.parametrize(
+    ("channel", "written"), [("MOCK:NOISE", "H1:MOCK:NOISE"), ("{{ detectors }}_SITE:NOISE", "H1_SITE:NOISE")]
+)
+def test_the_noise_channel_of_a_single_detector_has_its_name_once(challenge, channel, written):
+    challenge["output"]["arguments"]["channel"] = channel
+    del challenge["networks"]["one"]["sources"], challenge["networks"]["two"]
+    _write(challenge)
+    _run("--local")
+    record = json.loads(next(Path("metadata").rglob("*-0.metadata.json")).read_text())
+    assert [output["channels"] for output in record["outputs"]] == [[written]]
+    names: list[str] = []
+    with h5py.File(record["outputs"][0]["path"]) as file:
+        file.visit(names.append)
+    assert any(name.split("/")[0] == written for name in names), names
 
 
 @pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
@@ -672,23 +718,25 @@ def test_one_task_does_not_run_twice_at_the_same_time(challenge, monkeypatch):
     assert refused == [pipeline]
 
 
+@pytest.mark.parametrize("on_the_node", [False, True])
 @pytest.mark.parametrize("has_its_own", [False, True])
 def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
-    challenge, programs, monkeypatch, tmp_path, has_its_own
+    challenge, programs, monkeypatch, tmp_path, has_its_own, on_the_node
 ):
-    submitting, own = tmp_path / "submitting", tmp_path / "own"
-    for directory in (submitting, own):
+    submitting, own, node = (tmp_path / name for name in ("submitting", "own", "node"))
+    for directory in (submitting, own, node):
         directory.mkdir()
         (directory / "gwmock").write_text(f"#!/bin/sh\necho {directory.name}\n")
         (directory / "gwmock").chmod(0o755)
     monkeypatch.setattr("sys.executable", str(submitting / "python"))
     challenge = _with_batch(challenge, "slurm")
-    challenge["batch"]["extra_lines"] = [
-        f'export PATH="{own}:/usr/bin:/bin"' if has_its_own else f"export PATH=/usr/bin:/bin; . {tmp_path}/missing"
-    ]
+    challenge["batch"]["extra_lines"] = [f'export PATH="{own}:$PATH"' if has_its_own else f". {tmp_path}/missing"]
     pipeline = Pipeline(_write(challenge))
     script = "\n".join(pipeline._script(pipeline.jobs["sample"], "1"))
-    done = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    path = f"{node}:/usr/bin:/bin" if on_the_node else "/usr/bin:/bin"
+    done = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", script], capture_output=True, text=True, check=True, env={"PATH": path}
+    )
     assert done.stdout.split() == ["own" if has_its_own else "submitting"]
 
 
