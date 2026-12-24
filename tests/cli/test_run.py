@@ -13,7 +13,6 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-import h5py
 import numpy as np
 import pytest
 import yaml
@@ -114,6 +113,8 @@ def _done(pipeline: Pipeline, *tasks: str) -> None:
 
 
 def _strain(path: Path) -> np.ndarray:
+    import h5py  # not on every Python version that the tests run on
+
     values = []
     with h5py.File(path) as file:
         file.visititems(lambda _, item: values.append(item[()]) if isinstance(item, h5py.Dataset) else None)
@@ -517,6 +518,8 @@ def test_the_noise_channel_of_a_single_detector_has_its_name_once(challenge, cha
     assert result.exit_code == 0, result.output
     record = json.loads(next(Path("metadata").rglob("*-0.metadata.json")).read_text())
     assert [output["channels"] for output in record["outputs"]] == [[written]]
+    import h5py
+
     names: list[str] = []
     with h5py.File(record["outputs"][0]["path"]) as file:
         file.visit(names.append)
