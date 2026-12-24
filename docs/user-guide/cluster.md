@@ -29,7 +29,8 @@ one, or with `--local`, they run one after another on this machine.
 **To go on after a failure, give the same command again.** It submits only the
 tasks that have not finished, and a stopped stream resumes after its last
 finished frame. The command is refused while jobs it submitted are still waiting
-or running. When a job fails, the jobs that need it do not start.
+or running, also with `--task`. When a job fails, the jobs that need it do not
+start.
 
 The configuration cannot change once the first task has finished, except for its
 `batch` settings: a longer time limit, for example. `n-chunks` of a stream can
@@ -55,6 +56,12 @@ batch:
             submit: { time: '4:00:00' }
 ```
 
+Where one login serves several Slurm clusters, name one with `clusters` in the
+shared `submit` settings. All jobs must run on it, because Slurm jobs cannot
+wait for jobs on another cluster.
+
+HTCondor needs a working directory without spaces, quotes or `$` in its path.
+
 Without `extra_lines`, the jobs use the gwmock that submitted them. With
 `extra_lines`, these lines set up the environment.
 
@@ -73,8 +80,9 @@ The directory then holds the merged strain, in one folder for each network, and
 records; keep it back until the reveal. See
 [Releasing Blind Data](blind-release.md). What the seal would refuse is refused
 before the first job: a master seed that can be guessed, a release directory
-with other files in it, or a network without noise, whose strain would show its
-signals.
+that is not empty, or a network without noise, whose strain would show its
+signals. The release directory and the archive must also be clear of what the
+pipeline writes, including `pipeline/`.
 
 ### Files
 
@@ -93,6 +101,9 @@ the cache, and `gwmock run` starts with the second stage:
 gwmock run mdc.yaml --task sample
 gwmock run mdc.yaml
 ```
+
+Let the task finish first: a job that finds its task running already fails, and
+the jobs that need it do not start.
 
 Every node must see the working directory and your home directory, where the
 cache is.

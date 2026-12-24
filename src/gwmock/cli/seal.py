@@ -227,10 +227,25 @@ def bookkeeping_reason(path: Path) -> str | None:
     Returns:
         A short reason naming what the file is, or None.
     """
-    for pattern in bookkeeping_patterns():
-        if fnmatch.fnmatch(path.name, pattern):
-            return f"a gwmock bookkeeping file (matches {pattern!r})"
-    return seal_checks.described_run_reason(path)
+    return _bookkeeping_name(path.name) or seal_checks.described_run_reason(path)
+
+
+def _bookkeeping_name(name: str) -> str | None:
+    """Say whether a file has the name of one that gwmock writes to describe a run."""
+    pattern = next((pattern for pattern in bookkeeping_patterns() if fnmatch.fnmatch(name, pattern)), None)
+    return None if pattern is None else f"a gwmock bookkeeping file (matches {pattern!r})"
+
+
+def refuse_file_names(names: Iterable[str]) -> None:
+    """Refuse names that sealing would refuse, for files that are to be published but not written yet.
+
+    Raises:
+        SealError: Naming the first one.
+    """
+    for name in names:
+        _check_listable_name(name)
+        if reason := _bookkeeping_name(PurePosixPath(name).name):
+            raise SealError(f"{name}: it would be taken for {reason}. Give the file another name.")
 
 
 def embedded_record_reason(path: Path) -> str | None:

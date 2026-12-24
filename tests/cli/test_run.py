@@ -233,15 +233,48 @@ def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
         ({"directory": "new", "archive": "new/withheld.tar"}, "outside the release directory"),
         ({"dir": "x"}, "dir"),
         ({"archive": ""}, "must be a path"),
+        ({"archive": "SHA256SUMS"}, "cannot be named 'SHA256SUMS'"),
+        ({"archive": "kept/one"}, "cannot be named 'one'"),
+        ({"archive": "pipeline/withheld.tar"}, "overlaps"),
+        ({"archive": "output"}, "overlaps"),
+        ({"archive": "metadata"}, "overlaps"),
+        ({"archive": "output/one/withheld.tar"}, "overlaps"),
+        ({"directory": "sealing/release", "archive": "sealing"}, "cannot be inside the archive"),
+        ({"directory": "."}, "outside the release directory"),
+        ({"directory": "metadata/release"}, "overlaps"),
+        ({"directory": "output/one"}, "overlaps"),
+        ({"directory": "sealed"}, "not merged strain, such as SHA256SUMS"),
+        ({"directory": "folders"}, "not merged strain, such as empty"),
     ],
 )
 def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal, message):
     Path("used").mkdir()
     Path("used/notes.txt").write_text("mine")
+    Path("folders/empty").mkdir(parents=True)
+    Path("sealed").mkdir()
+    Path("sealed/SHA256SUMS").touch()
     challenge["seal"] = seal
     _write(challenge)
     assert message in _run(code=1).replace("\n", " ")
     assert not Path("output").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("E-{{ detectors }}.private.{{ start_time }}.hdf5", "one/E-H1.private.1000000000.hdf5: it would be taken for"),
+        ("E-{{ detectors }}\\{{ start_time }}.hdf5", "a newline or a backslash"),
+    ],
+)
+def test_a_name_that_the_seal_refuses_is_refused_before_any_work(challenge, name, message):
+    challenge["merge"] = {"file_name": name}
+    challenge["seal"] = {}
+    _write(challenge)
+    assert message in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+    del challenge["seal"]
+    _write(challenge)
+    _run("--dry-run")
 
 
 @pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
@@ -346,6 +379,42 @@ def test_only_what_has_not_finished_is_submitted_again(challenge, programs):
     assert "#SBATCH --array=2\n" in Path("pipeline/jobs/0002/generate-one-burst.submit").read_text()
 
 
+def test_jobs_on_another_cluster_of_the_site_are_found_and_cancelled_there(challenge, programs):
+    _with_batch(challenge, "slurm")["batch"]["submit"]["clusters"] = "far"
+    _write(challenge)
+    (programs / "refuse").write_text("generate-two-burst")
+    _run(code=1)
+    assert _calls(programs, "scancel") == ["scancel --clusters=far 101 102 103 104"]
+    (programs / "refuse").unlink()
+    _run()
+    (programs / "running").write_text("108\n")
+    assert "scancel --clusters=far 108" in _run(code=1).replace("\n", " ")
+    assert all(call.endswith("--clusters=far") for call in _calls(programs, "squeue"))
+
+
+def test_the_cluster_slurm_chose_is_asked_for_its_jobs(challenge, programs):
+    sbatch = programs / "sbatch"
+    sbatch.write_text(re.sub(r"echo (\$\(\(.*\)\))$", r'echo "\1;far"', sbatch.read_text(), flags=re.M))
+    _write(_with_batch(challenge, "slurm"))
+    _run()
+    assert "afterok:101 " in _calls(programs, "sbatch")[1]
+    (programs / "running").write_text("101\n")
+    assert "scancel --clusters=far 101" in _run(code=1).replace("\n", " ")
+
+
+@pytest.mark.parametrize(("shared", "burst"), [("near", "far"), (None, "far"), ("near,far", None)])
+def test_jobs_on_several_clusters_are_refused(challenge, programs, shared, burst):
+    _with_batch(challenge, "slurm")
+    if shared:
+        challenge["batch"]["submit"]["clusters"] = shared
+    if burst:
+        challenge["sources"]["burst"]["batch"]["submit"] = {"clusters": burst}
+    _write(challenge)
+    assert "one Slurm cluster" in _run(code=1).replace("\n", " ")
+    assert "one Slurm cluster" in _run("--dry-run", code=1).replace("\n", " ")
+    assert not _calls(programs, "sbatch")
+
+
 def test_a_limit_on_running_tasks_is_kept(challenge, programs):
     _with_batch(challenge, "slurm")["sources"]["burst"]["batch"]["submit"] = {"array": "1-3%2"}
     _write(challenge)
@@ -359,12 +428,40 @@ def test_jobs_submitted_before_a_refused_one_are_cancelled(challenge, programs):
     _write(_with_batch(challenge, "slurm"))
     assert "were cancelled" in _run(code=1)
     assert _calls(programs, "scancel") == ["scancel 101 102 103 104"]
-    assert not Path("pipeline/submission.json").exists()
+
+    # Slurm may need a moment to end them; until then they can still write.
+    (programs / "refuse").unlink()
+    (programs / "running").write_text("103\n")
+    assert "have not ended: 103" in _run(code=1)
+    (programs / "running").unlink()
+    _run()
+    assert json.loads(Path("pipeline/submission.json").read_text())["jobs"][0] == "106"
+
+
+def test_jobs_that_could_not_be_cancelled_are_not_submitted_again(challenge, programs):
+    (programs / "refuse").write_text("generate-two-burst")
+    (programs / "scancel").write_text("#!/bin/bash\necho no answer >&2; exit 1\n")
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run(code=1).split())
+    assert "could not be cancelled: no answer. Cancel them with 'scancel 101 102 103 104'" in message
+    (programs / "refuse").unlink()
+    (programs / "running").write_text("101\n102\n")
+    assert "have not ended: 101, 102" in _run(code=1)
+    assert len(_calls(programs, "sbatch")) == 5
+
+
+def test_a_task_is_not_run_by_hand_while_jobs_are_running(challenge, programs):
+    path = _write(_with_batch(challenge, "slurm"))
+    _run()
+    _done(Pipeline(path), "sample")
+    (programs / "running").write_text("102\n")
+    assert "have not ended: 102" in _run("--task", "generate:one-burst:1/3", code=1)
+    assert not Path("output").exists()
 
 
 def _graph(file: Path) -> tuple[dict[str, tuple[str, str]], dict[str, set[str]]]:
     """Each node's submit file and task number, and the nodes it waits for."""
-    text = file.read_text()
+    text = re.sub(r"\bjob\d+-", "", file.read_text())  # which keeps the nodes' names apart
     numbers = dict(re.findall(r'^VARS (\S+) part="(\d+)"$', text, re.M))
     nodes = {node: (Path(script).stem, numbers[node]) for node, script in re.findall(r"^JOB (\S+) (\S+)$", text, re.M)}
     waits: dict[str, set[str]] = {node: set() for node in nodes}
@@ -406,6 +503,21 @@ def test_the_htcondor_graph_has_every_task_waiting_for_the_ones_it_needs(challen
     assert not {"sample", "generate-one-burst-2"} & set(nodes)
     assert waits["merge-one-1"] == {"generate-one-noise", "generate-one-burst-1", "generate-one-burst-3"}
     assert waits["generate-one-burst-1"] == set()
+
+
+def test_names_that_look_alike_are_different_nodes(challenge, programs):
+    """HTCondor takes no dot in a node's name, and a split job's nodes end in a number as a stream's name can."""
+    burst = challenge["sources"]["burst"]
+    challenge["sources"].update({"x.y": burst, "x_y": burst, "x-dot-y": burst, "burst-1": burst})
+    challenge["networks"]["one"]["sources"] = ["burst", "x.y", "x_y", "x-dot-y", "burst-1"]
+    config = _with_batch(challenge, "htcondor")
+    config["sources"]["burst"] = {**burst, "batch": {"chunks": {"enabled": True, "n-chunks": 3}}}
+    path = _write(config)
+    _run("--dry-run")
+    text = Path("pipeline/dry-run/pipeline.dag").read_text()
+    nodes = re.findall(r"^JOB (\S+) ", text, re.M)
+    assert len(nodes) == len(set(nodes)) == sum(len(job.indices) for job in Pipeline(path).jobs.values())
+    assert not any("." in node for node in nodes)
 
 
 def test_a_scheduler_that_refuses_the_user_is_reported_before_anything_is_submitted(challenge, programs):
@@ -454,6 +566,33 @@ def test_the_written_scripts_do_the_whole_challenge(challenge, programs):
         done.update(ready)
     assert len(list(Path("release").rglob("*.hdf5"))) == 4
     assert Path("withheld.tar").exists()
+
+
+def test_one_task_does_not_run_twice_at_the_same_time(challenge, monkeypatch):
+    """A task given by hand while a submitted job runs it would write the same frames."""
+    pipeline = Pipeline(_write(challenge))
+    refused = []
+
+    def sample(self):
+        with pytest.raises(PipelineError, match="sample is running already"):
+            Pipeline(Path("mdc.yaml")).run_task("sample")
+        refused.append(self)
+
+    monkeypatch.setattr(Pipeline, "_sample", sample)
+    pipeline.run_task("sample")
+    assert refused == [pipeline]
+    pipeline.run_task("sample")  # finished, so the body does not run again
+    assert refused == [pipeline]
+
+
+@pytest.mark.parametrize("name", ["two words", "it's", "a$HOME"])
+def test_a_path_htcondor_cannot_name_is_refused(challenge, programs, monkeypatch, tmp_path, name):
+    (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / name)
+    _write(_with_batch(challenge, "htcondor"))
+    for arguments in ([], ["--dry-run"]):
+        assert "without spaces" in " ".join(_run(*arguments, code=1).split())
+    assert not _calls(programs, "condor_submit_dag")
 
 
 def test_two_commands_do_not_work_on_one_pipeline(challenge):
