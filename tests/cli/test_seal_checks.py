@@ -618,6 +618,38 @@ class TestSeeds:
         with pytest.raises(SealError, match=rf"{key}.* has 31 bits, fewer than 32"):
             run.seal()
 
+    @pytest.mark.parametrize("inside", [None, "seeds", "component_seeds", "signal"])
+    @pytest.mark.parametrize(
+        ("key", "needed"),
+        [
+            *(
+                (key, 32)
+                for key in ("segment_seed", "segment-seeds", "segmentSeed", "segmentseeds", "firstSegmentSeed")
+            ),
+            *((key, 56) for key in ("seed", "seeds", "random-seed", "noiseSeed", "MYSEEDS", "random seed")),
+        ],
+    )
+    def test_the_limit_of_a_seed_does_not_depend_on_the_spelling_or_place_of_its_key(self, run, key, needed, inside):
+        from gwmock.cli.seal_checks import WithheldRun
+
+        for bits in (needed - 1, needed):
+            entry = {key: 2 ** (bits - 1)}
+            run.records["noise"]["simulator_metadata"] = {inside: entry} if inside else entry
+            record = run.metadata / "noise.metadata.json"
+            record.write_text(json.dumps(run.records["noise"]))
+            found = WithheldRun([record]).guessable
+            assert len(found) == (bits < needed)
+            assert all(f"has {bits} bits, fewer than {needed}" in message for message in found)
+
+    @pytest.mark.parametrize("key", ["seed", "segment_seed"])
+    def test_what_is_within_a_master_seed_needs_as_many_bits(self, run, key):
+        from gwmock.cli.seal_checks import WithheldRun
+
+        run.records["noise"]["config"] = {**_WHOLE, "seed": {key: 2**62}}
+        record = run.metadata / "noise.metadata.json"
+        record.write_text(json.dumps(run.records["noise"]))
+        assert any("has 63 bits, fewer than 64" in message for message in WithheldRun([record]).guessable)
+
     @pytest.mark.parametrize("seed", [7, "7", "+7", " 7 ", 7.0, True])
     def test_a_seed_is_read_as_gwmock_reads_it(self, run, seed):
         run.configure(sources={"bbh": {"seed": seed, "population": {"backend": "file"}}})

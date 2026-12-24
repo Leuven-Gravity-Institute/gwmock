@@ -134,8 +134,9 @@ Two kinds of seed can be shorter:
   every stream of a withheld configuration, also one you did not run. It needs
   the configuration that the seeds are derived from, so withhold that with the
   records.
-- The derived seed of a single segment (`segment_seed`, `segment_seeds`) needs
-  32 bits, as it tells nothing about any other segment.
+- The derived seed of a single segment, under a key ending in `segment_seed` or
+  `segment_seeds` in any spelling, needs 32 bits, as it tells nothing about any
+  other segment.
 
 Private details files (`*.private.*`: the author, the host name and absolute
 paths) found among the withheld files are left out of the archive, since it is

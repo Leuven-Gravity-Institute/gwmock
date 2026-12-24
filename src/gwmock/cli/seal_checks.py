@@ -606,10 +606,10 @@ def _bits_needed(key: str) -> int | None:
 
     Such keys are ``seed``, ``segment_seeds``, ``random-seed`` or ``noiseSeed``.
     """
-    name = key.lower().replace("-", "_").removesuffix("s")
+    name = "".join(filter(str.isalnum, key.lower())).removesuffix("s")
     if not name.endswith("seed"):
         return None
-    return SEGMENT_SEED_BITS if name.endswith("segment_seed") else SEED_BITS
+    return SEGMENT_SEED_BITS if name.endswith("segmentseed") else SEED_BITS
 
 
 def _integer(value: Any) -> int | None:
@@ -644,7 +644,7 @@ def _seeds(
         return
     layout = isinstance(node.get("networks"), dict) or isinstance(node.get("sources"), dict)
     for key, value in node.items():
-        master = layout and key == "seed"
-        yield from _seeds(
-            value, (*where, str(key)), seen, MASTER_SEED_BITS if master else needed or _bits_needed(str(key))
-        )
+        # The innermost key that names seeds tells the limit, but nothing within a master seed needs less than one.
+        master = needed == MASTER_SEED_BITS or (layout and key == "seed")
+        inner = MASTER_SEED_BITS if master else _bits_needed(str(key)) or needed
+        yield from _seeds(value, (*where, str(key)), seen, inner)
