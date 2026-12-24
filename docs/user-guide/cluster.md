@@ -125,8 +125,10 @@ A task notes the names of its files before it writes them. If a file with one of
 these names is there and no note has it, the task stops and names it: move that
 file away and give the same command again. What a stopped task left unfinished
 is kept, renamed to end in `.interrupted-1`; delete it once you do not need it.
-Only finished files that are made again are replaced. All of `pipeline/` is the
-pipeline's own, so do not put files there.
+In the release directory it goes to `release.interrupted-1` beside it, so that
+it is never published. Only finished files that are made again are replaced, and
+only if their content is still the same. All of `pipeline/` is the pipeline's
+own, so do not put files there.
 
 Every job takes its events from these lists, so all networks and parts hold the
 same ones, whatever processors the nodes have. Each job also draws the events

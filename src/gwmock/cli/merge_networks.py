@@ -128,7 +128,7 @@ def _merge_network(
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
-    from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, write_split_frames
+    from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, temporary_record, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
 
     targets, splits = _targets(name, strain, streams, segments, events)
@@ -152,11 +152,11 @@ def _merge_network(
     missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
     unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
     if before_writing is not None:
-        records = {whole.with_suffix(".metadata.yaml") for whole in unwritten}
-        if options["split_metadata"]:
-            records |= {private_metadata_path(record) for record in records}
         frames = {*targets, *unwritten}
-        before_writing(written | frames | records | {temporary_output(frame) for frame in frames})
+        records = {frame.with_suffix(".metadata.yaml") for frame in frames}
+        private = {private_metadata_path(record) for record in records} if options["split_metadata"] else set()
+        temporary = {temporary_output(frame) for frame in frames} | {temporary_record(record) for record in records}
+        before_writing(frames | records | private | temporary)
     sources = {
         source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
     }

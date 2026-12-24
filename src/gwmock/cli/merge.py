@@ -439,7 +439,7 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
             merged_metadata["file_hashes"] = {output: output_hash}
 
         # Atomic write of metadata file
-        temp_metadata_file = merged_metadata_file.with_suffix(".tmp")
+        temp_metadata_file = temporary_record(merged_metadata_file)
         with temp_metadata_file.open("w", encoding="utf-8") as f:
             yaml.safe_dump(merged_metadata, f)
         temp_metadata_file.rename(merged_metadata_file)
@@ -603,6 +603,11 @@ def temporary_output(output: Path) -> Path:
     """Where a merged file is written before it gets its name."""
     # The write function is suffix sensitive, so we prepend a .tmp to the original suffix
     return output.with_suffix(".tmp" + output.suffix)
+
+
+def temporary_record(record: Path) -> Path:
+    """Where the record of a merged file is written before it gets its name."""
+    return record.with_suffix(".tmp")
 
 
 def write_split_frames(

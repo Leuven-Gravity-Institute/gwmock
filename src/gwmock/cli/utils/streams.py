@@ -170,7 +170,6 @@ _WRITING_SECTIONS = (("signal", "signal"), ("noise", "noise"), ("duty_cycle", "d
 #: The files a duty-cycle section writes beside its state vectors, under fixed names (see
 #: ``gwmock.cli.duty_cycle``): the segment lists, and one observing-segment file per interferometer.
 _DUTY_CYCLE_FIXED_NAMES = (SEGMENTS_FILE, SEGMENTS_XML_FILE, "{{ detectors }}-observing-segments.txt")
-_DUTY_CYCLE_LIST_ENDINGS = tuple(name.replace("{{ detectors }}", "") for name in _DUTY_CYCLE_FIXED_NAMES)
 
 
 @dataclass(frozen=True)
@@ -560,15 +559,22 @@ def refuse_repeated_names(config: Config, merged: str | None = None) -> None:
     targets = (
         [("merge", Path(), merged, True)] if merged is not None else _output_targets(config)
     )  # each with a detector's own name, so two of one segment were compared when the file was read
+    # The segment lists cover the whole run, and are the same in every segment.
+    lists = {
+        name
+        for fixed in _DUTY_CYCLE_FIXED_NAMES
+        for name in _with_detector_tokens(fixed, section_detectors(config).get("duty_cycle"))
+    }
+    resolved = functools.cache(Path.resolve)  # one directory can be spelled in several ways
     owner: dict[Path, tuple[int, int]] = {}
     for segment, values in enumerate(_values_by_segment(config)):
         for index, (section, directory, name, is_template) in enumerate(targets):
             filled = name
             if is_template:
                 filled = _TEMPLATE_VARIABLE.sub(lambda match, values=values: values.get(match[1], match[0]), name)
-            before = owner.setdefault(directory / filled, (segment, index))
-            # The segment lists cover the whole run, and are the same in every segment.
-            is_list = section == "duty-cycle" and name.endswith(_DUTY_CYCLE_LIST_ENDINGS)
+            path = directory / filled
+            before = owner.setdefault(resolved(path.parent) / path.name, (segment, index))
+            is_list = section == "duty-cycle" and name in lists
             if before[0] != segment and not (is_list and before[1] == index):
                 raise ValueError(
                     f"The file name {name!r} is the same for several segments, or as {targets[before[1]][2]!r} in "

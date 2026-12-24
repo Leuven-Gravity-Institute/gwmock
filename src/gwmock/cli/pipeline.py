@@ -11,6 +11,7 @@ stopped, and over no others, says in ``begun`` that it has started, and turns th
 from __future__ import annotations
 
 import contextlib
+import filecmp
 import glob
 import hashlib
 import json
@@ -292,9 +293,10 @@ class Pipeline:
         """Mark a task as finished, in one step, so that it is never both begun and finished."""
         marker, begun = self._marker(task), self._begun(task)
         if begun.exists():
+            # The digests tell these files from any put in their place, however alike in size and time.
             marker.parent.mkdir(parents=True, exist_ok=True)
             names = self._files_in(begun)
-            _write(begun, {"task": task, "files": {name: _identity(self.directory / name) for name in names}})
+            _write(begun, {"task": task, "files": {name: _digest(self.directory / name) for name in names}})
             begun.replace(marker)
         elif not marker.exists():
             _write(marker, {"task": task})
@@ -538,6 +540,7 @@ class Pipeline:
     def _generate(self, task: str, stream: str, part: str | None) -> None:
         from gwmock.cli.adapter_orchestration import digest_events, using_events
         from gwmock.cli.simulate import _simulate_impl
+        from gwmock.cli.simulate_utils import restore_indexes
         from gwmock.cli.utils.parts import config_for_part, parse_part
 
         file = self._events_file(stream)
@@ -565,6 +568,8 @@ class Pipeline:
                     "them and their frames away."
                 )
             _write(begun, {"task": task, "files": {}})
+        else:
+            restore_indexes(self._metadata_directory(config))
 
         usage = self.directory / "usage" / begun.name
         usage.parent.mkdir(exist_ok=True)
@@ -594,15 +599,15 @@ class Pipeline:
         return Path(os.path.relpath(file.parent.resolve() / file.name, self.directory.resolve())).as_posix()
 
     @staticmethod
-    def _files_in(note: Path) -> dict[str, list[int] | None]:
-        """The files a note names, each with what identified it when its task finished, or None before that."""
+    def _files_in(note: Path) -> dict[str, str | None]:
+        """The files a note names, each with its SHA-256 when its task finished, or None before that."""
         try:
             return json.loads(note.read_text(encoding="utf-8")).get("files", {})
         except FileNotFoundError:  # never there, or renamed just now by its own task
             return {}
 
-    def _in_the_way(self, files: Iterable[Path], notes: Iterable[Path]) -> dict[Path, bool]:
-        """Which of *files* are there, and whether each is still as a task of this pipeline finished it.
+    def _in_the_way(self, files: Iterable[Path], notes: Iterable[Path]) -> dict[Path, list[str | None]]:
+        """Which of *files* are there, each with what the *notes* give as its SHA-256.
 
         Raises:
             PipelineError: If one is there that none of the *notes* names.
@@ -617,7 +622,7 @@ class Pipeline:
                     f"{file} exists already, and this pipeline has not written it. Move it away, or give another "
                     "directory for the output."
                 )
-            found[file] = _identity(file) in own
+            found[file] = own
         return found
 
     def _claim(self, task: str, files: Iterable[Path], notes: Iterable[Path]) -> None:
@@ -629,8 +634,8 @@ class Pipeline:
         from gwmock.cli.utils.metadata import STATE_FILE_INFIX
 
         files = [file for file in files if self._name(file) not in self._claimed]
-        for file, is_finished in self._in_the_way(files, notes).items():
-            if is_finished:
+        for file, own in self._in_the_way(files, notes).items():
+            if (digest := _digest(file)) is not None and digest in own:
                 file.unlink()  # not written over in place: a release can hold a hard link to it
             else:
                 _set_aside(file)
@@ -737,11 +742,12 @@ class Pipeline:
             What to tell the user once the seal is marked as finished.
         """
         from gwmock.cli.seal import file_sha256, seal_release
+        from gwmock.cli.simulate_utils import _set_aside
 
         self._check_seal()
         release, archive = self._release_paths()
         if self._is_reserved(release, archive):
-            archive.unlink()
+            _set_aside(archive)
         withheld, staged = self.directory / "withheld", self.directory / "sealing" / archive.name
         for directory in (withheld, staged.parent):
             shutil.rmtree(directory, ignore_errors=True)
@@ -758,6 +764,7 @@ class Pipeline:
             if _UNFINISHED_SUMS.fullmatch(file.name):
                 file.unlink()
         for name, source in self._merged_files().items():
+            _clear_for(source, release, name)
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
@@ -1134,13 +1141,11 @@ def _ranges(indices: Sequence[int]) -> str:
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
 
 
-def _identity(file: Path) -> list[int] | None:
-    """What tells a file from another one put in its place, or None if it is not there."""
-    try:
-        status = file.lstat()
-    except FileNotFoundError:
-        return None
-    return [status.st_size, status.st_mtime_ns]
+def _digest(file: Path) -> str | None:
+    """The SHA-256 of a file, or None if there is no regular file: what a link leads to is not the pipeline's."""
+    from gwmock.cli.seal import file_sha256
+
+    return file_sha256(file) if file.is_file() and not file.is_symlink() else None
 
 
 def _put_in_place(staged: Path, archive: Path) -> None:
@@ -1170,10 +1175,28 @@ def _put_in_place(staged: Path, archive: Path) -> None:
             Path(name).unlink(missing_ok=True)
 
 
+def _clear_for(source: Path, release: Path, name: str) -> None:
+    """Make way for *source* as *name* in the *release* directory, which a seal that was stopped may have filled.
+
+    Anything there but the same bytes is moved out of what will be published, and kept.
+    """
+    target = release / name
+    if not os.path.lexists(target):
+        return
+    if target.is_file() and not target.is_symlink() and filecmp.cmp(source, target, shallow=False):
+        target.unlink()
+        return
+    number = 1
+    while os.path.lexists(kept := release.with_name(f"{release.name}.interrupted-{number}") / name):
+        number += 1
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    target.rename(kept)
+    logger.warning("Moved %s, which is not the merged frame, to %s.", target, kept)
+
+
 def _link(source: Path, target: Path) -> None:
     """Put *source* at *target* without using space twice where the file system allows it."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.unlink(missing_ok=True)
     try:
         os.link(source, target)
     except OSError:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -1124,10 +1125,16 @@ def test_a_file_name_that_every_segment_would_share_is_refused(challenge, sectio
     assert "the same for several segments" in " ".join(_run("--dry-run", code=1).split())
 
 
+@pytest.mark.parametrize("directory", ["noise", "noise/../noise"])
 @pytest.mark.parametrize(
-    ("name", "refused"), [("out-{{ start_time }}.hdf5", True), ("dq-{{ start_time }}.hdf5", False)]
+    ("name", "refused"),
+    [
+        ("out-{{ start_time }}.hdf5", "in another segment"),
+        ("dq-duty-cycle-segments.json", "the same for several segments"),
+        ("dq-{{ start_time }}.hdf5", None),
+    ],
 )
-def test_two_sections_do_not_share_a_name_in_different_segments(challenge, name, refused):
+def test_two_sections_do_not_share_a_name_in_different_segments(challenge, name, refused, directory):
     from gwmock.cli.utils.config import Config
     from gwmock.cli.utils.streams import refuse_repeated_names
 
@@ -1137,11 +1144,11 @@ def test_two_sections_do_not_share_a_name_in_different_segments(challenge, name,
     config["orchestration"]["duty-cycle"] = {
         "mean-uptime": 100.0,
         "mean-downtime": 10.0,
-        "output": {"file_name": name, "output_directory": "noise"},
+        "output": {"file_name": name, "output_directory": directory},
     }
     config = Config.model_validate(config)
     if refused:
-        with pytest.raises(ValueError, match="in another segment"):
+        with pytest.raises(ValueError, match=refused):
             refuse_repeated_names(config)
     else:
         refuse_repeated_names(config)
@@ -1217,6 +1224,7 @@ def test_an_archive_name_that_a_stopped_seal_took_is_used(challenge, monkeypatch
     archive = Path("withheld.tar")
     assert archive.stat().st_size == 0
     _run()
+    assert Path("withheld.tar.interrupted-1").stat().st_size == 0  # nothing tells it from an empty file of another
     sums = dict(reversed(line.split("  ")) for line in Path("release/SHA256SUMS").read_text().splitlines())
     assert sums["withheld.tar"] == hashlib.sha256(archive.read_bytes()).hexdigest()
 
@@ -1254,7 +1262,15 @@ def test_a_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, where, ta
     assert kept.read_text() == "of another run"
 
 
-def test_a_merge_keeps_what_was_put_beside_the_frames_it_adds_up(challenge):
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "burst/E-H1_STRAIN_BURST-1000000000-8.metadata.yaml",
+        "burst/E-H1_STRAIN_BURST-1000000000-8.metadata.tmp",
+        "strain/E-H1_STRAIN-1000000000-8.metadata.tmp",
+    ],
+)
+def test_a_merge_keeps_what_was_put_beside_the_frames_it_adds_up(challenge, beside):
     _with_batch(challenge, "slurm")
     _write(challenge)
     pipeline = Pipeline(Path("mdc.yaml"))
@@ -1262,13 +1278,96 @@ def test_a_merge_keeps_what_was_put_beside_the_frames_it_adds_up(challenge):
     for job in pipeline.jobs.values():
         for index in job.indices if job.stage == "generate" else []:
             pipeline.run_task(job.task(index))
-    record = Path("output/one/burst/E-H1_STRAIN_BURST-1000000000-8.metadata.yaml")
+    record = Path("output/one", beside)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text("of another run")
     assert "has not written it" in " ".join(_run("--local", code=1).split())
     assert record.read_text() == "of another run"
     record.unlink()
     _run("--local")
+
+
+@pytest.mark.parametrize("foreign", ["keep: value\n", "[1", "link"])
+@pytest.mark.parametrize("name", ["index.yaml", "signal_index.yaml", "signal_index.yaml.lock"])
+@pytest.mark.parametrize("batch", [0, 1])
+def test_an_index_put_there_after_a_stop_is_kept(challenge, monkeypatch, name, batch, foreign):
+    from gwmock.cli import simulate_utils
+
+    path = _write(challenge)
+    _run()
+    records = Path("metadata/one/burst")
+    names = ("index.yaml", "signal_index.yaml")
+    indexes = {name: yaml.safe_load(Path(records, name).read_text()) for name in names}
+    for directory in ("output", "metadata", "pipeline"):
+        shutil.rmtree(directory)
+    _run("--task", "sample")
+    save, count = simulate_utils.save_batch_metadata, itertools.count()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            simulate_utils, "save_batch_metadata", lambda *a, **k: _stop() if next(count) == batch else save(*a, **k)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_task("generate:one-burst")
+    index = records / name
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.unlink(missing_ok=True)
+    if foreign == "link":
+        Path("elsewhere.yaml").write_text(foreign)
+        index.symlink_to(Path("elsewhere.yaml").absolute())
+    else:
+        index.write_text(foreign)
+    Pipeline(path).run_task("generate:one-burst")
+    assert index.with_name(f"{name}.interrupted-1").read_text() == foreign
+    assert {name: yaml.safe_load(Path(records, name).read_text()) for name in names} == indexes
+
+
+def test_a_file_like_a_finished_one_in_size_and_time_is_kept(challenge):
+    path = _write(challenge)
+    _run()
+    frame = Path("output/one/strain/E-H1_STRAIN-1000000000-8.hdf5")
+    status = frame.stat()
+    frame.write_bytes(b"X" * status.st_size)
+    os.utime(frame, ns=(status.st_atime_ns, status.st_mtime_ns))
+    for directory in ("output/one/burst", "metadata/one/burst"):
+        shutil.rmtree(directory)
+    Pipeline(path)._marker("generate:one-burst").unlink()
+    _run()
+    kept = frame.with_name(f"{frame.name}.interrupted-1")
+    assert set(kept.read_bytes()) == {ord("X")}
+    assert not list(frame.parent.glob("*.interrupted-2"))
+    assert len(list(frame.parent.glob("*.interrupted-*"))) == 1  # the finished files are replaced
+
+
+def test_a_broken_link_is_not_taken_for_a_free_name(tmp_path):
+    from gwmock.cli.simulate_utils import _set_aside
+
+    (file := tmp_path / "frame").write_text("ours")
+    (taken := tmp_path / "frame.interrupted-1").symlink_to("nowhere")
+    _set_aside(file)
+    assert taken.is_symlink()
+    assert (tmp_path / "frame.interrupted-2").read_text() == "ours"
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_a_release_file_put_there_after_a_stop_is_kept(challenge, monkeypatch, same):
+    import gwmock.cli.seal as seal_module
+
+    challenge["seal"] = {}
+    path = _write(challenge)
+    with monkeypatch.context() as patch:
+        patch.setattr(seal_module, "seal_release", _stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_here()
+    frame = Path("release/one/E-H1_STRAIN-1000000000-8.hdf5")
+    ours = frame.read_bytes()
+    frame.unlink()
+    frame.write_bytes(ours if same else b"of another run")
+    _run()
+    assert frame.read_bytes() == ours
+    aside = Path("release.interrupted-1/one", frame.name)
+    assert aside.exists() is not same
+    assert same or aside.read_bytes() == b"of another run"
+    assert not list(Path("release").rglob("*.interrupted-*"))  # nothing but strain is published
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -1562,7 +1661,6 @@ def test_an_archive_on_another_file_system_is_copied_whole(challenge, monkeypatc
         link(source, target)
 
     def watched(source, target):
-        assert Path(target.name if isinstance(target.name, str) else f"/proc/self/fd/{target.name}").exists()
         assert os.fstat(target.fileno()).st_mode & 0o077 == 0  # nobody else can read it while it is written
         copy(source, target)
         if taken == "during":

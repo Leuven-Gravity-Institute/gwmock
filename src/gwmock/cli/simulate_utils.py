@@ -80,6 +80,10 @@ _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 #: The metadata directory's index of batch records.
 METADATA_INDEX_FILE_NAME = "index.yaml"
+
+#: All the indexes of a records directory.
+INDEX_FILE_NAMES = (METADATA_INDEX_FILE_NAME, *(spec.index_file_name for spec in TRUTH_INDEXES))
+
 #: Suffix of the sidecar lock file an index is updated under.
 INDEX_LOCK_SUFFIX = ".lock"
 logger.setLevel(logging.DEBUG)
@@ -1901,6 +1905,35 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     return RebuiltIndex(index_file=index_file, batches=contributing, events=len(index))
 
 
+def restore_indexes(metadata_directory: Path) -> None:
+    """Make the indexes of a stopped run again from its batch records, so that it can add to them.
+
+    What is there may have been put there since, and need not even be an index, so it is moved aside. So is a record
+    that is none.
+
+    Args:
+        metadata_directory: Directory holding ``*.metadata.json`` and the indexes.
+    """
+    for name in INDEX_FILE_NAMES:
+        for file in (metadata_directory / name, _index_lock_file(metadata_directory / name)):
+            if os.path.lexists(file):
+                _set_aside(file)
+    index: dict[str, str] = {}
+    for file in sorted(metadata_directory.glob("*.metadata.json")):
+        try:
+            record = json.loads(file.read_text(encoding="utf-8"))
+            for spec in TRUTH_INDEXES:
+                _validated_batch_metadata(spec, file, record)
+            index |= {Path(output).name: file.name for output in record["output_files"]}
+        except (OSError, ValueError, KeyError, TypeError, IndexRebuildError):
+            _set_aside(file)
+    if index:
+        _atomically_write_index(metadata_directory / METADATA_INDEX_FILE_NAME, index)
+        for spec in TRUTH_INDEXES:
+            if _index_from_batch_metadata(spec, metadata_directory, "utf-8")[1]:
+                _rebuild_index(spec, metadata_directory)
+
+
 def _require_batch_metadata(metadata_directory: Path) -> list[Path]:
     """Return the batch metadata files in *metadata_directory*, refusing if there are none.
 
@@ -2992,17 +3025,16 @@ def _remove_records(record: Path) -> None:
     batch_file = re.compile(
         rf"{re.escape(simulator_name)}-\d+\.(metadata\.json|private\.json|metadata{re.escape(STATE_FILE_INFIX)}.*\.npy)"
     )
-    indexes = (METADATA_INDEX_FILE_NAME, SIGNAL_INDEX.index_file_name, GLITCH_INDEX.index_file_name)
-    index_files = {name + suffix for name in indexes for suffix in ("", ".lock")}
+    index_files = {name + suffix for name in INDEX_FILE_NAMES for suffix in ("", ".lock")}
     for file in list(record.parent.iterdir()):
         if file.name in index_files or batch_file.fullmatch(file.name):
             file.unlink()
 
 
 def _set_aside(file: Path) -> None:
-    """Rename *file* to a free name beside it."""
+    """Rename *file* to a name beside it that nothing has, not even a broken link."""
     number = 1
-    while (target := file.with_name(f"{file.name}.interrupted-{number}")).exists():
+    while os.path.lexists(target := file.with_name(f"{file.name}.interrupted-{number}")):
         number += 1
     file.rename(target)
     logger.warning("Moved %s, left by a run that was stopped, to %s.", file, target.name)
