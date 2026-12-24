@@ -1269,6 +1269,33 @@ def test_a_merge_keeps_what_was_put_beside_the_frames_it_adds_up(challenge):
     _run("--local")
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_a_merge_that_was_killed_while_it_wrote_goes_on(challenge, monkeypatch, split):
+    """Killed, it cannot remove the frame it was writing."""
+    from gwmock import strain_schema
+
+    if split:
+        _with_batch(challenge, "slurm")
+    _write(challenge)
+    killed = []
+    declare = strain_schema.declare_strain_schema
+
+    def kill(file, *args, **options):
+        if killed or ".tmp" not in Path(file).name:
+            return declare(file, *args, **options)
+        killed.append(Path(file))
+        file.write_bytes(file.read_bytes()[:100])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(strain_schema, "declare_strain_schema", kill)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(Path("mdc.yaml")).run_here()
+    assert killed[0].exists()
+    _run("--local")
+    assert not killed[0].exists()
+
+
 def test_a_release_that_was_moved_away_stays_as_it_was_sealed(challenge):
     """Its frames can be hard links to the merged ones, which are made again."""
     challenge["seal"] = {}

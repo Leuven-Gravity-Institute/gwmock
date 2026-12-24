@@ -332,8 +332,7 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
 
     # Write the merged data to a new file
     # Atomic write to avoid partial writes
-    # The write function is suffix sensitive, so we prepend a .tmp to the original suffix
-    temp_output = Path(output).with_suffix(".tmp" + Path(output).suffix)
+    temp_output = temporary_output(Path(output))
     if output_channel is not None:
         # Both, because they are read by different things. gwpy's frame writer takes the channel
         # name in the output file from `name`; `channel` carries the metadata a later reader sees
@@ -598,6 +597,12 @@ def _merge_parts(metadata_directory: Path, *, output_dir: Path | None, overwrite
         options = {**options, "embed_metadata": not split.withholds_record}
     write_split_frames(targets, split.frames, options=options)
     typer.echo(f"Merged {split.count} parts into {len(split.frames)} files.")
+
+
+def temporary_output(output: Path) -> Path:
+    """Where a merged file is written before it gets its name."""
+    # The write function is suffix sensitive, so we prepend a .tmp to the original suffix
+    return output.with_suffix(".tmp" + output.suffix)
 
 
 def write_split_frames(

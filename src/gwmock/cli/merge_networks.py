@@ -128,7 +128,7 @@ def _merge_network(
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
-    from gwmock.cli.merge import _check_hashes, _merge_files, write_split_frames
+    from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
 
     targets, splits = _targets(name, strain, streams, segments, events)
@@ -155,7 +155,8 @@ def _merge_network(
         records = {whole.with_suffix(".metadata.yaml") for whole in unwritten}
         if options["split_metadata"]:
             records |= {private_metadata_path(record) for record in records}
-        before_writing(written | set(unwritten) | records)
+        frames = {*targets, *unwritten}
+        before_writing(written | frames | records | {temporary_output(frame) for frame in frames})
     sources = {
         source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
     }
