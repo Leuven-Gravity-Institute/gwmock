@@ -1386,10 +1386,12 @@ def test_only_the_records_of_this_run_are_sealed(challenge, monkeypatch):
     assert not [name for name in names if "interrupted" in name or "another" in name or name.endswith(".lock")]
 
 
-@pytest.mark.parametrize("link", ["records/one", "records", None])
-def test_records_are_sealed_wherever_their_directory_is(challenge, link):
+@pytest.mark.parametrize(
+    ("root", "link"), [("records", "records/one"), ("records", "records"), ("records", None), ("records/custom", None)]
+)
+def test_records_are_sealed_wherever_their_directory_is(challenge, root, link):
     challenge["seal"] = {}
-    challenge["globals"]["metadata-directory"] = "records"
+    challenge["globals"]["metadata-directory"] = root
     _with_batch(challenge, "slurm")
     _write(challenge)
     if link:
@@ -1402,20 +1404,63 @@ def test_records_are_sealed_wherever_their_directory_is(challenge, link):
     files = [Path(folder, name) for folder, _, found in os.walk("records", followlinks=True) for name in found]
     assert names == {file.as_posix() for file in files if file.name.endswith(".metadata.json")}
     assert any("/parts/" in name for name in names)
-    assert any(name.startswith("records/one/noise/") for name in names)
+    assert any(name.startswith(f"{root}/one/noise/") for name in names)
 
 
-def test_a_record_that_changed_is_not_sealed(challenge):
+def _with_a_state_file(monkeypatch):
+    """Let each batch's record name an array of its state in a file beside it."""
+    from gwmock.cli import simulate_utils
+
+    save = simulate_utils.save_batch_metadata
+
+    def saved(*args, **kwargs):
+        save(*args, **kwargs)
+        for record in Path("metadata").rglob("*.metadata.json"):
+            state = record.with_name(f"{record.stem}_state_x.npy")
+            if not state.exists():
+                np.save(state, np.arange(3))
+                entry = {"_external_file": True, "file": state.name}
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"pre_batch_state": {"x": entry}}))
+
+    monkeypatch.setattr(simulate_utils, "save_batch_metadata", saved)
+
+
+@pytest.mark.parametrize("change", ["other", "gone", "link"])
+@pytest.mark.parametrize(
+    ("file", "writer"),
+    [
+        ("metadata/one/burst/orchestration-0.metadata.json", "stream 'one-burst'"),
+        ("metadata/one/burst/orchestration-0.metadata_state_x.npy", "stream 'one-burst'"),
+        ("output/one/strain/E-H1_STRAIN-1000000000-8.metadata.yaml", "the merge of 'one'"),
+        ("output/one/strain/E-H1_STRAIN-1000000000-8.hdf5", "the merge of 'one'"),
+    ],
+)
+def test_only_what_the_tasks_have_written_is_sealed(challenge, monkeypatch, file, writer, change):
+    """Not a file of another run in its place, also where both are valid."""
     challenge["seal"] = {}
+    _with_a_state_file(monkeypatch)
     path = _write(challenge)
     _run(*_until_the_seal(path))
-    record = Path("metadata/one/burst/orchestration-0.metadata.json")
-    before = record.read_text()
-    record.write_text(Path("metadata/two/burst/orchestration-0.metadata.json").read_text())
-    assert "is not the record that stream 'one-burst' wrote" in " ".join(_run(code=1).split())
+    file, kept = Path(file), Path("kept")
+    file.rename(kept)
+    if change == "other":
+        shutil.copy(str(file).replace("one", "two").replace("H1", "V1"), file)
+        if file.suffix == ".npy":
+            np.save(file, np.arange(4))
+    elif change == "link":
+        file.symlink_to(kept.absolute())
+    output = " ".join(_run(code=1).split())
+    if change == "other":
+        assert f"is not the file that {writer} wrote" in output
     assert not Path("withheld.tar").exists()
-    record.write_text(before)
+    assert not Path("release/SHA256SUMS").exists()
+    file.unlink(missing_ok=True)
+    kept.rename(file)
     _run()
+    with tarfile.open("withheld.tar") as tar:
+        assert "metadata/one/burst/orchestration-0.metadata_state_x.npy" in tar.getnames()
+    released = Path("release/one/E-H1_STRAIN-1000000000-8.hdf5")
+    assert released.read_bytes() == Path("output/one/strain", released.name).read_bytes()
 
 
 def test_a_merge_that_is_refused_keeps_the_frames_it_would_replace(challenge):

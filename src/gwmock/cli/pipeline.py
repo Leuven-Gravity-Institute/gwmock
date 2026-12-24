@@ -296,8 +296,9 @@ class Pipeline:
         if begun.exists():
             # The digests tell these files from any put in their place, however alike in size and time.
             marker.parent.mkdir(parents=True, exist_ok=True)
-            names = self._files_in(begun)
-            _write(begun, {"task": task, "files": {name: _digest(self.directory / name) for name in names}})
+            files = [self.directory / name for name in self._files_in(begun)]
+            files += [state for file in files for state in _state_files(file)]
+            _write(begun, {"task": task, "files": {self._name(file): _digest(file) for file in files}})
             begun.replace(marker)
         elif not marker.exists():
             _write(marker, {"task": task})
@@ -706,6 +707,20 @@ class Pipeline:
         """The directories with the records of all streams."""
         return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
 
+    def _noted(self, stage: str, subject: str) -> dict[str, str | None]:
+        """The files that the finished tasks of a stream or a network have noted, each with its SHA-256."""
+        jobs = [job for job in self.jobs.values() if (job.stage, job.subject) == (stage, subject)]
+        notes = [self._files_in(self._marker(job.task(index))) for job in jobs for index in job.indices]
+        return {name: digest for note in notes for name, digest in note.items()}
+
+    def _refuse_changed(self, file: Path, noted: Mapping[str, str | None], writer: str, *, digest: str = "") -> None:
+        """Refuse a file that is not as its task has left it, so that none of another run is sealed."""
+        if (digest or _digest(file)) != (noted.get(self._name(file)) or "none"):
+            raise PipelineError(
+                f"{file.resolve()} is not the file that {writer} wrote. Put that back, or make the files of {writer} "
+                "again."
+            )
+
     def _stage_records(self, directory: Path) -> list[Path]:
         """Put the records of all streams in *directory*, and nothing else that may be beside them.
 
@@ -713,31 +728,22 @@ class Pipeline:
             The directories to withhold, laid out like those with the records of all streams.
         """
         from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, restore_indexes
-        from gwmock.cli.utils.metadata import STATE_FILE_INFIX
 
-        for job in self.jobs.values():
-            if job.stage != GENERATE:
-                continue
-            given = self._metadata_directory(self.streams[job.subject])
-            staged = directory / given.relative_to(given.parent.parent.parent)
-            notes = [self._files_in(self._marker(job.task(index))) for index in job.indices]
-            for name, digest in (item for note in notes for item in note.items()):
-                record = self.directory / name
-                if not record.name.endswith(".metadata.json"):
-                    continue
-                if digest is None or _digest(record) != digest:
-                    raise PipelineError(
-                        f"{record.resolve()} is not the record that stream '{job.subject}' wrote. Put that back, or "
-                        "generate the stream again."
-                    )
-                target = staged / os.path.relpath(record.parent.resolve(), given.resolve())
-                _link(record, target / record.name)
-                text = record.read_text(encoding="utf-8")
-                for state in record.parent.glob(f"{glob.escape(record.stem)}{STATE_FILE_INFIX}*.npy"):
-                    if f'"{state.name}"' in text:
-                        _link(state, target / state.name)
-            if not staged.is_dir():
-                raise PipelineError(f"There is no note of the records of stream '{job.subject}'. Generate it again.")
+        for stream, config in self.streams.items():
+            given = self._metadata_directory(config)
+            layout = Path(os.path.relpath(given, self.working_directory))
+            if ".." in layout.parts:  # outside the working directory
+                layout = given.relative_to(given.parent.parent.parent)
+            noted = self._noted(GENERATE, stream)
+            records = [self.directory / name for name in noted if name.endswith(".metadata.json")]
+            if not records:
+                raise PipelineError(f"There is no note of the records of stream '{stream}'. Generate it again.")
+            for record in records:
+                self._refuse_changed(record, noted, f"stream '{stream}'")
+                target = directory / layout / os.path.relpath(record.parent.resolve(), given.resolve())
+                for file in (record, *_state_files(record)):
+                    self._refuse_changed(file, noted, f"stream '{stream}'")
+                    _link(file, target / file.name)
         for records in {record.parent for record in directory.rglob("*.metadata.json")}:
             restore_indexes(records, is_own=lambda _: True)
             for lock in records.glob(f"*{INDEX_LOCK_SUFFIX}"):
@@ -785,7 +791,7 @@ class Pipeline:
         Returns:
             What to tell the user once the seal is marked as finished.
         """
-        from gwmock.cli.seal import file_sha256, seal_release
+        from gwmock.cli.seal import file_sha256, read_sums, seal_release
         from gwmock.cli.simulate_utils import _set_aside
 
         self._check_seal()
@@ -813,7 +819,12 @@ class Pipeline:
             for number in itertools.count(1)
             if not os.path.lexists(path := release.with_name(f"{release.name}.interrupted-{number}"))
         )
-        for name, source in self._merged_files().items():
+        merged = self._merged_files()
+        noted = {network: self._noted(MERGE, network) for network in self.strains}
+        for name, source in merged.items():
+            network = name.partition("/")[0]
+            self._refuse_changed(source.with_suffix(".metadata.yaml"), noted[network], f"the merge of '{network}'")
+        for name, source in merged.items():
             _clear_for(source, release / name, aside / name)
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
@@ -825,6 +836,14 @@ class Pipeline:
             staged,
             overwrite=True,  # only the checksum file of a seal that was stopped: another was refused above
         )
+        listed = read_sums(result.sums_file)  # rather than reading every frame once more
+        try:
+            for name, source in merged.items():
+                network = name.partition("/")[0]
+                self._refuse_changed(source, noted[network], f"the merge of '{network}'", digest=listed[name])
+        except PipelineError:
+            result.sums_file.unlink()
+            raise
         _put_in_place(staged, archive)
         shutil.rmtree(withheld)
         shutil.rmtree(staged.parent, ignore_errors=True)
@@ -1189,6 +1208,18 @@ def _ranges(indices: Sequence[int]) -> str:
         else:
             runs.append([index, index])
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
+
+
+def _state_files(record: Path) -> list[Path]:
+    """The files beside a stream's record that hold the arrays of its state."""
+    if not record.name.endswith(".metadata.json") or _digest(record) is None:
+        return []
+    state = json.loads(record.read_text(encoding="utf-8")).get("pre_batch_state") or {}
+    return [
+        record.with_name(value["file"])
+        for value in state.values()
+        if isinstance(value, dict) and value.get("_external_file")
+    ]
 
 
 def _digest(file: Path) -> str | None:
