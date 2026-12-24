@@ -492,6 +492,33 @@ def test_the_written_scripts_do_the_whole_challenge(challenge, programs):
     assert Path("withheld.tar").exists()
 
 
+def test_one_task_does_not_run_twice_at_the_same_time(challenge, monkeypatch):
+    """A task given by hand while a submitted job runs it would write the same frames."""
+    pipeline = Pipeline(_write(challenge))
+    refused = []
+
+    def sample(self):
+        with pytest.raises(PipelineError, match="sample is running already"):
+            Pipeline(Path("mdc.yaml")).run_task("sample")
+        refused.append(self)
+
+    monkeypatch.setattr(Pipeline, "_sample", sample)
+    pipeline.run_task("sample")
+    assert refused == [pipeline]
+    pipeline.run_task("sample")  # finished, so the body does not run again
+    assert refused == [pipeline]
+
+
+@pytest.mark.parametrize("name", ["two words", "it's", "a$HOME"])
+def test_a_path_htcondor_cannot_name_is_refused(challenge, programs, monkeypatch, tmp_path, name):
+    (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / name)
+    _write(_with_batch(challenge, "htcondor"))
+    for arguments in ([], ["--dry-run"]):
+        assert "without spaces" in " ".join(_run(*arguments, code=1).split())
+    assert not _calls(programs, "condor_submit_dag")
+
+
 def test_two_commands_do_not_work_on_one_pipeline(challenge):
     pipeline = Pipeline(_write(challenge))
     with pipeline._alone(), pytest.raises(PipelineError, match="Another"), Pipeline(Path("mdc.yaml"))._alone():

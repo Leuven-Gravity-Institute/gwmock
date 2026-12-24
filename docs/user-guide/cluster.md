@@ -97,6 +97,10 @@ gwmock run mdc.yaml --task sample
 gwmock run mdc.yaml
 ```
 
+A task that is already running, here or in a job, is refused. A job that finds
+its task being run by hand fails, and so do the jobs that wait for it; give the
+command again once they have ended.
+
 Every node must see the working directory and your home directory, where the
 cache is.
 

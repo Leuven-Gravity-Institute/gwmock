@@ -284,6 +284,12 @@ class Pipeline:
         if self._state() is None:
             self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
         self._check_state()
+        # One lock for each task: a task given by hand and the submitted job for it would write the same files.
+        lock = self.directory / "locks" / self._marker(task).stem
+        with _locked(lock, f"{task} is running already, here or in a job."):
+            self._run_alone(task, job, index)
+
+    def _run_alone(self, task: str, job: Job, index: int) -> None:
         marker = self._marker(task)
         if marker.exists():
             logger.info("%s has finished before.", task)
@@ -468,14 +474,7 @@ class Pipeline:
     @contextlib.contextmanager
     def _alone(self) -> Iterator[None]:
         """Keep two commands from working on one pipeline."""
-        import fcntl
-
-        self.directory.mkdir(parents=True, exist_ok=True)
-        with (self.directory / "lock").open("w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise PipelineError(f"Another 'gwmock run' is working in {self.directory}.") from None
+        with _locked(self.directory / "lock", f"Another 'gwmock run' is working in {self.directory}."):
             self._refuse_running_jobs()
             yield
 
@@ -587,6 +586,14 @@ class Pipeline:
         """Write what is submitted for every job that is left, and HTCondor's graph of them."""
         if self.scheduler == "slurm":
             self._slurm_cluster()  # refuses jobs that could not wait for one another
+        else:
+            # A graph separates its words by spaces and has no quotes for a path; '$' starts a variable.
+            unusable = [str(path) for path in (Path.cwd(), directory) if re.search(r"[\s\"'$]", str(path))]
+            if unusable:
+                raise PipelineError(
+                    f"HTCondor's files cannot name '{unusable[0]}'. Work in a directory without spaces, quotes or '$' "
+                    "in its path."
+                )
         scripts = {}
         for kind in ("output", "error", "log"):
             (directory / kind).mkdir(parents=True, exist_ok=True)
@@ -708,6 +715,22 @@ class Pipeline:
             raise PipelineError(f"HTCondor refused {graph}: {(result.stdout + result.stderr).strip()}")
         typer.echo(f"DAGMan job {found.group(1)}")
         return {"scheduler": "htcondor", "jobs": [found.group(1)], "log": f"{graph}.dagman.log"}
+
+
+@contextlib.contextmanager
+def _locked(file: Path, message: str) -> Iterator[None]:
+    """Hold the lock *file*, which is free again when its process ends, or refuse with *message*."""
+    import fcntl
+
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PipelineError(message) from None
+        except OSError as error:  # a file system without locks must not stop the jobs
+            logger.warning("%s could not be locked: %s", file, error)
+        yield
 
 
 def _on(cluster: str) -> list[str]:
