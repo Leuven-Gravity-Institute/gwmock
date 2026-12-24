@@ -27,6 +27,7 @@ def run_command(
             "'merge:NETWORK[:K/N]' or 'seal'.",
         ),
     ] = None,
+    submitted: Annotated[bool, typer.Option("--submitted", hidden=True)] = False,
 ) -> None:
     """Run a whole data challenge from one configuration file.
 
@@ -41,6 +42,7 @@ def run_command(
         local: Run the stages on this machine whatever the 'batch' section says.
         dry_run: Write and show the jobs only.
         task: The one task to run.
+        submitted: Whether a submitted job runs the task, as the written scripts say.
     """
     from gwmock.cli.pipeline import Pipeline, PipelineError
 
@@ -49,7 +51,7 @@ def run_command(
     try:
         pipeline = Pipeline(config)
         if task is not None:
-            pipeline.run_task(task)
+            (pipeline.run_task if submitted else pipeline.run_by_hand)(task)
         elif dry_run:
             pipeline.show(local=local)
         elif local or pipeline.scheduler is None:

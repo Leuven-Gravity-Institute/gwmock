@@ -233,11 +233,22 @@ def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
         ({"directory": "new", "archive": "new/withheld.tar"}, "outside the release directory"),
         ({"dir": "x"}, "dir"),
         ({"archive": ""}, "must be a path"),
+        ({"archive": "SHA256SUMS"}, "cannot be named 'SHA256SUMS'"),
+        ({"archive": "kept/one"}, "cannot be named 'one'"),
+        ({"archive": "pipeline/withheld.tar"}, "which the seal clears up"),
+        ({"directory": "."}, "outside the release directory"),
+        ({"directory": "metadata/release"}, "overlaps"),
+        ({"directory": "output/one"}, "overlaps"),
+        ({"directory": "sealed"}, "not merged strain, such as SHA256SUMS"),
+        ({"directory": "folders"}, "not merged strain, such as empty"),
     ],
 )
 def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal, message):
     Path("used").mkdir()
     Path("used/notes.txt").write_text("mine")
+    Path("folders/empty").mkdir(parents=True)
+    Path("sealed").mkdir()
+    Path("sealed/SHA256SUMS").touch()
     challenge["seal"] = seal
     _write(challenge)
     assert message in _run(code=1).replace("\n", " ")
@@ -395,12 +406,40 @@ def test_jobs_submitted_before_a_refused_one_are_cancelled(challenge, programs):
     _write(_with_batch(challenge, "slurm"))
     assert "were cancelled" in _run(code=1)
     assert _calls(programs, "scancel") == ["scancel 101 102 103 104"]
-    assert not Path("pipeline/submission.json").exists()
+
+    # Slurm may need a moment to end them; until then they can still write.
+    (programs / "refuse").unlink()
+    (programs / "running").write_text("103\n")
+    assert "have not ended: 103" in _run(code=1)
+    (programs / "running").unlink()
+    _run()
+    assert json.loads(Path("pipeline/submission.json").read_text())["jobs"][0] == "106"
+
+
+def test_jobs_that_could_not_be_cancelled_are_not_submitted_again(challenge, programs):
+    (programs / "refuse").write_text("generate-two-burst")
+    (programs / "scancel").write_text("#!/bin/bash\necho no answer >&2; exit 1\n")
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run(code=1).split())
+    assert "could not be cancelled: no answer. Cancel them with 'scancel 101 102 103 104'" in message
+    (programs / "refuse").unlink()
+    (programs / "running").write_text("101\n102\n")
+    assert "have not ended: 101, 102" in _run(code=1)
+    assert len(_calls(programs, "sbatch")) == 5
+
+
+def test_a_task_is_not_run_by_hand_while_jobs_are_running(challenge, programs):
+    path = _write(_with_batch(challenge, "slurm"))
+    _run()
+    _done(Pipeline(path), "sample")
+    (programs / "running").write_text("102\n")
+    assert "have not ended: 102" in _run("--task", "generate:one-burst:1/3", code=1)
+    assert not Path("output").exists()
 
 
 def _graph(file: Path) -> tuple[dict[str, tuple[str, str]], dict[str, set[str]]]:
     """Each node's submit file and task number, and the nodes it waits for."""
-    text = file.read_text()
+    text = re.sub(r"\bjob\d+-", "", file.read_text())  # which keeps the nodes' names apart
     numbers = dict(re.findall(r'^VARS (\S+) part="(\d+)"$', text, re.M))
     nodes = {node: (Path(script).stem, numbers[node]) for node, script in re.findall(r"^JOB (\S+) (\S+)$", text, re.M)}
     waits: dict[str, set[str]] = {node: set() for node in nodes}
@@ -442,6 +481,21 @@ def test_the_htcondor_graph_has_every_task_waiting_for_the_ones_it_needs(challen
     assert not {"sample", "generate-one-burst-2"} & set(nodes)
     assert waits["merge-one-1"] == {"generate-one-noise", "generate-one-burst-1", "generate-one-burst-3"}
     assert waits["generate-one-burst-1"] == set()
+
+
+def test_names_that_look_alike_are_different_nodes(challenge, programs):
+    """HTCondor takes no dot in a node's name, and a split job's nodes end in a number as a stream's name can."""
+    burst = challenge["sources"]["burst"]
+    challenge["sources"].update({"x.y": burst, "x_y": burst, "x-dot-y": burst, "burst-1": burst})
+    challenge["networks"]["one"]["sources"] = ["burst", "x.y", "x_y", "x-dot-y", "burst-1"]
+    config = _with_batch(challenge, "htcondor")
+    config["sources"]["burst"] = {**burst, "batch": {"chunks": {"enabled": True, "n-chunks": 3}}}
+    path = _write(config)
+    _run("--dry-run")
+    text = Path("pipeline/dry-run/pipeline.dag").read_text()
+    nodes = re.findall(r"^JOB (\S+) ", text, re.M)
+    assert len(nodes) == len(set(nodes)) == sum(len(job.indices) for job in Pipeline(path).jobs.values())
+    assert not any("." in node for node in nodes)
 
 
 def test_a_scheduler_that_refuses_the_user_is_reported_before_anything_is_submitted(challenge, programs):

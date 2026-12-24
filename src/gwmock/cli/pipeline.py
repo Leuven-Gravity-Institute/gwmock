@@ -253,7 +253,7 @@ class Pipeline:
 
     def _check_seal(self) -> None:
         """Refuse now what the seal would refuse after days of computing."""
-        from gwmock.cli.seal import refuse_guessable_seeds
+        from gwmock.cli.seal import DEFAULT_SUMS_NAME, refuse_guessable_seeds
 
         if self.seal is None or not self.left(self.jobs[SEAL]):
             return
@@ -269,14 +269,30 @@ class Pipeline:
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
             raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
+        if archive.is_relative_to(self.directory):
+            raise PipelineError(f"The archive {archive} must be outside {self.directory}, which the seal clears up.")
+        # It is published beside the data in the end.
+        if archive.name in {DEFAULT_SUMS_NAME, *self.strains} or re.search(r"[\n\r\\]", archive.name):
+            raise PipelineError(f"The archive cannot be named {archive.name!r}. Give another 'archive' under 'seal'.")
+        for own in self._own_paths():
+            if release.is_relative_to(own) or own.is_relative_to(release):
+                raise PipelineError(
+                    f"The release directory {release} overlaps {own}, which is not published. Give another "
+                    "'directory' under 'seal'."
+                )
         unexpected = self._unexpected_in_release(release)
         if unexpected:
             raise PipelineError(
-                f"{release} holds files that are not merged strain, such as {unexpected[0]}. Empty it, or give "
+                f"{release} holds what is not merged strain, such as {unexpected[0]}. Empty it, or give "
                 "another 'directory' under 'seal'."
             )
 
     # ----- tasks
+
+    def run_by_hand(self, task: str) -> None:
+        """Run one task that no submitted job runs."""
+        self._refuse_running_jobs()
+        self.run_task(task)
 
     def run_task(self, task: str) -> None:
         """Run one task and leave its marker; one that has finished is not run again."""
@@ -284,7 +300,7 @@ class Pipeline:
         if self._state() is None:
             self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
         self._check_state()
-        # One lock for each task: a task given by hand and the submitted job for it would write the same files.
+        # Two processes with one task would write the same files.
         lock = self.directory / "locks" / self._marker(task).stem
         with _locked(lock, f"{task} is running already, here or in a job."):
             self._run_alone(task, job, index)
@@ -401,8 +417,19 @@ class Pipeline:
 
     def _release_paths(self) -> tuple[Path, Path]:
         assert self.seal is not None  # noqa: S101 - called for a file with a 'seal' section
-        release, archive = (self.working_directory / path for path in self.seal)
+        release, archive = ((self.working_directory / path).resolve() for path in self.seal)
         return release, archive
+
+    def _metadata(self) -> list[Path]:
+        """The directories with the records of all streams."""
+        return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
+
+    def _own_paths(self) -> list[Path]:
+        """What the pipeline reads and writes, none of which may be in the release directory or hold it."""
+        outputs = [config.globals.output_directory or "output" for config in self.streams.values()]
+        outputs += [strain.directory for strain in self.strains.values()]
+        own = [self.config, self.directory, *self._metadata(), *(self.working_directory / path for path in outputs)]
+        return [path.resolve() for path in own]
 
     def _merged_files(self) -> dict[str, Path]:
         """Each merged frame by its name in the release directory."""
@@ -415,15 +442,18 @@ class Pipeline:
         }
 
     def _unexpected_in_release(self, release: Path) -> list[str]:
-        """The files in the release directory that a seal that was stopped has not put there."""
-        from gwmock.cli.seal import DEFAULT_SUMS_NAME
-
-        found = [path for path in release.rglob("*") if path.is_symlink() or not path.is_dir()]
+        """What is in the release directory that a seal that was stopped has not put there."""
+        found = list(release.rglob("*"))
         if not found:
             return []
         merged = {} if self.left_before_seal() else self._merged_files()
-        names = (path.relative_to(release).as_posix() for path in found)
-        return sorted(name for name in names if name not in merged and name != DEFAULT_SUMS_NAME)
+        folders = {parent.as_posix() for name in merged for parent in Path(name).parents}
+        return sorted(
+            name
+            for path in found
+            if (name := path.relative_to(release).as_posix())
+            not in (folders if path.is_dir() and not path.is_symlink() else merged)
+        )
 
     def left_before_seal(self) -> bool:
         """Whether a stage before the seal has work left."""
@@ -441,9 +471,8 @@ class Pipeline:
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
-        metadata = {self._metadata_directory(config).parent.parent for config in self.streams.values()}
         result = seal_release(
-            release, [self.config, *sorted(metadata), withheld / "strain-records", self.directory / "events"], archive
+            release, [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"], archive
         )
         shutil.rmtree(withheld)
         typer.echo(
@@ -580,7 +609,7 @@ class Pipeline:
                     f"Jobs submitted before have not ended. Wait for them, or cancel them with 'condor_rm "
                     f"{submission['jobs'][0]}'. If HTCondor no longer has them, delete {self._submission_file}."
                 )
-        self._submission_file.unlink()
+        self._submission_file.unlink(missing_ok=True)
 
     def _write_scripts(self, directory: Path) -> dict[str, Path]:
         """Write what is submitted for every job that is left, and HTCondor's graph of them."""
@@ -616,7 +645,7 @@ class Pipeline:
         return [
             f"cd {shlex.quote(str(Path.cwd()))} || exit 1",
             *(job.batch.extra_lines or []),
-            f"exec {program} run {shlex.quote(str(self.config))} --task {task}",
+            f"exec {program} run {shlex.quote(str(self.config))} --task {task} --submitted",
         ]
 
     def _job_name(self, job: Job) -> str:
@@ -627,7 +656,7 @@ class Pipeline:
         assert job.batch is not None  # noqa: S101
         options = {**job.batch.resources, **(job.batch.submit or {})}
         limit = re.search(r"%\d+$", str(options.pop("array", "")))
-        log = "%x-%a" if job.count is not None else "%x"
+        log = "%x+%a" if job.count is not None else "%x"  # no name holds a '+', so no two jobs share a log
         lines = [
             "#!/bin/bash",
             f"#SBATCH --job-name={self._job_name(job)}",
@@ -649,7 +678,7 @@ class Pipeline:
         # Before the user's own lines, which may change the arguments.
         wrapper.write_text("\n".join(["#!/bin/bash", 'part="$1"', *self._script(job, "${part}")]) + "\n")
         wrapper.chmod(0o755)
-        log = f"{self._job_name(job)}-$(part)" if job.count is not None else self._job_name(job)
+        log = f"{self._job_name(job)}+$(part)" if job.count is not None else self._job_name(job)
         settings = {**job.batch.resources, **(job.batch.submit or {})}
         lines = [
             "universe = vanilla",
@@ -669,8 +698,11 @@ class Pipeline:
     def _dag(self, scripts: Mapping[str, Path]) -> Iterator[str]:
         """The lines of HTCondor's graph. One node for each task: a node's failure ends the rest of its cluster."""
 
+        numbers = {name: number for number, name in enumerate(self.jobs, start=1)}
+
         def nodes(job: Job) -> list[str]:
-            name = job.name.replace(".", "-dot-")  # which HTCondor does not take in a node's name
+            # HTCondor takes no '.' in a node's name. The job's number keeps names apart that then look alike.
+            name = f"job{numbers[job.name]}-{job.name.replace('.', '_')}"
             return [f"{name}-{index}" for index in self.left(job)] if job.count is not None else [name]
 
         for name, script in scripts.items():
@@ -684,8 +716,12 @@ class Pipeline:
                 yield f"PARENT {' '.join(needed)} CHILD {' '.join(nodes(self.jobs[name]))}"
 
     def _submit_slurm(self, scripts: Mapping[str, Path]) -> dict[str, Any]:
-        """Submit the jobs in order; when one is refused, cancel those submitted before it."""
+        """Submit the jobs in order; when one is refused, cancel those submitted before it.
+
+        Each is noted down as soon as Slurm has it, so that the next command finds it whatever happens here.
+        """
         submitted: dict[str, str] = {}
+        submission: dict[str, Any] = {}
         cluster = self._slurm_cluster()
         for name, script in scripts.items():
             needed = [submitted[need] for need in self.jobs[name].needs if need in submitted]
@@ -696,15 +732,28 @@ class Pipeline:
                 if result.returncode:
                     raise PipelineError(f"Slurm refused {script}: {result.stderr.strip()}")
             except PipelineError as error:
-                if submitted:
-                    self._command("scancel", *_on(cluster), *submitted.values())
-                    raise PipelineError(f"{error}\nThe jobs submitted before it were cancelled.") from error
-                raise
+                if not submitted:
+                    raise
+                command = ["scancel", *_on(cluster), *submitted.values()]
+                try:
+                    cancelled = self._command(*command)
+                    problem = cancelled.stderr.strip() or "it failed" if cancelled.returncode else ""
+                except PipelineError as failure:
+                    problem = str(failure)
+                outcome = (
+                    f"The jobs submitted before it could not be cancelled: {problem}. Cancel them with "
+                    f"'{' '.join(command)}'."
+                    if problem
+                    else "The jobs submitted before it were cancelled."
+                )
+                raise PipelineError(f"{error}\n{outcome}") from error
             # The cluster follows where it is not the default one, which the environment can choose as well.
             submitted[name], _, reported = result.stdout.strip().partition(";")
             cluster = reported or cluster
+            submission = {"scheduler": "slurm", "jobs": list(submitted.values()), "cluster": cluster}
+            _write(self._submission_file, submission)
             typer.echo(f"{name}: job {submitted[name]}")
-        return {"scheduler": "slurm", "jobs": list(submitted.values()), "cluster": cluster}
+        return submission
 
     def _submit_condor(self, directory: Path) -> dict[str, Any]:
         """Submit the graph, which HTCondor's DAGMan then works through."""
