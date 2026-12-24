@@ -455,6 +455,16 @@ def test_a_channel_variable_that_streams_need_not_share_is_refused(challenge, va
     assert not Path("output").exists()
 
 
+@pytest.mark.parametrize("channel", ["{{ detectors }}:{{ component | lower }}", ["H1:{{ component | lower }}"]])
+def test_a_filter_in_a_channel_is_refused(challenge, channel):
+    """The noise job failed on it, and its retry on the files that the first attempt had left."""
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    _write(challenge)
+    assert "has a placeholder that is no variable's name" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
 @pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
 @pytest.mark.parametrize("listed", [False, True])
 def test_a_second_colon_in_a_noise_channel_is_refused(challenge, detectors, listed):

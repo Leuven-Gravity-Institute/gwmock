@@ -285,7 +285,9 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
         except UnknownTemplateVariableError as error:
             raise ValueError(f"{advice}: {error}") from None
         try:
-            expand_template_variables(channels, SimpleNamespace(**dict.fromkeys(_SHARED_VARIABLES, 0)))
+            filled = expand_template_variables(channels, SimpleNamespace(**dict.fromkeys(_SHARED_VARIABLES, 0)))
+            if "{{" in str(filled):  # a filter, as in '{{ component | lower }}', which gwmock does not have
+                raise UnknownTemplateVariableError("it has a placeholder that is no variable's name")
         except UnknownTemplateVariableError as error:
             raise ValueError(
                 f"'channel' under 'output' is {given!r}, but takes only variables that are the same in all streams "
