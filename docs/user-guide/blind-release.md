@@ -99,14 +99,14 @@ recognised by the digests in them, also under other file and channel names. A
 file of more than four channels, as many as a stream's file has, is refused
 unless the record of its merge is withheld.
 
-| Refused in the release directory                                                                                                                                                                    | Override                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| a file that describes the run: a configuration, a metadata record, a run log, a truth or output index, saved generator state, a private file, a checkpoint, a lock file, the resource-usage summary | `--allow-bookkeeping`     |
-| a file with the same bytes as a withheld one, or an archive written by `gwmock seal`                                                                                                                | `--allow-bookkeeping`     |
-| one stream's own output, or a merge without noise or without signal, by the digests in the withheld records                                                                                         | `--allow-stream-output`   |
-| a file whose contents cannot be checked: compressed or archived (gzip, zip, tar and others), or binary in a format other than HDF5, GWF, NumPy `.npy`, FITS, PNG, JPEG and PDF                      | `--allow-unchecked`       |
-| a text file over 16 MiB, too large to check for a configuration                                                                                                                                     | `--allow-large-text`      |
-| an HDF5 file that carries its run's record, or cannot be read to check for one                                                                                                                      | `--allow-embedded-record` |
+| Refused in the release directory                                                                                                                                                                                | Override                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| a file that describes the run: a configuration, a metadata record, a run log, a truth or output index, saved generator state, a private file, a checkpoint, a lock file, the resource-usage summary             | `--allow-bookkeeping`     |
+| a file with the same bytes as a withheld one, or an archive written by `gwmock seal`                                                                                                                            | `--allow-bookkeeping`     |
+| one stream's own output, or a merge without noise or without signal, by the digests in the withheld records                                                                                                     | `--allow-stream-output`   |
+| a file whose contents cannot be checked: a data file that cannot be read, compressed or archived (gzip, zip, tar and others), or binary in a format other than HDF5, GWF, NumPy `.npy`, FITS, PNG, JPEG and PDF | `--allow-unchecked`       |
+| a text file over 16 MiB, too large to check for a configuration                                                                                                                                                 | `--allow-large-text`      |
+| an HDF5 file that carries its run's record, or cannot be read to check for one                                                                                                                                  | `--allow-embedded-record` |
 
 Some layouts are refused whatever the options:
 

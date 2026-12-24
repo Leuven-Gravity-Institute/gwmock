@@ -14,6 +14,7 @@ import functools
 import itertools
 import json
 import logging
+import os
 import re
 import tarfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -67,22 +68,38 @@ _DATA_FORMATS = {
 
 _READ_CHUNK = 1 << 20
 
+#: How far before its end a GWF file of version 8 gives its length in bytes.
+_GWF_END = 28
+
 #: The endings of the frame files a truth index lists.
 _FRAME_SUFFIXES = (".gwf", ".hdf5", ".h5")
 
 
-@functools.cache
-def _log_line() -> re.Pattern[str]:
-    """A line of gwmock's own log: a level, with the logger's name or the gwmock module and line that wrote it.
+_LEVEL = r"\b(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b"
+_LOG_LEVEL = re.compile(_LEVEL)
+_LOG_NAME = re.compile(rf"\bgwmock {_LEVEL}|{_LEVEL}\s+gwmock:")
 
-    Of the modules, only ``simulate``, ``merge`` and those with a name of several words, which other programs hardly
-    have; any program can have a ``config.py``.
+
+@functools.cache
+def _log_module() -> re.Pattern[str]:
+    """The gwmock module and line that wrote a line of gwmock's log.
+
+    Only ``simulate``, ``merge`` and modules with a name of several words, which other programs hardly have; any
+    program can have a ``config.py``.
     """
     package = Path(__file__).parents[1]
     stems = {path.stem for path in package.rglob("*.py")}
     modules = "|".join(sorted({stem for stem in stems if "_" in stem.strip("_")} | {"simulate", "merge"}))
-    level = r"\b(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b"
-    return re.compile(rf"{level}.*\b(?:{modules})\.py:\d+|\bgwmock {level}|{level}\s+gwmock:")
+    return re.compile(rf"\b(?:{modules})\.py:\d+")
+
+
+def _is_log(text: str) -> bool:
+    """Whether a text has a line of gwmock's own log: a level, with the logger's name or the module that wrote it."""
+    if _LOG_NAME.search(text):
+        return True
+    module = _log_module()
+    # The module is looked for once in a line, after the first level: a pattern of both takes the square of its length.
+    return any((level := _LOG_LEVEL.search(line)) and module.search(line, level.end()) for line in text.split("\n"))
 
 
 def is_hdf5(path: Path) -> bool:
@@ -119,6 +136,21 @@ def _data_format(path: Path) -> tuple[bool, str | None]:
     with path.open("rb") as handle:
         head = handle.read(16)
     return next(((True, suffix) for magic, suffix in _DATA_FORMATS.items() if head.startswith(magic)), (False, None))
+
+
+def _is_cut_off(path: Path) -> bool:
+    """Whether a GWF file is shorter or longer than it says at its end, as after a full disk.
+
+    The frame library does not report such a file: it ends the process. Only version 8 of the format is known here,
+    the one gwmock and its frame library write.
+    """
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        if handle.read(6)[5:] != b"\x08" or size < _GWF_END:
+            return False
+        handle.seek(-_GWF_END, os.SEEK_END)
+        end = handle.read(8)
+    return size not in (int.from_bytes(end, "little"), int.from_bytes(end, "big"))
 
 
 def read_text(path: Path) -> str | None:
@@ -215,7 +247,7 @@ def described_run_reason(path: Path) -> str | None:
     text = read_text(path)
     if text is None:
         return None
-    if _log_line().search(text):
+    if _is_log(text):
         return "a gwmock run log, which can name events and their times"
     kinds = (
         (_is_record, "a gwmock metadata record, which holds the configuration and the seeds"),
@@ -251,8 +283,8 @@ def container_reason(path: Path, salt_member: str) -> tuple[str, bool] | None:
 
 def _withheld_documents(paths: Iterable[Path]) -> Iterator[tuple[Path, dict[Any, Any]]]:
     for path in paths:
-        text = read_text(path)
-        document = None if text is None else parse_document(text)
+        # Whatever its size: one that is left out here has its seeds and its streams unchecked.
+        document = parse_document(path.read_text(encoding="utf-8")) if is_text(path) else None
         if isinstance(document, dict):
             yield path, document
 
@@ -264,7 +296,10 @@ _NOT_NOISE = {"glitches", "detectors", "seed", "low_frequency_cutoff", "high_fre
 def _contents(record: Mapping[Any, Any]) -> set[str]:
     """What a record's data hold: some of ``noise``, ``glitches`` and ``signal``; empty if it does not say."""
     if isinstance(sources := record.get("source_files"), dict):
-        held = [_contents(source) if isinstance(source, dict) else set() for source in sources.values()]
+        held = [
+            _held_by(source, str(name), _contents(source)) if isinstance(source, dict) else set()
+            for name, source in sources.items()
+        ]
         # A source that does not say what it holds could be anything, so the sum is unknown too.
         return set().union(*held) if held and all(held) else set()
     config = record.get("config")
@@ -283,6 +318,25 @@ def _contents(record: Mapping[Any, Any]) -> set[str]:
     return contents
 
 
+def _output_kinds(record: Mapping[Any, Any]) -> dict[str, str]:
+    """The kind of each output a run's record lists, by its file name."""
+    outputs = record.get("outputs")
+    return {
+        Path(str(output.get("path"))).name: str(output.get("kind"))
+        for output in (outputs if isinstance(outputs, list) else ())
+        if isinstance(output, dict)
+    }
+
+
+def _held_by(record: Mapping[Any, Any], name: str, contents: set[str]) -> set[str]:
+    """What one file of a record holds, of all the *contents* the record speaks of.
+
+    A run lists its signal and its noise apart, so one of its files has less than the run.
+    """
+    kind = _output_kinds(record).get(Path(name).name, "")
+    return {"signal": contents & {"signal"}, "noise": contents - {"signal"}}.get(kind, contents)
+
+
 def _strain_digests(record: Mapping[Any, Any]) -> Iterator[tuple[str, set[str]]]:
     """The digests of the strain files a record lists, and what each file holds.
 
@@ -290,20 +344,13 @@ def _strain_digests(record: Mapping[Any, Any]) -> Iterator[tuple[str, set[str]]]
     may well publish.
     """
     contents = _contents(record)
-    outputs = record.get("outputs")
-    kinds = {
-        Path(str(output.get("path"))).name: str(output.get("kind"))
-        for output in (outputs if isinstance(outputs, list) else ())
-        if isinstance(output, dict)
-    }
+    kinds = _output_kinds(record)
     for key in ("file_hashes", "content_hashes"):
         hashes = record.get(key)
         for name, digest in hashes.items() if isinstance(hashes, dict) else ():
-            kind = kinds.get(Path(str(name)).name, "")
-            if kind.startswith("duty-cycle"):
+            if kinds.get(Path(str(name)).name, "").startswith("duty-cycle"):
                 continue
-            held = {"signal": contents & {"signal"}, "noise": contents - {"signal"}}.get(kind, contents)
-            if held:
+            if held := _held_by(record, str(name), contents):
                 yield str(digest), held
 
 
@@ -340,8 +387,9 @@ class WithheldRun:
             self._add_streams(document)
             # The seeds of a record are those of its configuration, derived ones included; they are read only
             # when no configuration is withheld to read them from.
-            if not configured and isinstance(document.get("config"), dict):
-                self._check_seeds(path.name, document["config"])
+            for record in () if configured else _records(document):
+                if isinstance(record.get("config"), dict):
+                    self._check_seeds(path.name, record["config"])
 
     def _add_streams(self, document: Mapping[Any, Any]) -> None:
         for record in _records(document):
@@ -367,16 +415,18 @@ class WithheldRun:
                 # The value is not shown: the message may end up in a log.
                 self.guessable.append(f"{name}: '{where}' has {value.bit_length()} bits, fewer than {needed}")
 
-    def stream_reason(self, path: Path, sha256: str) -> str | None:
-        """Say why a file is one stream's own output, or return None."""
+    def stream_reason(self, path: Path, sha256: str) -> tuple[str, bool] | None:
+        """Say why a file is or may be one stream's own output, and whether that is because it cannot be read."""
         if not self.streams or f"sha256:{sha256}" in self.complete:
             return None
         # The contents too: a frame written again, or copied through another tool, has other bytes.
         items = self._items(path)
-        digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(items))
+        digests = itertools.chain([f"sha256:{sha256}"], self._content_digests(items or []))
         contents = next((self.streams[digest] for digest in digests if digest in self.streams), None)
         if contents is not None:
-            return f"a stream's own output ({contents} alone); the strain minus it leaves the rest"
+            return f"a stream's own output ({contents} alone); the strain minus it leaves the rest", False
+        if items is None:
+            return "a data file that cannot be read, so it is not known whether it is a stream's own output", True
         if len(items) > MOST_CHANNELS and len(items) in map(len, self.channels):
             from gwmock.cli.utils.hash import hash_content_items
 
@@ -384,11 +434,11 @@ class WithheldRun:
                 return (
                     f"a file of {len(items)} channels, as a stream's output has, too many to tell whether it is one with "
                     "its channels renamed; withhold the record of its merge if it is a merged file"
-                )
+                ), False
         return None
 
-    def _items(self, path: Path) -> list[Any]:
-        """The channels of a data file, or nothing when it holds none that can be read."""
+    def _items(self, path: Path) -> list[Any] | None:
+        """The channels of a data file, nothing for a file of another kind, or None for one that cannot be read."""
         from gwmock._optional import MissingExtraError
         from gwmock.cli.utils.hash import read_content_items
 
@@ -396,13 +446,15 @@ class WithheldRun:
         _, suffix = _data_format(path)
         if suffix is None:
             return []
+        if suffix == ".gwf" and _is_cut_off(path):
+            return None
         try:
             return list(read_content_items(path, suffix) or [])
         except MissingExtraError:
             raise
         except Exception as error:
             logger.debug("Could not read %s: %s", path, error)
-            return []
+            return None
 
     def _content_digests(self, items: list[Any]) -> Iterator[str]:
         """The digests of the data, under their own channel names and under those of the streams' files."""

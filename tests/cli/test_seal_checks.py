@@ -9,6 +9,7 @@ import json
 import lzma
 import shutil
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -241,6 +242,19 @@ class TestStreamOutputs:
             with pytest.raises(SealError, match=f"{held} alone"):
                 run.seal()
 
+    @pytest.mark.parametrize(("stream", "held"), [("noise", "noise"), ("bbh", "signal")])
+    def test_a_merge_of_one_kind_of_a_run_that_writes_both_is_refused(self, run, stream, held):
+        """The run's record speaks of signal and noise; the file that was merged has one of them."""
+        both = _record({**_NOISE, **_BBH}, (run.streams["noise"], "noise"), (run.streams["bbh"], "signal"))
+        run.records["noise"] = run.records["bbh"] = both
+        merged = _strain(run.root / "output" / "half.hdf5", 20.0)
+        run.merge("half", merged, stream)
+        shutil.copy(merged, run.release)
+        with pytest.raises(SealError, match=rf"half\.hdf5: a stream's own output \({held} alone\)"):
+            run.seal()
+        run.merge("half", merged, "noise", "bbh")
+        assert "half.hdf5" in run.seal().public_files
+
     def test_the_times_without_data_are_published(self, run):
         segments = run.release / "E1-SEGMENTS.txt"
         segments.write_text("0 1000 1100\n")
@@ -278,6 +292,13 @@ class TestDescriptionsOfTheRun:
         (run.release / "readme").write_text(log)
         with pytest.raises(SealError, match="readme: a gwmock run log"):
             run.seal()
+
+    def test_a_long_line_of_levels_does_not_take_the_square_of_its_length(self, run):
+        """400,000 levels in one line: a second here, hours when each starts a scan of the rest of the line."""
+        (run.release / "readme").write_text("INFO " * 400_000)
+        started = time.perf_counter()
+        assert "readme" in run.seal().public_files
+        assert time.perf_counter() - started < 30
 
     @pytest.mark.parametrize(
         ("wrap", "reason"),
@@ -318,8 +339,8 @@ class TestDescriptionsOfTheRun:
         assert "notes" in run.seal().public_files
 
     def test_a_copy_of_a_withheld_file_is_refused(self, run):
-        (run.metadata / "state.bin").write_bytes(b"\x93NUMPY state")
-        (run.release / "data.bin").write_bytes(b"\x93NUMPY state")
+        (run.metadata / "state.bin").write_bytes(b"%PDF-1.7 state")
+        (run.release / "data.bin").write_bytes(b"%PDF-1.7 state")
         with pytest.raises(SealError, match=r"data\.bin: the same bytes as the withheld metadata/state\.bin"):
             run.seal()
         assert "data.bin" in run.seal(allow_bookkeeping=True).public_files
@@ -363,10 +384,36 @@ class TestDescriptionsOfTheRun:
             run.seal()
         assert "part.dat" in run.seal(allow_unchecked=True).public_files
 
-    @pytest.mark.parametrize("head", [b"\x89PNG\r\n\x1a\n", b"%PDF-1.7\n", b"\xff\xd8\xff\xe0", b"\x93NUMPY"])
-    def test_figures_and_arrays_are_published(self, run, head):
+    @pytest.mark.parametrize("head", [b"\x89PNG\r\n\x1a\n", b"%PDF-1.7\n", b"\xff\xd8\xff\xe0"])
+    def test_figures_are_published(self, run, head):
         (run.release / "part.dat").write_bytes(head + b"\x00\xff")
         assert "part.dat" in run.seal().public_files
+
+    @pytest.mark.parametrize("values", [np.arange(5.0), np.zeros(0)])
+    def test_arrays_are_published(self, run, values):
+        np.save(run.release / "curve.npy", values)
+        assert "curve.npy" in run.seal().public_files
+
+    @pytest.mark.parametrize("head", [b"\x93NUMPY", b"\x89HDF\r\n\x1a\n"])
+    def test_a_data_file_that_cannot_be_read_is_refused(self, run, head):
+        (run.release / "part.dat").write_bytes(head + b"\x00\xff" * 40)
+        with pytest.raises(SealError, match=r"part\.dat: a data file that cannot be read"):
+            run.seal(allow_embedded_record=True)
+        assert "part.dat" in run.seal(allow_embedded_record=True, allow_unchecked=True).public_files
+
+    @pytest.mark.requires_gwpy
+    @pytest.mark.parametrize("kept", [1.0, 0.9, 0.1])
+    def test_a_frame_file_that_was_cut_off_is_refused(self, run, kept):
+        """The frame library ends the process on such a file, without a word on which file it was."""
+        series = pytest.importorskip("gwpy.timeseries").TimeSeries(np.arange(4096.0), t0=100, dt=0.25, name="E1:X")
+        file = run.release / "E-A-100-1024.gwf"
+        series.write(file)
+        file.write_bytes(file.read_bytes()[: int(kept * file.stat().st_size)])
+        if kept == 1:
+            assert file.name in run.seal().public_files
+            return
+        with pytest.raises(SealError, match=r"E-A-100-1024\.gwf: a data file that cannot be read"):
+            run.seal()
 
     def test_a_file_of_zeros_is_no_archive(self, run):
         (run.release / "blank.dat").write_bytes(bytes(2048))
@@ -402,6 +449,21 @@ class TestSeeds:
         (run.metadata / "noise.metadata.json").write_text(json.dumps(record))
         with pytest.raises(SealError, match=r"noise\.metadata\.json: .*seed' has 11 bits"):
             seal_release(run.release, [run.metadata], run.root / "withheld.tar")
+
+    def test_the_records_inside_a_merged_record_are_checked(self, run):
+        guessable = {"noise": {"arguments": {"psd-file": "x", "seed": 1103}}}
+        run.records["noise"] = _record(guessable, (run.streams["noise"], "noise"))
+        run.merge("strain", run.root / "output" / "strain.hdf5", "noise", "bbh")
+        only = run.metadata / "strain.metadata.yaml"
+        with pytest.raises(SealError, match=r"strain\.metadata\.yaml: .*seed' has 11 bits"):
+            seal_release(run.release, [only], run.root / "withheld.tar")
+
+    def test_a_withheld_file_is_checked_whatever_its_size(self, run, monkeypatch):
+        run.configure(seed=7)
+        monkeypatch.setattr("gwmock.cli.seal_checks.SCAN_LIMIT_BYTES", 10)
+        monkeypatch.setattr("gwmock.cli.seal.unchecked_text_reason", lambda _: None)
+        with pytest.raises(SealError, match=r"mdc\.yaml: 'seed' has 3 bits"):
+            run.seal()
 
     @pytest.mark.parametrize("draw", [0, 2**62 - 1])
     def test_every_seed_drawn_as_advised_is_accepted(self, run, draw, monkeypatch, capsys):
