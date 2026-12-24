@@ -69,10 +69,15 @@ wait for jobs on another cluster.
 
 HTCondor needs a working directory without spaces, quotes or `$` in its path.
 
+The `channel` under `output` needs the detector before the colon, as in
+`{{ detectors }}:STRAIN`, or the streams could not be merged. This is checked
+before the first job.
+
 The jobs use the gwmock that submitted them, so its environment must be in a
 directory the compute nodes can read. You need `extra_lines` only for other
-set-up, such as loading modules. If these lines activate an environment with a
-gwmock of its own, the jobs use that one.
+set-up, such as loading modules. If these lines bring another gwmock than the
+node had before them, such as that of an environment they activate, the jobs use
+that one.
 
 ### Sealing a blind release
 
@@ -93,6 +98,8 @@ The settings are checked before the first job. Refused are:
 
 - a master seed that can be guessed
 - a network without noise, whose strain would show its signals
+- an archive inside the release directory or the other way round, and one named
+  like a network or the checksum file
 - names of merged files or networks that the seal does not take
 - a release directory that is not empty, and an archive that exists already
 - a release directory or an archive that cannot be written, or that overlaps
@@ -110,8 +117,10 @@ finished stream again, delete its marker, frames and records.
 
 Every job takes its events from these lists, so all networks and parts hold the
 same ones, whatever processors the nodes have. Each job also draws the events
-itself and stops if they differ from the list by more than rounding, which means
-that the catalogue or a package changed after the sampling.
+itself and stops if they differ from the list, which means that the catalogue or
+a package changed after the sampling. Differences of up to a part in $10^9$ of a
+parameter's largest value count as rounding: up to 1 s for a GPS time. They do
+not reach the data, which use the numbers in the list.
 
 ### Compute nodes without a network connection
 

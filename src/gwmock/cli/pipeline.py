@@ -139,6 +139,8 @@ class Pipeline:
         Raises:
             ValueError: If the file is invalid, or its stages cannot be run as it says.
         """
+        from gwmock.cli.merge_networks import check_channel_names
+
         self.config = config.resolve()
         self.streams, self.strains = load_network_strain(self.config)
         loaded = load_streams_and_components(self.config)
@@ -152,6 +154,8 @@ class Pipeline:
         self.digest = hashlib.sha256(
             json.dumps(_without_batch(self._raw), sort_keys=True, default=str).encode()
         ).hexdigest()
+        for network, strain in self.strains.items():
+            check_channel_names(network, strain, self.streams)
         self.jobs = {job.name: job for job in self._plan()}
         self.scheduler = self._scheduler()
 
@@ -698,16 +702,22 @@ class Pipeline:
     def _script(self, job: Job, index: str) -> list[str]:
         """The lines that run a task, whose number is the shell expression *index*."""
         assert job.batch is not None  # noqa: S101 - a file without 'batch' runs here
-        # The user's own set-up says which gwmock to use; where it finds none, it is the one running now.
         beside = Path(sys.executable).with_name("gwmock")
-        found = beside.exists()
-        program = shlex.quote(str(beside)) if found and not job.batch.extra_lines else "gwmock"
-        fallback = [f'export PATH="$PATH":{shlex.quote(str(beside.parent))}'] if found and job.batch.extra_lines else []
+        program = shlex.quote(str(beside)) if beside.exists() else "gwmock"
+        set_up = list(job.batch.extra_lines or [])
+        if set_up and beside.exists():
+            # The one running now, unless the user's lines bring another; one that the node had before them is neither.
+            set_up = [
+                'gwmock_before="$(command -v gwmock || true)"',
+                *set_up,
+                'gwmock_now="$(command -v gwmock || true)"',
+                f'if [ -z "$gwmock_now" ] || [ "$gwmock_now" = "$gwmock_before" ]; then gwmock_now={program}; fi',
+            ]
+            program = '"$gwmock_now"'
         task = f'"{job.task(index)}"' if job.count is not None else shlex.quote(job.task(1))
         return [
             f"cd {shlex.quote(str(Path.cwd()))} || exit 1",
-            *(job.batch.extra_lines or []),
-            *fallback,
+            *set_up,
             f"exec {program} run {shlex.quote(str(self.config))} --task {task} --submitted",
         ]
 

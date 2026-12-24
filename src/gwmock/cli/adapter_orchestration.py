@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -179,7 +180,8 @@ def digest_events(events: Iterable[Mapping[str, Any]]) -> str:
 #: The sampled list that the runs inside ``using_events`` take their events from.
 _SAMPLED_EVENTS: ContextVar[Sequence[Mapping[str, Any]] | None] = ContextVar("sampled_events", default=None)
 
-# Processors round the last digit of a sine or a logarithm differently; anything larger is another population.
+# Processors round a sine or a logarithm differently, by less than a part in 1e12 where it was measured. The limit is
+# relative to a parameter's largest value (1 s for a GPS time). What it lets through is replaced by the sampled numbers.
 _ROUNDING = 1e-9
 
 
@@ -207,7 +209,8 @@ def _as_sampled(drawn: Sequence[Mapping[str, Any]], sampled: Sequence[Mapping[st
 
     def same(key: str, one: Any, other: Any) -> bool:
         if not (isinstance(one, float) and isinstance(other, float)):
-            return bool(one == other)
+            # As they are written: 9 and 9.0 are equal, but give the events another digest.
+            return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
         return (math.isnan(one) and math.isnan(other)) or math.isclose(
             one, other, rel_tol=_ROUNDING, abs_tol=_ROUNDING * scale.get(key, 0.0)
         )
@@ -2486,7 +2489,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             first = str(channel_raw[0])
             channel_str = first.split(":", 1)[1] if ":" in first else first
-        elif len(noise_detectors) == 1 and ":" in str(channel_raw):
+        elif len(noise_detectors) == 1 and noise_detectors[0] in str(channel_raw).partition(":")[0]:
             # `{{ detectors }}:STRAIN` over a one-element detector list expands to a string rather
             # than a one-element list, and the string already carries a prefix, the detector's name
             # or one built from it such as `ET1_SITE:STRAIN`. Adding another would name the channel
