@@ -1200,6 +1200,15 @@ def _stop(*_, **__):
     raise KeyboardInterrupt
 
 
+def _until_the_seal(path):
+    """Run all other tasks, and return the arguments of a command that has nothing left to do."""
+    pipeline = Pipeline(path)
+    for job in pipeline.jobs.values():
+        for index in [] if job.stage == "seal" else pipeline.left(job):
+            pipeline.run_task(job.task(index))
+    return ("--dry-run",)
+
+
 def test_an_archive_name_that_a_stopped_seal_took_is_used(challenge, monkeypatch):
     import gwmock.cli.pipeline as pipeline_module
 
@@ -1356,18 +1365,75 @@ def test_only_the_records_of_this_run_are_sealed(challenge, monkeypatch):
     for link in ("index.yaml", "orchestration-0.metadata.json"):
         Path("metadata/one/burst").mkdir(parents=True, exist_ok=True)
         Path("metadata/one/burst", link).symlink_to(elsewhere.absolute())
-    (other := Path("metadata/another-challenge/bbh/orchestration-0.metadata.json")).parent.mkdir(parents=True)
-    other.write_text("{}")
+    _run(*_until_the_seal(path))
+    for other in ("another/bbh/orchestration-0", "one/burst/another-99", "one/burst/another/orchestration-0"):
+        (record := Path("metadata", f"{other}.metadata.json")).parent.mkdir(parents=True, exist_ok=True)
+        own = json.loads(Path("metadata/one/burst/orchestration-0.metadata.json").read_text())
+        record.write_text(json.dumps(own | {"outputs": [], "output_files": ["ghost.hdf5"]}))
+    Path("metadata/one/burst/index.yaml").write_text("another: another-99.metadata.json")
     _run()
     assert len(list(Path("metadata").rglob("*.interrupted-1"))) >= 2
     with tarfile.open("withheld.tar") as tar:
         names = set(tar.getnames())
-    records = {file.as_posix() for file in Path("metadata/one").rglob("*.metadata.json")}
-    assert records <= names
-    assert not [name for name in names if "interrupted" in name or "another" in name]
+        index = yaml.safe_load(tar.extractfile("metadata/one/burst/index.yaml").read())
+    assert {name for name in names if name.endswith(".metadata.json")} == {
+        f"metadata/{network}/{stream}/orchestration-{batch}.metadata.json"
+        for network in ("one", "two")
+        for stream in ("burst", "noise")
+        for batch in (0, 1)
+    }
+    assert set(index) == {file.name for file in Path("output/one/burst").glob("*.hdf5")}
+    assert not [name for name in names if "interrupted" in name or "another" in name or name.endswith(".lock")]
 
 
-def test_a_record_put_there_after_a_stop_is_not_taken_for_the_streams_own(challenge, monkeypatch):
+@pytest.mark.parametrize("link", ["records/one", "records", None])
+def test_records_are_sealed_wherever_their_directory_is(challenge, link):
+    challenge["seal"] = {}
+    challenge["globals"]["metadata-directory"] = "records"
+    _with_batch(challenge, "slurm")
+    _write(challenge)
+    if link:
+        Path("real").mkdir()
+        Path(link).parent.mkdir(exist_ok=True)
+        Path(link).symlink_to(Path("real").absolute())
+    _run("--local")
+    with tarfile.open("withheld.tar") as tar:
+        names = {name for name in tar.getnames() if name.endswith(".metadata.json")}
+    files = [Path(folder, name) for folder, _, found in os.walk("records", followlinks=True) for name in found]
+    assert names == {file.as_posix() for file in files if file.name.endswith(".metadata.json")}
+    assert any("/parts/" in name for name in names)
+    assert any(name.startswith("records/one/noise/") for name in names)
+
+
+def test_a_record_that_changed_is_not_sealed(challenge):
+    challenge["seal"] = {}
+    path = _write(challenge)
+    _run(*_until_the_seal(path))
+    record = Path("metadata/one/burst/orchestration-0.metadata.json")
+    before = record.read_text()
+    record.write_text(Path("metadata/two/burst/orchestration-0.metadata.json").read_text())
+    assert "is not the record that stream 'one-burst' wrote" in " ".join(_run(code=1).split())
+    assert not Path("withheld.tar").exists()
+    record.write_text(before)
+    _run()
+
+
+def test_a_merge_that_is_refused_keeps_the_frames_it_would_replace(challenge):
+    path = _write(challenge)
+    _run()
+    for directory in ("output/one/burst", "metadata/one/burst"):
+        shutil.rmtree(directory)
+    Pipeline(path)._marker("generate:one-burst").unlink()
+    _run("--task", "generate:one-burst")
+    before = {file: file.read_bytes() for file in _files("output/one/strain")}
+    source = min(Path("output/one/burst").glob("*.hdf5"))
+    source.write_bytes(source.read_bytes() + b"x")
+    _run("--task", "merge:one", code=1)
+    assert {file: file.read_bytes() for file in _files("output/one/strain")} == before
+
+
+@pytest.mark.parametrize("where", ["beside", "unwritten", "link"])
+def test_a_record_put_there_after_a_stop_is_not_taken_for_the_streams_own(challenge, monkeypatch, where):
     from gwmock.cli import simulate_utils
 
     path = _write(challenge)
@@ -1378,10 +1444,15 @@ def test_a_record_put_there_after_a_stop_is_not_taken_for_the_streams_own(challe
         with pytest.raises(KeyboardInterrupt):
             Pipeline(path).run_task("generate:one-burst")
     own = Path("metadata/one/burst/orchestration-0.metadata.json")
-    foreign = own.with_name("orchestration-99.metadata.json")
-    foreign.write_text(json.dumps(json.loads(own.read_text()) | {"output_files": ["ghost.hdf5"]}))
+    # The second batch's record is noted, but the task was stopped before it wrote that.
+    foreign = own.with_name(f"orchestration-{99 if where == 'beside' else 1}.metadata.json")
+    file = Path("elsewhere.json").absolute() if where == "link" else foreign
+    file.write_text(json.dumps(json.loads(own.read_text()) | {"output_files": ["ghost.hdf5"]}))
+    if where == "link":
+        foreign.symlink_to(file)
     _run()
-    assert not foreign.exists()
+    assert foreign.exists() == (where != "beside")
+    assert not foreign.is_symlink()
     assert "ghost.hdf5" in foreign.with_name(f"{foreign.name}.interrupted-1").read_text()
     assert set(yaml.safe_load(own.with_name("index.yaml").read_text())) == {
         file.name for file in Path("output/one/burst").glob("*.hdf5")

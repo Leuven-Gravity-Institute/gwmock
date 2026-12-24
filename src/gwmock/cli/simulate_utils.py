@@ -847,6 +847,8 @@ def update_metadata_index(
         else:
             index = {}
 
+        # A batch written again may have other files than whatever had its record's name before
+        index = {name: record for name, record in index.items() if record != metadata_file_name}
         # Add entries for all output files
         for output_file in output_files:
             index[output_file.name] = metadata_file_name

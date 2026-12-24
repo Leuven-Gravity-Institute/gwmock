@@ -571,7 +571,10 @@ class Pipeline:
             _write(begun, {"task": task, "files": {}})
         else:
             noted = self._files_in(begun)
-            restore_indexes(self._metadata_directory(config), is_own=lambda file: self._name(file) in noted)
+            restore_indexes(
+                self._metadata_directory(config),
+                is_own=lambda file: self._name(file) in noted and not file.is_symlink(),
+            )
 
         usage = self.directory / "usage" / begun.name
         usage.parent.mkdir(exist_ok=True)
@@ -703,19 +706,43 @@ class Pipeline:
         """The directories with the records of all streams."""
         return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
 
-    def _is_own_record(self, file: Path) -> bool:
-        """Whether a file belongs in the archive.
+    def _stage_records(self, directory: Path) -> list[Path]:
+        """Put the records of all streams in *directory*, and nothing else that may be beside them.
 
-        Another run may keep its records below the same directory, and what was moved aside may be of one too.
+        Returns:
+            The directories to withhold, laid out like those with the records of all streams.
         """
-        streams = [self._metadata_directory(config) for config in self.streams.values()]
-        if file.is_relative_to(self.directory):  # the event lists, and the records of the merged frames
-            return True
-        return any(
-            file.is_relative_to(stream)
-            and not any(re.search(r"\.interrupted-\d+$", part) for part in file.relative_to(stream).parts)
-            for stream in streams
-        )
+        from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, restore_indexes
+        from gwmock.cli.utils.metadata import STATE_FILE_INFIX
+
+        for job in self.jobs.values():
+            if job.stage != GENERATE:
+                continue
+            given = self._metadata_directory(self.streams[job.subject])
+            staged = directory / given.relative_to(given.parent.parent.parent)
+            notes = [self._files_in(self._marker(job.task(index))) for index in job.indices]
+            for name, digest in (item for note in notes for item in note.items()):
+                record = self.directory / name
+                if not record.name.endswith(".metadata.json"):
+                    continue
+                if digest is None or _digest(record) != digest:
+                    raise PipelineError(
+                        f"{record.resolve()} is not the record that stream '{job.subject}' wrote. Put that back, or "
+                        "generate the stream again."
+                    )
+                target = staged / os.path.relpath(record.parent.resolve(), given.resolve())
+                _link(record, target / record.name)
+                text = record.read_text(encoding="utf-8")
+                for state in record.parent.glob(f"{glob.escape(record.stem)}{STATE_FILE_INFIX}*.npy"):
+                    if f'"{state.name}"' in text:
+                        _link(state, target / state.name)
+            if not staged.is_dir():
+                raise PipelineError(f"There is no note of the records of stream '{job.subject}'. Generate it again.")
+        for records in {record.parent for record in directory.rglob("*.metadata.json")}:
+            restore_indexes(records, is_own=lambda _: True)
+            for lock in records.glob(f"*{INDEX_LOCK_SUFFIX}"):
+                lock.unlink()
+        return sorted(directory.iterdir())
 
     def _own_paths(self) -> list[Path]:
         """What the pipeline reads and writes, which what the seal writes must stay clear of."""
@@ -780,6 +807,7 @@ class Pipeline:
         for file in release.glob(".*"):
             if _UNFINISHED_SUMS.fullmatch(file.name):
                 file.unlink()
+        records = self._stage_records(withheld / "records")
         aside = next(
             path
             for number in itertools.count(1)
@@ -793,10 +821,9 @@ class Pipeline:
         _write(self._begun(SEAL), {"task": SEAL})
         result = seal_release(
             release,
-            [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"],
+            [self.config, *records, withheld / "strain-records", self.directory / "events"],
             staged,
             overwrite=True,  # only the checksum file of a seal that was stopped: another was refused above
-            withhold_if=self._is_own_record,
         )
         _put_in_place(staged, archive)
         shutil.rmtree(withheld)

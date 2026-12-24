@@ -151,18 +151,18 @@ def _merge_network(
         raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
     missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
     unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
-    if before_writing is not None:
-        frames = {*targets, *unwritten}
-        records = {frame.with_suffix(".metadata.yaml") for frame in frames}
-        private = {private_metadata_path(record) for record in records} if options["split_metadata"] else set()
-        temporary = {temporary_output(frame) for frame in frames} | {temporary_record(record) for record in records}
-        before_writing(frames | records | private | temporary)
     sources = {
         source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
     }
     typer.echo(f"Network {name}: checking the streams' files...")
     # All of them before anything is written, so a file that is refused leaves no half-merged network.
     _check_hashes([path for path, _ in sorted(sources)], [str(record) for _, record in sorted(sources)])
+    if before_writing is not None:
+        frames = {*targets, *unwritten}
+        records = {frame.with_suffix(".metadata.yaml") for frame in frames}
+        private = {private_metadata_path(record) for record in records} if options["split_metadata"] else set()
+        temporary = {temporary_output(frame) for frame in frames} | {temporary_record(record) for record in records}
+        before_writing(frames | records | private | temporary)
     for stream, frames_to_add in missing.items():
         if frames_to_add:
             write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
