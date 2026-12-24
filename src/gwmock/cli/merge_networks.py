@@ -120,6 +120,16 @@ def _merge_network(
     from gwmock.cli.utils.metadata import private_metadata_path
 
     targets, splits = _targets(name, strain, streams, segments, events)
+    # Those of the other shares too, whose jobs would find a missing file only after this one has written.
+    parts = {whole: sources for split in splits.values() for whole, (_, sources) in split.frames.items()}
+    paths = {path for frame in targets.values() for path, _ in frame.sources}
+    paths |= {path for whole, sources in parts.items() if not whole.is_file() for path, _ in sources}
+    absent = sorted(str(path) for path in paths - set(parts) if not path.is_file())
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} file(s) of network '{name}' are missing though their records are there, such as "
+            f"{absent[0]}. Nothing was merged for this network."
+        )
     targets = {target: frame for target, frame in targets.items() if float(frame.t0) in chosen}
     written = {path for target in targets for path in (target, target.with_suffix(".metadata.yaml"))}
     if options["split_metadata"]:
@@ -164,6 +174,8 @@ def _targets(
     events: Mapping[str, str],
 ) -> tuple[dict[Path, _Frame], dict[str, SplitStream]]:
     """Every merged file of a network with the frame it holds, and the streams that were run in parts."""
+    from gwmock.cli.utils.streams import section_detectors
+
     outputs = {}
     splits: dict[str, SplitStream] = {}
     for stream in strain.streams:
@@ -172,6 +184,15 @@ def _targets(
             splits[stream] = split
     masked = [stream for stream in strain.streams if streams[stream].orchestration.duty_cycle is not None]
     frames = _frames(name, outputs, segments, masked=masked)
+    found = {frame.detector for frame in frames}
+    for stream in strain.streams:
+        configured = {detector for names in section_detectors(streams[stream]).values() for detector in names}
+        # By their number: a channel can call a detector by another name.
+        if len(found) < len(configured):
+            raise ValueError(
+                f"The records of network '{name}' name only {', '.join(sorted(found))} of its detectors "
+                f"{', '.join(sorted(configured))}. Nothing was merged for this network."
+            )
     directory = Path(streams[strain.streams[0]].globals.working_directory or ".") / strain.directory
     targets = {directory / _rendered(strain, frame)[0]: frame for frame in frames}
     # Of every frame, not of this share's only: two jobs would otherwise write one file each after the other.
