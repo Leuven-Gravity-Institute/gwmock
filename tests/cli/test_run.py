@@ -441,6 +441,20 @@ def test_streams_with_different_channels_are_refused(challenge, channel, detecto
     assert not Path("output").exists()
 
 
+@pytest.mark.parametrize("variable", ["minimum_frequency", "_source_type", "waveform_model", "_population_seed"])
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_channel_variable_that_streams_need_not_share_is_refused(challenge, variable, listed):
+    """The noise wrote H1:RAW_5.0 and the bursts H1:RAW_10.0, which the merge refused after all jobs."""
+    channel = f"{{{{ detectors }}}}:RAW_{{{{ {variable} }}}}"
+    challenge["output"]["arguments"]["channel"] = [channel.replace("{{ detectors }}", "H1")] if listed else channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    _write(challenge)
+    output = " ".join(_run(code=1).split())
+    assert "takes only variables that are the same in all streams" in output
+    assert f"'{variable}' not found" in output
+    assert not Path("output").exists()
+
+
 @pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
 @pytest.mark.parametrize("listed", [False, True])
 def test_a_second_colon_in_a_noise_channel_is_refused(challenge, detectors, listed):

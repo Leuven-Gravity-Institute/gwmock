@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 _STATE_VECTOR = "duty-cycle"
 _SEPARATOR = ":"
 
+#: The template variables that have the same value in all streams of a network, which those of a section need not have.
+_SHARED_VARIABLES = ("detectors", "start_time", "duration", "sampling_frequency", "counter")
+
 
 @dataclass
 class _Frame:
@@ -271,8 +274,8 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
             continue
         values = SimpleNamespace(detectors=detectors, start_time=start_time, duration=duration)
         given = settings.output.arguments.get("channel")
-        # What follows the colon may be known only in the run; it names no file.
-        before = [str(channel).partition(_SEPARATOR) for channel in (given if isinstance(given, list) else [given])]
+        channels = given if isinstance(given, list) else [given]
+        before = [str(channel).partition(_SEPARATOR) for channel in channels]
         advice = (
             f"'channel' under 'output' is {given!r}, but needs the detector before the colon, as in "
             "'{{ detectors }}:STRAIN', or a list with one such name for each detector, in their order"
@@ -281,6 +284,13 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
             names = [expand_template_variables(name, values) for name, _, _ in before]
         except UnknownTemplateVariableError as error:
             raise ValueError(f"{advice}: {error}") from None
+        try:
+            expand_template_variables(channels, SimpleNamespace(**dict.fromkeys(_SHARED_VARIABLES, 0)))
+        except UnknownTemplateVariableError as error:
+            raise ValueError(
+                f"'channel' under 'output' is {given!r}, but takes only variables that are the same in all streams "
+                f"({', '.join(_SHARED_VARIABLES)}): {error}"
+            ) from None
         if not isinstance(given, list) and isinstance(names[0], list):
             names = names[0]
         names = [str(name) for name in names]
