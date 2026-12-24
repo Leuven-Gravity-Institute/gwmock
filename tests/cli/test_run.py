@@ -1208,7 +1208,9 @@ def test_an_archive_name_that_a_stopped_seal_took_is_used(challenge, monkeypatch
     replace = os.replace
     with monkeypatch.context() as patch:
         patch.setattr(
-            pipeline_module.os, "replace", lambda a, b: _stop() if Path(b).name == "withheld.tar" else replace(a, b)
+            pipeline_module.os,
+            "replace",
+            lambda a, b: _stop() if Path(b) == Path("withheld.tar").resolve() else replace(a, b),
         )
         with pytest.raises(KeyboardInterrupt):
             Pipeline(Path("mdc.yaml")).run_here()
