@@ -1109,6 +1109,90 @@ def test_a_seal_stopped_once_it_had_finished_leaves_later_archives_alone(challen
     assert Path("withheld.tar").read_text() == "of another challenge"
 
 
+def test_merges_split_otherwise_before_a_stream_was_generated_again_do_not_count(challenge):
+    _with_batch(challenge, "slurm")
+    challenge["sources"]["burst"]["batch"] = {}
+    path = _write(challenge)
+    _run("--local")
+    Path("output/one/burst").rename("earlier-frames")
+    Path("metadata/one/burst").rename("earlier-records")
+    Path("release").rename("earlier-release")
+    Path("withheld.tar").rename("earlier.tar")
+    Pipeline(path)._marker("generate:one-burst").unlink()
+    chunks = challenge["batch"]["stages"]["merge"]["chunks"]
+    chunks["n-chunks"] = 1
+    _write(challenge)
+    _run("--task", "generate:one-burst")
+    chunks["n-chunks"] = 2
+    pipeline = Pipeline(_write(challenge))
+    assert {name: pipeline.left(job) for name, job in pipeline.jobs.items() if pipeline.left(job)} == {
+        "merge-one": [1, 2],
+        "seal": [1],
+    }
+
+
+def test_a_release_is_offered_for_publication_only_once_it_will_not_be_made_again(challenge, monkeypatch, capsys):
+    challenge["seal"] = {}
+    path = _write(challenge)
+    finish = Pipeline._finish
+
+    def stop(self, task):
+        if task == "seal":
+            raise KeyboardInterrupt
+        finish(self, task)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Pipeline, "_finish", stop)
+        with pytest.raises(KeyboardInterrupt):
+            Pipeline(path).run_here()
+    assert Path("withheld.tar").exists()
+    assert "Publish" not in capsys.readouterr().out
+    assert "Publish" in _run()
+
+
+def test_the_files_of_a_pipeline_have_names_that_every_system_takes(challenge):
+    _with_batch(challenge, "slurm")
+    _write(challenge)
+    _run("--local")
+    names = [path.name for path in Path("pipeline").rglob("*")]
+    assert "generate=one-burst=1-of-3.json" in names
+    assert not [name for name in names if set(name) & set('<>:"|?*\\')]
+
+
+def test_glitch_data_is_fetched_at_the_sampling_frequency_of_the_run(challenge, monkeypatch):
+    """A model may refuse another, below twice its highest frequency for example."""
+    import gwmock.noise.adapter as noise_adapter
+
+    asked = []
+
+    class Model:
+        def generate_waveform(self, sampling_frequency, *, rng):
+            asked.append(sampling_frequency)
+
+    challenge["networks"]["one"]["glitches"] = {"models": [_BLIP]}
+    pipeline = Pipeline(_write(challenge))
+    monkeypatch.setattr(noise_adapter, "normalize_glitch_models", lambda _: [Model()])
+    pipeline._sample()
+    assert asked == [256.0]
+
+
+@pytest.mark.parametrize("delays", [True, False])
+def test_the_ephemeris_tables_are_there_before_the_jobs_start(challenge, monkeypatch, delays):
+    from gwmock_signal.projection import solar_system
+
+    asked = []
+    monkeypatch.setattr(solar_system, "resolve_table", asked.append)
+    if not delays:
+        challenge["sources"]["burst"]["signal"]["effects"] = {
+            "roemer-delay": False,
+            "einstein-delay": False,
+            "shapiro-delay": False,
+        }
+    Pipeline(_write(challenge))._sample()
+    tables = {solar_system.DEFAULT_EARTH_EPHEMERIS, solar_system.DEFAULT_SUN_EPHEMERIS}
+    assert set(asked) == (tables if delays else set())
+
+
 def test_a_configuration_can_be_named_like_a_metadata_file(challenge):
     Path("metadata-challenge.yaml").write_text(yaml.safe_dump(challenge))
     result = CliRunner().invoke(app, ["run", "metadata-challenge.yaml"])

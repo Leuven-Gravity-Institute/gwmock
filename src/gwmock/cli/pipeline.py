@@ -45,6 +45,8 @@ _STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
 _STAGES_KEY = "stages"
 _SCHEDULERS = ("slurm", "htcondor")
 _SUBMIT_TIMEOUT = 300
+#: The arguments that name the tables of the Earth and the Sun for the delays, with those used unless others are given.
+_EPHEMERIS_TABLES = {"earth_ephemeris": "earth00-40-DE405.dat.gz", "sun_ephemeris": "sun00-40-DE405.dat.gz"}
 #: How a job's settings name its Slurm cluster, where one login serves several.
 _CLUSTER_KEYS = ("cluster", "clusters")
 #: What HTCondor's log says when DAGMan, which watches over the jobs, has ended or was removed.
@@ -239,8 +241,8 @@ class Pipeline:
     # ----- what has been done
 
     def _marker(self, task: str) -> Path:
-        # One file name for each task: neither ':' nor '/' is in the name of a stream or network.
-        return self.directory / "done" / f"{task.replace('/', '-of-')}.json"
+        # One file name for each task, also on Windows, which takes no ':': the name of a stream or network has no '='.
+        return self.directory / "done" / f"{task.replace(':', '=').replace('/', '-of-')}.json"
 
     def left(self, job: Job) -> list[int]:
         """The tasks of a job that have not finished, or that ran before something they need was started again."""
@@ -253,8 +255,11 @@ class Pipeline:
         """Remove the markers of all jobs that need *job*, whose results are about to change."""
         for other in self.jobs.values():
             if job.name in other.needs and job.stage != SAMPLE:
-                for index in other.indices:
-                    self._marker(other.task(index)).unlink(missing_ok=True)
+                # Also those of another number of parts, which would count again once that number is set again.
+                whole = self._marker(other.stage if other.subject is None else f"{other.stage}:{other.subject}")
+                for marker in list(whole.parent.glob("*.json")):
+                    if marker == whole or marker.name.startswith(f"{whole.stem}="):
+                        marker.unlink(missing_ok=True)
                 self._forget_what_needs(other)
 
     def _begun(self, task: str) -> Path:
@@ -403,6 +408,7 @@ class Pipeline:
         logger.info("Running %s", task)
         self._forget_what_needs(job)
         part = None if job.count is None else f"{index}/{job.count}"
+        report = None
         if job.stage == SAMPLE:
             self._sample()
         elif job.stage == GENERATE:
@@ -410,8 +416,10 @@ class Pipeline:
         elif job.stage == MERGE:
             self._merge(str(job.subject), part)
         else:
-            self._seal()
+            report = self._seal()
         self._finish(task)
+        if report is not None:
+            typer.echo(report)  # only now: a seal without its marker is made again, with another checksum
 
     def _find(self, task: str) -> tuple[Job, int]:
         for job in self.jobs.values():
@@ -444,7 +452,10 @@ class Pipeline:
 
     def _sample(self) -> None:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
+        from gwmock_signal.projection.solar_system import resolve_table
+
         from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events, plain_value
+        from gwmock.cli.utils.streams import segment_timing
         from gwmock.noise.adapter import fetch_glitch_data
 
         (self.directory / "events").mkdir(parents=True, exist_ok=True)  # the seal takes it, also without a source
@@ -468,8 +479,13 @@ class Pipeline:
                 logger.info("%s: %d events", component.name, len(events))
             noise = config.orchestration.noise
             if noise is not None and noise.arguments.get("glitches"):
-                fetch_glitch_data(noise.arguments["glitches"])
+                fetch_glitch_data(noise.arguments["glitches"], float(segment_timing(config)["sampling_frequency"]))
                 logger.info("%s: the glitch data is ready.", component.name)
+            signal = config.orchestration.signal
+            if signal is not None and signal.effects.to_projection_effects().solar_system:
+                for name, table in _EPHEMERIS_TABLES.items():
+                    resolve_table((signal.arguments or {}).get(name) or table)
+                logger.info("%s: the ephemeris tables are ready.", component.name)
 
     def _files_of(self, config: Config) -> Iterator[Path]:
         """What is in the directories that a stream, or a part of one, writes to."""
@@ -586,8 +602,12 @@ class Pipeline:
         """Whether a stage before the seal has work left."""
         return any(self.left(job) for job in self.jobs.values() if job.stage != SEAL)
 
-    def _seal(self) -> None:
-        """Put the merged frames in the release directory and everything that explains them in the archive."""
+    def _seal(self) -> str:
+        """Put the merged frames in the release directory and everything that explains them in the archive.
+
+        Returns:
+            What to tell the user once the seal is marked as finished.
+        """
         from gwmock.cli.seal import seal_release
 
         self._check_seal()
@@ -611,7 +631,7 @@ class Pipeline:
                 self._begun(SEAL).unlink()  # an archive put there later is not this one's
             raise
         shutil.rmtree(withheld)
-        typer.echo(
+        return (
             f"Sealed {len(result.withheld_files)} withheld file(s) into {result.archive} (SHA-256 "
             f"{result.archive_sha256}).\nPublish {release}, which holds {len(result.public_files)} frames and "
             f"{result.sums_file.name}. Keep {result.archive.name} back until the reveal."

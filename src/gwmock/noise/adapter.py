@@ -223,10 +223,6 @@ def _glitch_population_cache_directory() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "gwmock" / "noise_glitches"
 
 
-#: Any rate serves the waveform that makes a glitch model fetch its data.
-_FETCH_SAMPLING_FREQUENCY = 4096.0
-
-
 def _resolve_glitch_file_urls(glitches: list[Any] | None) -> list[Any] | None:
     """Download URL-valued glitch file references to a local cache.
 
@@ -271,11 +267,16 @@ def _resolve_glitch_file_urls(glitches: list[Any] | None) -> list[Any] | None:
     return resolved
 
 
-def fetch_glitch_data(glitches: list[Any]) -> None:
-    """Download the data that glitch models take their waveforms from, so that later runs find it in the cache."""
+def fetch_glitch_data(glitches: list[Any], sampling_frequency: float) -> None:
+    """Download the data that glitch models take their waveforms from, so that later runs find it in the cache.
+
+    Args:
+        glitches: The raw glitch-model configuration entries.
+        sampling_frequency: The run's own, since a model may refuse another.
+    """
     for model in normalize_glitch_models(_resolve_glitch_file_urls(glitches) or []):
         # A model fetches its data with its first waveform, which is dropped here.
-        model.generate_waveform(_FETCH_SAMPLING_FREQUENCY, rng=np.random.default_rng(0))
+        model.generate_waveform(sampling_frequency, rng=np.random.default_rng(0))
 
 
 def _build_components(

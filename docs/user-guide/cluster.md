@@ -14,12 +14,12 @@ gwmock run mdc.yaml --dry-run # show the jobs, and write their scripts
 gwmock run mdc.yaml
 ```
 
-| Stage      | Jobs                                   | What it does                                                                                   |
-| ---------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `sample`   | one                                    | Draws the events of every source once, and downloads catalogues and glitch data into the cache |
-| `generate` | one per stream, split as `chunks` says | Generates the frames, after checking that the events are the sampled ones                      |
-| `merge`    | one per network                        | Adds up the parts, then the network's streams, after checking every file against its record    |
-| `seal`     | one, with a `seal` section             | Fills the release directory and writes the archive to withhold                                 |
+| Stage      | Jobs                                   | What it does                                                                                 |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `sample`   | one                                    | Draws the events of every source once, and downloads catalogues, glitch data and ephemerides |
+| `generate` | one per stream, split as `chunks` says | Generates the frames, after checking that the events are the sampled ones                    |
+| `merge`    | one per network                        | Adds up the parts, then the network's streams, after checking every file against its record  |
+| `seal`     | one, with a `seal` section             | Fills the release directory and writes the archive to withhold                               |
 
 With a `batch` section, the stages are submitted together as jobs that wait for
 the ones they need: Slurm jobs with dependencies, or an HTCondor DAG. Without
@@ -141,9 +141,14 @@ gwmock run mdc.yaml
 Let the task finish first: a job that finds its task running already fails, and
 the jobs that need it do not start.
 
+That stage downloads what the jobs need: catalogues, glitch data and the
+ephemeris tables of the [projection effects](configuration.md).
+
 Every node must see the working directory and your home directory, where the
-caches are. If you set `XDG_CACHE_HOME` to keep them elsewhere, set it in the
-jobs as well, with `extra_lines`.
+caches are. To keep them elsewhere, set `XDG_CACHE_HOME` to a directory that the
+login node and all compute nodes share, and set it in the jobs as well, with
+`extra_lines`. The same holds for `GWMOCK_SIGNAL_CACHE_DIR`, if you set it for
+the ephemeris tables.
 
 ## Overview
 
