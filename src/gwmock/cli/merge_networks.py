@@ -213,7 +213,7 @@ def merged_files(name: str, strain: NetworkStrain, streams: Mapping[str, Config]
 
 def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> list[str]:
     """The names of a network's merged files in the first segment, before any stream has been run."""
-    from gwmock.cli.utils.streams import section_detectors, segment_timing
+    from gwmock.cli.utils.streams import segment_timing
 
     config = streams[strain.streams[0]]
     timing = segment_timing(config)
@@ -222,8 +222,28 @@ def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> 
     )
     return [
         _rendered(strain, SimpleNamespace(detector=detector, t0=t0, duration=duration))[0]
-        for detector in sorted({name for names in section_detectors(config).values() for name in names})
+        for detector in _channel_detectors(config, t0, duration)
     ]
+
+
+def _channel_detectors(config: Config, start_time: float, duration: float) -> list[str]:
+    """What a stream's channels call its detectors, which is what the merge names its files after."""
+    from gwmock.cli.utils.streams import section_detectors
+    from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
+
+    found: set[str] = set()
+    for section, detectors in section_detectors(config).items():
+        settings = getattr(config.orchestration, section, None)
+        if section == "duty_cycle" or settings is None:
+            continue
+        values = SimpleNamespace(detectors=detectors, start_time=start_time, duration=duration)
+        try:
+            channels = expand_template_variables(settings.output.arguments.get("channel") or "", values)
+        except UnknownTemplateVariableError:
+            channels = ""  # known only in the run, so the detectors' own names are all there is
+        names = {str(channel) for channel in ([channels] if isinstance(channels, str) else channels)}
+        found |= {name.partition(_SEPARATOR)[0] for name in names if _SEPARATOR in name} or set(detectors)
+    return sorted(found)
 
 
 def _rendered(strain: NetworkStrain, frame: _Frame | SimpleNamespace) -> tuple[str, str]:

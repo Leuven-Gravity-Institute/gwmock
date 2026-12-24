@@ -301,6 +301,16 @@ class Pipeline:
             refuse_file_names(f"{network}/{name}" for name in first_merged_names(strain, self.streams))
         refuse_guessable_seeds([self.config])
         release, archive = self._release_paths()
+        if DEFAULT_SUMS_NAME in self.strains:
+            raise PipelineError(f"A network cannot be named {DEFAULT_SUMS_NAME!r}, the name of the checksum file.")
+        for key, path in (("directory", release), ("archive", archive)):
+            # The directory it will be made in, or the release directory itself where it is there already.
+            nearest = path if path == release and path.exists() else next(p for p in path.parents if p.exists())
+            if not nearest.is_dir() or not os.access(nearest, os.W_OK | os.X_OK):
+                raise PipelineError(
+                    f"The '{key}' under 'seal', {path}, cannot be written: {nearest} is not a directory you can write "
+                    "to. Give another."
+                )
         if archive.exists():
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):

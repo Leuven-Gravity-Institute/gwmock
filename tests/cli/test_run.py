@@ -256,6 +256,10 @@ def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
         ({"directory": "output/one"}, "overlaps"),
         ({"directory": "sealed"}, "not merged strain, such as SHA256SUMS"),
         ({"directory": "folders"}, "not merged strain, such as empty"),
+        ({"directory": "used/notes.txt"}, "notes.txt is not a directory you can write to"),
+        ({"directory": "used/notes.txt/release"}, "notes.txt is not a directory you can write to"),
+        ({"archive": "used/notes.txt/withheld.tar"}, "notes.txt is not a directory you can write to"),
+        ({"directory": "locked/release"}, "locked is not a directory you can write to"),
     ],
 )
 def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal, message):
@@ -264,6 +268,7 @@ def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal
     Path("folders/empty").mkdir(parents=True)
     Path("sealed").mkdir()
     Path("sealed/SHA256SUMS").touch()
+    Path("locked").mkdir(mode=0o500)
     challenge["seal"] = seal
     _write(challenge)
     assert message in _run(code=1).replace("\n", " ")
@@ -286,6 +291,40 @@ def test_a_name_that_the_seal_refuses_is_refused_before_any_work(challenge, name
     del challenge["seal"]
     _write(challenge)
     _run("--dry-run")
+
+
+def test_a_network_named_as_the_checksum_file_is_not_sealed(challenge):
+    challenge["seal"] = {}
+    challenge["networks"]["SHA256SUMS"] = challenge["networks"].pop("one")
+    _write(challenge)
+    assert "cannot be named 'SHA256SUMS'" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("channel", ["{{ detectors }}.private.X:RAW", ["H1.private.X:RAW", "V1.private.X:RAW"]])
+def test_a_detector_name_in_the_channel_is_checked_for_the_seal(challenge, channel):
+    """The merged files are named after what the channels call the detectors."""
+    challenge["seal"] = {}
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    for network in challenge["networks"].values():
+        network["detectors"] = ["H1", "V1"]
+    _write(challenge)
+    assert "one/E-H1.private.X_STRAIN-1000000000-8.hdf5: it would be taken for" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
+def test_the_names_checked_for_the_seal_are_those_of_the_merged_files(challenge, detectors):
+    from gwmock.cli.merge_networks import first_merged_names
+
+    challenge["output"]["arguments"]["channel"] = "{{ detectors }}_SITE:RAW"
+    challenge["networks"]["one"]["detectors"] = detectors
+    pipeline = Pipeline(_write(challenge))
+    _run("--local")
+    for network, strain in pipeline.strains.items():
+        written = {path.name for path in Path(f"output/{network}/strain").glob("*-1000000000-*.hdf5")}
+        assert written == set(first_merged_names(strain, pipeline.streams)) != set()
 
 
 @pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
