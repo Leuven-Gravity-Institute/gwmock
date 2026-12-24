@@ -346,6 +346,42 @@ def test_only_what_has_not_finished_is_submitted_again(challenge, programs):
     assert "#SBATCH --array=2\n" in Path("pipeline/jobs/0002/generate-one-burst.submit").read_text()
 
 
+def test_jobs_on_another_cluster_of_the_site_are_found_and_cancelled_there(challenge, programs):
+    _with_batch(challenge, "slurm")["batch"]["submit"]["clusters"] = "far"
+    _write(challenge)
+    (programs / "refuse").write_text("generate-two-burst")
+    _run(code=1)
+    assert _calls(programs, "scancel") == ["scancel --clusters=far 101 102 103 104"]
+    (programs / "refuse").unlink()
+    _run()
+    (programs / "running").write_text("108\n")
+    assert "scancel --clusters=far 108" in _run(code=1).replace("\n", " ")
+    assert all(call.endswith("--clusters=far") for call in _calls(programs, "squeue"))
+
+
+def test_the_cluster_slurm_chose_is_asked_for_its_jobs(challenge, programs):
+    sbatch = programs / "sbatch"
+    sbatch.write_text(re.sub(r"echo (\$\(\(.*\)\))$", r'echo "\1;far"', sbatch.read_text(), flags=re.M))
+    _write(_with_batch(challenge, "slurm"))
+    _run()
+    assert "afterok:101 " in _calls(programs, "sbatch")[1]
+    (programs / "running").write_text("101\n")
+    assert "scancel --clusters=far 101" in _run(code=1).replace("\n", " ")
+
+
+@pytest.mark.parametrize(("shared", "burst"), [("near", "far"), (None, "far"), ("near,far", None)])
+def test_jobs_on_several_clusters_are_refused(challenge, programs, shared, burst):
+    _with_batch(challenge, "slurm")
+    if shared:
+        challenge["batch"]["submit"]["clusters"] = shared
+    if burst:
+        challenge["sources"]["burst"]["batch"]["submit"] = {"clusters": burst}
+    _write(challenge)
+    assert "one Slurm cluster" in _run(code=1).replace("\n", " ")
+    assert "one Slurm cluster" in _run("--dry-run", code=1).replace("\n", " ")
+    assert not _calls(programs, "sbatch")
+
+
 def test_a_limit_on_running_tasks_is_kept(challenge, programs):
     _with_batch(challenge, "slurm")["sources"]["burst"]["batch"]["submit"] = {"array": "1-3%2"}
     _write(challenge)

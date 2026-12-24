@@ -54,6 +54,10 @@ batch:
             submit: { time: '4:00:00' }
 ```
 
+Where one login serves several Slurm clusters, name one with `clusters` in the
+shared `submit` settings. All jobs must run on it, because Slurm jobs cannot
+wait for jobs on another cluster.
+
 Without `extra_lines`, the jobs use the gwmock that submitted them. With
 `extra_lines`, these lines set up the environment.
 

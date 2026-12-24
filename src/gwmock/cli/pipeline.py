@@ -43,6 +43,8 @@ _STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
 _STAGES_KEY = "stages"
 _SCHEDULERS = ("slurm", "htcondor")
 _SUBMIT_TIMEOUT = 300
+#: How a job's settings name its Slurm cluster, where one login serves several.
+_CLUSTER_KEYS = ("cluster", "clusters")
 #: What HTCondor's log says when DAGMan, which watches over the jobs, has ended or was removed.
 _DAGMAN_ENDED = re.compile(r"^(005|009) \(", re.MULTILINE)
 
@@ -528,7 +530,7 @@ class Pipeline:
     def _check_scheduler(self) -> None:
         """Ask the scheduler whether it takes jobs from this user, before anything is written."""
         if self.scheduler == "slurm":
-            self._slurm_jobs()
+            self._slurm_jobs(self._slurm_cluster())
             return
         if shutil.which("condor_ping") is None:
             return
@@ -539,9 +541,23 @@ class Pipeline:
                 f"Nothing was submitted. condor_ping says:\n{(result.stdout + result.stderr).strip()}"
             )
 
-    def _slurm_jobs(self) -> set[str]:
-        """The jobs of this user that Slurm has not finished with."""
-        result = self._command("squeue", "--me", "--noheader", "--format=%F")
+    def _slurm_cluster(self) -> str:
+        """The cluster the jobs name, where one login serves several; empty for the default one."""
+        named = set()
+        for job in self.jobs.values():
+            assert job.batch is not None  # noqa: S101 - a file without 'batch' runs here
+            options = {**job.batch.resources, **(job.batch.submit or {})}
+            named.add(next((str(options[key]) for key in _CLUSTER_KEYS if options.get(key)), ""))
+        if len(named) > 1 or any("," in name or name == "all" for name in named):
+            raise PipelineError(
+                "The jobs must all name one Slurm cluster, because a job cannot wait for one on another cluster. "
+                f"They name: {', '.join(sorted(name or '(none)' for name in named))}."
+            )
+        return named.pop()
+
+    def _slurm_jobs(self, cluster: str) -> set[str]:
+        """The jobs of this user on *cluster* that Slurm has not finished with."""
+        result = self._command("squeue", "--me", "--noheader", "--format=%F", *_on(cluster))
         if result.returncode:
             raise PipelineError(f"Slurm does not say which jobs are running: {result.stderr.strip()}")
         return set(result.stdout.split())
@@ -552,11 +568,11 @@ class Pipeline:
             return
         submission = json.loads(self._submission_file.read_text(encoding="utf-8"))
         if submission["scheduler"] == "slurm":
-            running = sorted(self._slurm_jobs() & set(submission["jobs"]))
+            running = sorted(self._slurm_jobs(submission["cluster"]) & set(submission["jobs"]))
             if running:
                 raise PipelineError(
                     f"Jobs submitted before have not ended: {', '.join(running)}. Wait for them, or cancel them with "
-                    f"'scancel {' '.join(running)}'."
+                    f"'{' '.join(['scancel', *_on(submission['cluster']), *running])}'."
                 )
         else:
             log = Path(submission["log"])
@@ -569,6 +585,8 @@ class Pipeline:
 
     def _write_scripts(self, directory: Path) -> dict[str, Path]:
         """Write what is submitted for every job that is left, and HTCondor's graph of them."""
+        if self.scheduler == "slurm":
+            self._slurm_cluster()  # refuses jobs that could not wait for one another
         scripts = {}
         for kind in ("output", "error", "log"):
             (directory / kind).mkdir(parents=True, exist_ok=True)
@@ -661,6 +679,7 @@ class Pipeline:
     def _submit_slurm(self, scripts: Mapping[str, Path]) -> dict[str, Any]:
         """Submit the jobs in order; when one is refused, cancel those submitted before it."""
         submitted: dict[str, str] = {}
+        cluster = self._slurm_cluster()
         for name, script in scripts.items():
             needed = [submitted[need] for need in self.jobs[name].needs if need in submitted]
             # A job whose dependency failed would otherwise wait in the queue for ever.
@@ -671,12 +690,14 @@ class Pipeline:
                     raise PipelineError(f"Slurm refused {script}: {result.stderr.strip()}")
             except PipelineError as error:
                 if submitted:
-                    self._command("scancel", *submitted.values())
+                    self._command("scancel", *_on(cluster), *submitted.values())
                     raise PipelineError(f"{error}\nThe jobs submitted before it were cancelled.") from error
                 raise
-            submitted[name] = result.stdout.strip().partition(";")[0]
+            # The cluster follows where it is not the default one, which the environment can choose as well.
+            submitted[name], _, reported = result.stdout.strip().partition(";")
+            cluster = reported or cluster
             typer.echo(f"{name}: job {submitted[name]}")
-        return {"scheduler": "slurm", "jobs": list(submitted.values())}
+        return {"scheduler": "slurm", "jobs": list(submitted.values()), "cluster": cluster}
 
     def _submit_condor(self, directory: Path) -> dict[str, Any]:
         """Submit the graph, which HTCondor's DAGMan then works through."""
@@ -687,6 +708,11 @@ class Pipeline:
             raise PipelineError(f"HTCondor refused {graph}: {(result.stdout + result.stderr).strip()}")
         typer.echo(f"DAGMan job {found.group(1)}")
         return {"scheduler": "htcondor", "jobs": [found.group(1)], "log": f"{graph}.dagman.log"}
+
+
+def _on(cluster: str) -> list[str]:
+    """The option that sends a Slurm command to *cluster*."""
+    return [f"--clusters={cluster}"] if cluster else []
 
 
 def _ranges(indices: Sequence[int]) -> str:
