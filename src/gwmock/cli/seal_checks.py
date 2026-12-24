@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import tarfile
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,10 @@ SEED_BITS = 56
 #: Bits a seed needs that gwmock derives from another. Of the 63 bits drawn for it the highest can be zero: one in 128
 #: has fewer than 56, which nobody chose, and one in 32,768 fewer than 48.
 DERIVED_SEED_BITS = 48
-#: What a run derives from the seed of a component, whatever the component is, to draw its data from.
-_SUBSTREAMS = (("population",), ("noise", "stream"), ("duty-cycle",))
+#: What a run derives from its own seed, by the section of its configuration that draws from it.
+_SUBSTREAMS = {"population": ("population",), "noise": ("noise", "stream"), "duty_cycle": ("duty-cycle",)}
+#: How many segments' seeds are tried for one that a record holds without saying which segment it is of.
+_SEGMENTS_TRIED = 1 << 17
 
 #: What a file holds if its run wrote signal and noise apart and the record does not say which one this is.
 _ONE_OF_BOTH = "signal or noise"
@@ -401,13 +403,67 @@ def _derived_seeds(document: Mapping[Any, Any]) -> dict[str, int]:
     return {component.name: component.seed for component in components if component.derived}
 
 
-def _segment_seeds(record: Mapping[Any, Any], seeds: Iterable[int]) -> set[int]:
-    """The seeds that a run derives from its own for the segment of this record."""
+def _runs(document: Mapping[Any, Any]) -> Iterator[Mapping[Any, Any]]:
+    """The configuration of each run that a configuration of any layout stands for."""
+    from gwmock.cli.utils.networks import expand_networks
+    from gwmock.cli.utils.streams import merge_globals
+
+    if isinstance(document.get("networks"), dict):
+        try:
+            document = expand_networks(document)[0]
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return  # no configuration that gwmock runs
+    if not isinstance(streams := document.get("streams"), dict):
+        yield document
+        return
+    for stream in streams.values():
+        if isinstance(stream, dict):
+            shared, own = (
+                part if isinstance(part, dict) else {} for part in (document.get("globals"), stream.get("globals"))
+            )
+            yield {**stream, "globals": merge_globals(shared, own)}
+
+
+def _folded(section: Any) -> dict[str, Any]:
+    """A section with ``-`` in its keys read as ``_``, as gwmock does; empty for anything but a mapping."""
+    return {str(key).replace("-", "_"): value for key, value in section.items()} if isinstance(section, dict) else {}
+
+
+def _substreams(run: Mapping[Any, Any]) -> dict[str, int]:
+    """The seeds that a run derives from its own and draws from, by what it draws."""
     from gwmock.simulator.seeds import derive_seed
 
-    state = record.get("pre_batch_state")
-    counter = state.get("counter") if isinstance(state, dict) else None
-    return {derive_seed(seed, "signal", counter) for seed in seeds} if isinstance(counter, int) else set()
+    sections = _folded(run.get("orchestration"))
+    given = _folded(_folded(sections.get("noise")).get("arguments")).get("seed")
+    if given is None:
+        given = _folded(_folded(run.get("globals")).get("simulator_arguments")).get("seed")
+    if (seed := _integer(given)) is None:
+        return {}
+    return {
+        "/".join(labels): derive_seed(seed, *labels)
+        for section, labels in _SUBSTREAMS.items()
+        if sections.get(section) is not None
+        and (section != "duty_cycle" or _folded(sections[section]).get("seed") is None)
+    }
+
+
+@functools.lru_cache(maxsize=16)
+def _first_segments(seed: int) -> frozenset[int]:
+    from gwmock.simulator.seeds import derive_seed
+
+    return frozenset(derive_seed(seed, "signal", segment) for segment in range(_SEGMENTS_TRIED))
+
+
+def _is_derived(value: int, seed: int, record: Mapping[Any, Any]) -> bool:
+    """Whether a run with this *seed* derives the *value*: for a component, or for the segment of its *record*."""
+    from gwmock.simulator.seeds import derive_seed
+
+    if any(value == derive_seed(seed, *labels) for labels in _SUBSTREAMS.values()):
+        return True
+    segment = _folded(record.get("pre_batch_state")).get("counter")
+    if isinstance(segment, int):
+        return value == derive_seed(seed, "signal", segment)
+    return value in _first_segments(seed)
 
 
 class WithheldRun:
@@ -428,21 +484,16 @@ class WithheldRun:
         self._derived: set[int] = set()
         for path, document in _withheld_documents(paths):
             if is_configuration(document):
-                components = _derived_seeds(document)
-                for name, seed in components.items():
+                for name, seed in _derived_seeds(document).items():
                     self._check_seed(f"{path.name}: the seed derived for '{name}'", seed, DERIVED_SEED_BITS)
-                self._derived.update(components.values())
+                    self._derived.add(seed)
                 self._check_seeds(path.name, document)
-                self._derived |= self._check_substreams(path.name, {*components.values(), *_component_seeds(document)})
             elif _is_record(document):
                 records.append((path, document))
         for path, document in records:
             self._add_streams(document)
             for record in _records(document):
-                own = {key: value for key, value in record.items() if key != "source_files"}
-                seeds = _component_seeds({"config": own.get("config"), "seed": own.get("seed")})
-                derived = self._check_substreams(path.name, seeds) | _segment_seeds(own, seeds)
-                self._check_seeds(path.name, own, derived)
+                self._check_seeds(path.name, {key: value for key, value in record.items() if key != "source_files"})
 
     def _add_streams(self, document: Mapping[Any, Any]) -> None:
         for record in _records(document):
@@ -460,21 +511,23 @@ class WithheldRun:
                 if isinstance(output, dict) and isinstance(channels := output.get("channels"), list) and channels:
                     self.channels.add(tuple(sorted(set(map(str, channels)))))
 
-    def _check_seeds(self, name: str, document: Mapping[Any, Any], derived: Collection[int] = ()) -> None:
-        """Note the guessable seeds of a document, but for those that are *derived* from others and no master seed."""
+    def _check_seeds(self, name: str, document: Mapping[Any, Any]) -> None:
+        """Note the guessable seeds of a configuration or a record, and those of what its runs draw."""
+        config = document if is_configuration(document) else document.get("config")
+        for run in _runs(config) if isinstance(config, dict) else ():
+            for what, seed in _substreams(run).items():
+                self._check_seed(f"{name}: a component's derived '{what}' seed", seed, DERIVED_SEED_BITS)
+        # What a record's seeds can be derived from. A configuration holds none that are derived.
+        parents = () if config is document else _component_seeds({"config": config, "seed": document.get("seed")})
         for where, value, master in _seeds(document):
-            if master or not (value in derived or value in self._derived):
-                self._check_seed(f"{name}: '{where}'", value, MASTER_SEED_BITS if master else SEED_BITS)
-
-    def _check_substreams(self, name: str, seeds: Iterable[int]) -> set[int]:
-        """Note the guessable seeds among those a run derives from its components' *seeds*, and return them all."""
-        from gwmock.simulator.seeds import derive_seed
-
-        found = set()
-        for seed, labels in itertools.product(seeds, _SUBSTREAMS):
-            found.add(derived := derive_seed(seed, *labels))
-            self._check_seed(f"{name}: a component's derived '{'/'.join(labels)}' seed", derived, DERIVED_SEED_BITS)
-        return found
+            if master:
+                self._check_seed(f"{name}: '{where}'", value, MASTER_SEED_BITS)
+            elif (
+                value.bit_length() < SEED_BITS
+                and value not in self._derived
+                and not any(_is_derived(value, parent, document) for parent in parents)
+            ):
+                self._check_seed(f"{name}: '{where}'", value, SEED_BITS)
 
     def _check_seed(self, what: str, value: int, needed: int) -> None:
         # Once for each seed: every record of a run repeats it.
@@ -558,30 +611,43 @@ def _component_seeds(document: Mapping[Any, Any]) -> set[int]:
 
 
 def _is_seed(key: str) -> bool:
-    """Whether a key names a seed, or a list of them: ``seed``, ``segment_seeds``, ``random-seed``."""
-    return key.lower().replace("-", "_").removesuffix("s").split("_")[-1] == "seed"
+    """Whether a key names a seed or several: ``seed``, ``segment_seeds``, ``random-seed``, ``noiseSeed``."""
+    return key.lower().endswith(("seed", "seeds"))
 
 
-def _seeds(node: Any, where: Sequence[str] = (), seen: set[int] | None = None) -> Iterator[tuple[str, int, bool]]:
+def _integer(value: Any) -> int | None:
+    """An integer that is given as such or as text, or None."""
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _seeds(  # what is known of the node from those around it
+    node: Any,
+    where: Sequence[str] = (),
+    seen: set[tuple[int, bool]] | None = None,
+    *,
+    named: bool = False,
+    master: bool = False,
+) -> Iterator[tuple[str, int, bool]]:
     """Every integer given as a seed, with its place and whether it is the master seed of a configuration.
 
-    A part that YAML aliases repeat is visited once, at its first place.
+    That is every integer at any depth under a key that names seeds. A part that YAML aliases repeat is visited once
+    under such a key and once outside.
     """
+    if named and (seed := _integer(node)) is not None:
+        yield ".".join(where), seed, master
+    if not isinstance(node, Mapping | list):
+        return
     seen = set() if seen is None else seen
-    if isinstance(node, Mapping | list):
-        if id(node) in seen:
-            return
-        seen.add(id(node))
-    if isinstance(node, Mapping):
-        layout = isinstance(node.get("networks"), dict) or isinstance(node.get("sources"), dict)
-        for key, value in node.items():
-            place = (*where, str(key))
-            for given in (value if isinstance(value, list) else [value]) if _is_seed(str(key)) else ():
-                if isinstance(given, str) and given.strip().isdecimal():
-                    given = int(given)  # noqa: PLW2901
-                if isinstance(given, int) and not isinstance(given, bool):
-                    yield ".".join(place), given, layout and key == "seed"
-            yield from _seeds(value, place, seen)
-    elif isinstance(node, list):
+    if (id(node), named) in seen:
+        return
+    seen.add((id(node), named))
+    if isinstance(node, list):
         for index, value in enumerate(node):
-            yield from _seeds(value, (*where, str(index)), seen)
+            yield from _seeds(value, (*where, str(index)), seen, named=named, master=master)
+        return
+    layout = isinstance(node.get("networks"), dict) or isinstance(node.get("sources"), dict)
+    for key, value in node.items():
+        name = str(key)
+        yield from _seeds(value, (*where, name), seen, named=named or _is_seed(name), master=layout and key == "seed")

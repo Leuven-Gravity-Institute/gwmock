@@ -540,8 +540,12 @@ class TestSeeds:
             ("simulator_metadata.orchestration.population.seed", {"population": {"seed": 7}}),
             ("simulator_metadata.orchestration.signal.segment_seed", {"signal": {"segment_seed": 7}}),
             ("simulator_metadata.orchestration.noise.stream_seed", {"noise": {"stream_seed": 7}}),
-            ("simulator_metadata.orchestration.segment_seeds", {"segment_seeds": [2**62, 7]}),
+            (r"simulator_metadata.orchestration.segment_seeds\.1", {"segment_seeds": [2**62, 7]}),
             ("simulator_metadata.orchestration.random-seed", {"random-seed": "7"}),
+            ("simulator_metadata.orchestration.randomseed", {"randomseed": 7}),
+            ("simulator_metadata.orchestration.noiseSeeds", {"noiseSeeds": 7}),
+            (r"simulator_metadata.orchestration.seeds\.bbh", {"seeds": {"bbh": 7}}),
+            (r"simulator_metadata.orchestration.seeds\.0\.0", {"seeds": [["7"]]}),
         ],
     )
     def test_every_seed_in_a_record_is_checked(self, run, configured, where, added):
@@ -562,19 +566,62 @@ class TestSeeds:
         with pytest.raises(SealError, match=r"'config\.seed' has \d+ bits, fewer than 64"):
             run.seal()
 
-    def test_a_derived_population_seed_that_is_too_short_is_refused_from_the_configuration(self, run, monkeypatch):
+    @pytest.mark.parametrize("layout", ["networks", "streams", "record"])
+    @pytest.mark.parametrize("used", ["population", "noise/stream", "duty-cycle"])
+    @pytest.mark.parametrize("short", ["population", "noise/stream", "duty-cycle"])
+    def test_a_short_seed_is_refused_only_if_the_run_draws_from_it(self, run, layout, used, short):
+        """gwmock derives and records seeds that nothing draws from; one in 32,768 is short."""
         from gwmock.cli.seal_checks import WithheldRun
+        from gwmock.simulator.seeds import derive_seed
 
-        document = run.configure(**_WHOLE)
-        assert not WithheldRun([run.config]).guessable
-        monkeypatch.setattr("gwmock.cli.seal_checks._SUBSTREAMS", (("population",),))
-        monkeypatch.setattr(
-            "gwmock.simulator.seeds.derive_seed", lambda parent, *labels: 2 ** (46 + (labels[0] != "population"))
-        )
-        assert document["seed"] == _MASTER
-        assert WithheldRun([run.config]).guessable == [
-            "mdc.yaml: a component's derived 'population' seed has 47 bits, fewer than 48"
-        ]
+        labels = {name: tuple(name.split("/")) for name in ("population", "noise/stream", "duty-cycle")}
+
+        def bits(seed):
+            return {name: derive_seed(seed, *label).bit_length() for name, label in labels.items()}
+
+        def only_short(seed):
+            found = bits(seed)
+            return found.pop(short) < 48 and min(found.values()) >= 48
+
+        # A network's noise draws from no population, and a source from no noise.
+        component = ("sources", "bbh") if used == "population" else ("networks", "one", "noise")
+        if layout == "networks" and used != "duty-cycle":
+            master = next(m for m in range(2**127, 2**127 + 10**6) if only_short(derive_seed(m, *component)))
+            network = {"sources": ["bbh"]} if used == "population" else {"noise": {"arguments": {"psd-file": "x"}}}
+            sources = {"sources": _WHOLE["sources"]} if used == "population" else {}
+            document = {"seed": master, "networks": {"one": {"detectors": ["E1"], **network}}, **sources}
+        else:
+            seed = next(s for s in range(2**62, 2**62 + 10**6) if only_short(s))
+            sections = {"population": {"population": {"backend": "file"}, "signal": {}}}
+            sections["noise/stream"] = {"noise": {"arguments": {"psd-file": "x"}}}
+            sections["duty-cycle"] = {"population": None, "duty-cycle": {}, "signal": {"detectors": ["E1"]}}
+            config = {"globals": {"simulator-arguments": {"seed": seed}}, "orchestration": sections[used]}
+            document = {"streams": {"a": config}}
+            if layout == "record":
+                stream_seed = {"noise": {"stream_seed": derive_seed(seed, "noise", "stream")}}
+                document = {"config": config, "config_sha256": "x", "seed": seed, "simulator_metadata": stream_seed}
+        run.config.write_text(yaml.safe_dump(document))
+        found = WithheldRun([run.config]).guessable
+        assert [line.split("derived '")[1].split("'")[0] for line in found] == ([short] if short == used else [])
+
+    @pytest.mark.parametrize("counter", [{}, {"pre_batch_state": {"counter": 113}}])
+    def test_the_seed_of_a_segment_can_have_any_length(self, run, counter):
+        """A record says which segment it is of, or not: gwmock also writes records without that state."""
+        from gwmock.simulator.seeds import derive_seed
+
+        seed = 2**62 + 123456789
+        short = derive_seed(seed, "signal", 113)
+        assert short.bit_length() < 56
+        run.records["noise"].update(seed=seed, simulator_metadata={"segment_seeds": [short]}, **counter)
+        record = run.metadata / "noise.metadata.json"
+        record.write_text(json.dumps(run.records["noise"]))
+        assert run.seal().public_files
+        (run.root / "withheld.tar").unlink()
+        (run.release / "SHA256SUMS").unlink()
+        run.records["noise"]["seed"] = seed + 1  # no segment of this run has that seed
+        record.write_text(json.dumps(run.records["noise"]))
+        with pytest.raises(SealError, match=r"segment_seeds\.0' has 52 bits, fewer than 56"):
+            run.seal()
 
     def test_every_seed_that_a_run_records_is_given_or_derived(self, tmp_path, monkeypatch):
         """Were one not recognised, one run in 128 or so would be refused, after all its jobs."""
