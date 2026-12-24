@@ -253,7 +253,8 @@ class Pipeline:
 
     def _check_seal(self) -> None:
         """Refuse now what the seal would refuse after days of computing."""
-        from gwmock.cli.seal import DEFAULT_SUMS_NAME, refuse_guessable_seeds
+        from gwmock.cli.merge_networks import first_merged_names
+        from gwmock.cli.seal import DEFAULT_SUMS_NAME, refuse_file_names, refuse_guessable_seeds
 
         if self.seal is None or not self.left(self.jobs[SEAL]):
             return
@@ -263,6 +264,7 @@ class Pipeline:
                     f"Network '{network}' would be released as {' and '.join(strain.streams)} alone, which shows what "
                     "the data holds. A sealed release needs noise and something else in every network."
                 )
+            refuse_file_names(f"{network}/{name}" for name in first_merged_names(strain, self.streams))
         refuse_guessable_seeds([self.config])
         release, archive = self._release_paths()
         if archive.exists():

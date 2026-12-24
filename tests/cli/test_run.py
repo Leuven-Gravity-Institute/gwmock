@@ -259,6 +259,24 @@ def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal
     assert not Path("output").exists()
 
 
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("E-{{ detectors }}.private.{{ start_time }}.hdf5", "one/E-H1.private.1000000000.hdf5: it would be taken for"),
+        ("E-{{ detectors }}\\{{ start_time }}.hdf5", "a newline or a backslash"),
+    ],
+)
+def test_a_name_that_the_seal_refuses_is_refused_before_any_work(challenge, name, message):
+    challenge["merge"] = {"file_name": name}
+    challenge["seal"] = {}
+    _write(challenge)
+    assert message in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+    del challenge["seal"]
+    _write(challenge)
+    _run("--dry-run")
+
+
 @pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
 def test_a_network_that_would_show_one_component_is_not_sealed(challenge, without, left):
     challenge["seal"] = {}

@@ -80,7 +80,8 @@ records; keep it back until the reveal. See
 [Releasing Blind Data](blind-release.md). What the seal would refuse is refused
 before the first job: a master seed that can be guessed, a release directory
 that is not empty, or a network without noise, whose strain would show its
-signals.
+signals. The release directory and the archive must also be clear of what the
+pipeline writes, including `pipeline/`.
 
 ### Files
 

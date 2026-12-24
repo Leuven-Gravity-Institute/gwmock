@@ -497,7 +497,7 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
-def _timing(config: Config) -> dict[str, float]:
+def segment_timing(config: Config) -> dict[str, float]:
     from gwmock.cli.utils.config_resolution import resolve_timing  # noqa: PLC0415
 
     return resolve_timing({key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()})
@@ -508,7 +508,7 @@ def segment_starts(config: Config) -> list[float]:
 
     With a duration such as 0.2 s, multiples of it differ from these in the last bits.
     """
-    timing = _timing(config)
+    timing = segment_timing(config)
     steps = itertools.repeat(timing["duration"] + timing["segment_gap"], int(timing["max_samples"]) - 1)
     return list(itertools.accumulate(steps, initial=timing["start_time"]))
 
@@ -540,7 +540,7 @@ def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
     class Timing(TimeSeriesMixin, Simulator):
         """The timing of a run, without what it generates."""
 
-    segment = Timing(**_timing(config))
+    segment = Timing(**segment_timing(config))
     for counter, start in enumerate(segment_starts(config)):
         segment.counter, segment.start_time = counter, Quantity(start, unit="s")
         yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}

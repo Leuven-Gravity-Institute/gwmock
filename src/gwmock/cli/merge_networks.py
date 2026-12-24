@@ -211,7 +211,22 @@ def merged_files(name: str, strain: NetworkStrain, streams: Mapping[str, Config]
     return list(_targets(name, strain, streams, segment_starts(streams[strain.streams[0]]), {})[0])
 
 
-def _rendered(strain: NetworkStrain, frame: _Frame) -> tuple[str, str]:
+def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> list[str]:
+    """The names of a network's merged files in the first segment, before any stream has been run."""
+    from gwmock.cli.utils.streams import section_detectors, segment_timing
+
+    config = streams[strain.streams[0]]
+    timing = segment_timing(config)
+    t0, duration = (
+        int(value) if float(value).is_integer() else value for value in (timing["start_time"], timing["duration"])
+    )
+    return [
+        _rendered(strain, SimpleNamespace(detector=detector, t0=t0, duration=duration))[0]
+        for detector in sorted({name for names in section_detectors(config).values() for name in names})
+    ]
+
+
+def _rendered(strain: NetworkStrain, frame: _Frame | SimpleNamespace) -> tuple[str, str]:
     """The name and channel of a frame's merged file."""
     from gwmock.cli.utils.template import expand_template_variables
 
