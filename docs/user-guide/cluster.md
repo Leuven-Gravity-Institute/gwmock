@@ -87,11 +87,18 @@ seal:
 The directory then holds the merged strain, in one folder for each network, and
 `SHA256SUMS`. The archive holds the configuration, the event lists and all
 records; keep it back until the reveal. See
-[Releasing Blind Data](blind-release.md). What the seal would refuse is refused
-before the first job: a master seed that can be guessed, a release directory
-that is not empty, or a network without noise, whose strain would show its
-signals. The release directory and the archive must also be clear of what the
-pipeline writes, including `pipeline/`.
+[Releasing Blind Data](blind-release.md).
+
+The settings are checked before the first job. Refused are:
+
+- a master seed that can be guessed
+- a network without noise, whose strain would show its signals
+- names of merged files or networks that the seal does not take
+- a release directory that is not empty, and an archive that exists already
+- a release directory or an archive that cannot be written, or that overlaps
+  what the pipeline reads or writes, including `pipeline/`
+
+The seal then checks the files themselves, at the end.
 
 ### Files
 
@@ -100,6 +107,11 @@ event list of each source, `done/` a marker for each finished task, and
 `jobs/0001/` the scripts and logs of the first submission. The event lists give
 the answer to a blind challenge, so keep the directory private. To generate a
 finished stream again, delete its marker, frames and records.
+
+Every job takes its events from these lists, so all networks and parts hold the
+same ones, whatever processors the nodes have. Each job also draws the events
+itself and stops if they differ from the list by more than rounding, which means
+that the catalogue or a package changed after the sampling.
 
 ### Compute nodes without a network connection
 

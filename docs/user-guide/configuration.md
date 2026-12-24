@@ -1383,10 +1383,11 @@ gwmock merge --config mdc.yaml
 For every network this adds up the parts of split sources, then sums the noise,
 the glitches and the sources into one file per detector and frame, in
 `output/<network>/strain/`. Before a network's first file is written, all its
-streams are checked: a stream with a frame or a state vector missing, a stream
-run from other settings than this file's, and a file that differs from its
-record are refused, naming the stream or the file. Parts that have been added up
-already are not read again. Of a path outside the working directory, a record
+streams are checked: a detector that no record names, a stream with a frame or a
+state vector missing, a stream run from other settings than this file's, and a
+file that differs from its record are refused, naming the stream or the file.
+Parts that have been added up already are not read again. Of a path outside the
+working directory, a record
 [without its private details](metadata.md#shareable-and-private-metadata) holds
 the file name only, so another directory is not noticed there. NaN outside a
 duty cycle's science segments stays NaN, and with a duty cycle the merged file

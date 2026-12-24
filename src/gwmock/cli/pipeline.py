@@ -301,6 +301,16 @@ class Pipeline:
             refuse_file_names(f"{network}/{name}" for name in first_merged_names(strain, self.streams))
         refuse_guessable_seeds([self.config])
         release, archive = self._release_paths()
+        if DEFAULT_SUMS_NAME in self.strains:
+            raise PipelineError(f"A network cannot be named {DEFAULT_SUMS_NAME!r}, the name of the checksum file.")
+        for key, path in (("directory", release), ("archive", archive)):
+            # The directory it will be made in, or the release directory itself where it is there already.
+            nearest = path if path == release and path.exists() else next(p for p in path.parents if p.exists())
+            if not nearest.is_dir() or not os.access(nearest, os.W_OK | os.X_OK):
+                raise PipelineError(
+                    f"The '{key}' under 'seal', {path}, cannot be written: {nearest} is not a directory you can write "
+                    "to. Give another."
+                )
         if archive.exists():
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
@@ -420,19 +430,16 @@ class Pipeline:
                 logger.info("%s: the glitch data is ready.", component.name)
 
     def _generate(self, stream: str, part: str | None) -> None:
-        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events
+        from gwmock.cli.adapter_orchestration import digest_events, using_events
         from gwmock.cli.simulate import _simulate_impl
 
-        config = self.streams[stream]
-        sampled = self._sampled_digest(stream)
-        if sampled is not None:
-            # Before the work, not only at the merge: another version of the population's data costs days otherwise.
-            seed = next(component.seed for component in self.components if stream in component.streams)
-            if digest_events(AdapterOrchestrator.draw_events(config.orchestration.population, seed)) != sampled:
-                raise PipelineError(
-                    f"The events drawn for stream '{stream}' are not those in {self._events_file(stream)}. Are its "
-                    "catalogue and the versions of gwmock and gwmock-pop the same as when they were sampled?"
-                )
+        file = self._events_file(stream)
+        events = None
+        if file is not None:
+            sampled = json.loads(file.read_text(encoding="utf-8"))
+            events = sampled["events"]
+            if digest_events(events) != sampled["events_sha256"]:
+                raise PipelineError(f"{file} was changed after the events of stream '{stream}' were sampled.")
         if part is not None:
             # More parts than events would each write a frame of zeros, so the events are split into fewer.
             index, count = (int(number) for number in part.split("/"))
@@ -441,7 +448,9 @@ class Pipeline:
                 logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
                 return
             part = f"{index}/{used}"
-        _simulate_impl(str(self.config), streams=[stream], part=part)
+        # The jobs may run on different processors, so all of them take the same list.
+        with contextlib.nullcontext() if events is None else using_events(events):
+            _simulate_impl(str(self.config), streams=[stream], part=part)
 
     def _merge(self, network: str, part: str | None) -> None:
         from gwmock.cli.merge_networks import merge_networks

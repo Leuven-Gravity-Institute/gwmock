@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import shutil
 import stat
@@ -159,6 +160,42 @@ def test_the_sampled_events_are_those_in_the_records(challenge):
             assert json.loads(record.read_text())["population"]["events_sha256"] == sampled["events_sha256"]
 
 
+def _drawing(monkeypatch, change):
+    """Let every machine after the one that samples draw its events with *change* applied to the numbers."""
+    from gwmock.cli.adapter_orchestration import AdapterOrchestrator
+
+    build = AdapterOrchestrator._build_population_context.__func__
+
+    def changed(cls, *arguments):
+        events, *others = build(cls, *arguments)
+        events = [{k: change(v) if isinstance(v, float) else v for k, v in event.items()} for event in events]
+        return events, *others
+
+    monkeypatch.setattr(AdapterOrchestrator, "_build_population_context", classmethod(changed))
+
+
+def test_processors_that_round_differently_give_the_same_events(challenge, monkeypatch):
+    _write(_with_batch(challenge, "slurm"))
+    _run("--task", "sample")
+    sampled = json.loads(Path("pipeline/events/burst.json").read_text())
+    assert sampled["n_events"] > 1
+    with monkeypatch.context() as other_machine:
+        _drawing(other_machine, lambda value: math.nextafter(value, math.inf))
+        _run("--task", "generate:one-burst:1/3")
+    _run("--local")
+    records = [json.loads(p.read_text()) for p in Path("metadata").rglob("*.metadata.json")]
+    digests = {r["population"]["events_sha256"] for r in records if (r.get("population") or {}).get("events_sha256")}
+    assert digests == {sampled["events_sha256"]}
+
+
+def test_a_population_that_changed_after_the_sampling_is_refused(challenge, monkeypatch):
+    _write(challenge)
+    _run("--task", "sample")
+    _drawing(monkeypatch, lambda value: value * (1 + 1e-6))
+    assert "other events than the sampled ones" in " ".join(_run("--task", "generate:two-burst", code=1).split())
+    assert not Path("output/two/burst").exists()
+
+
 @pytest.mark.parametrize("task", ["generate:two-burst", "merge:two"])
 def test_other_events_than_the_sampled_ones_are_refused(challenge, task):
     _write(challenge)
@@ -256,6 +293,10 @@ def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
         ({"directory": "output/one"}, "overlaps"),
         ({"directory": "sealed"}, "not merged strain, such as SHA256SUMS"),
         ({"directory": "folders"}, "not merged strain, such as empty"),
+        ({"directory": "used/notes.txt"}, "notes.txt is not a directory you can write to"),
+        ({"directory": "used/notes.txt/release"}, "notes.txt is not a directory you can write to"),
+        ({"archive": "used/notes.txt/withheld.tar"}, "notes.txt is not a directory you can write to"),
+        ({"directory": "locked/release"}, "locked is not a directory you can write to"),
     ],
 )
 def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal, message):
@@ -264,6 +305,7 @@ def test_a_seal_that_would_be_refused_is_refused_before_any_work(challenge, seal
     Path("folders/empty").mkdir(parents=True)
     Path("sealed").mkdir()
     Path("sealed/SHA256SUMS").touch()
+    Path("locked").mkdir(mode=0o500)
     challenge["seal"] = seal
     _write(challenge)
     assert message in _run(code=1).replace("\n", " ")
@@ -286,6 +328,40 @@ def test_a_name_that_the_seal_refuses_is_refused_before_any_work(challenge, name
     del challenge["seal"]
     _write(challenge)
     _run("--dry-run")
+
+
+def test_a_network_named_as_the_checksum_file_is_not_sealed(challenge):
+    challenge["seal"] = {}
+    challenge["networks"]["SHA256SUMS"] = challenge["networks"].pop("one")
+    _write(challenge)
+    assert "cannot be named 'SHA256SUMS'" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("channel", ["{{ detectors }}.private.X:RAW", ["H1.private.X:RAW", "V1.private.X:RAW"]])
+def test_a_detector_name_in_the_channel_is_checked_for_the_seal(challenge, channel):
+    """The merged files are named after what the channels call the detectors."""
+    challenge["seal"] = {}
+    challenge["output"]["arguments"]["channel"] = channel
+    challenge["merge"] = {"channel": "{{ detectors }}:STRAIN"}
+    for network in challenge["networks"].values():
+        network["detectors"] = ["H1", "V1"]
+    _write(challenge)
+    assert "one/E-H1.private.X_STRAIN-1000000000-8.hdf5: it would be taken for" in " ".join(_run(code=1).split())
+    assert not Path("output").exists()
+
+
+@pytest.mark.parametrize("detectors", [["H1"], ["H1", "V1"]])
+def test_the_names_checked_for_the_seal_are_those_of_the_merged_files(challenge, detectors):
+    from gwmock.cli.merge_networks import first_merged_names
+
+    challenge["output"]["arguments"]["channel"] = "{{ detectors }}_SITE:RAW"
+    challenge["networks"]["one"]["detectors"] = detectors
+    pipeline = Pipeline(_write(challenge))
+    _run("--local")
+    for network, strain in pipeline.strains.items():
+        written = {path.name for path in Path(f"output/{network}/strain").glob("*-1000000000-*.hdf5")}
+        assert written == set(first_merged_names(strain, pipeline.streams)) != set()
 
 
 @pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
