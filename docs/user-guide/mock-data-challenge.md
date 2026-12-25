@@ -6,17 +6,16 @@ finished strain frames, using a cluster. It follows the bundled example
 one month of data for the Einstein Telescope, for a 10 km triangle and for two
 15 km L-shaped detectors.
 
-| Step                                                           | Command                  |
-| -------------------------------------------------------------- | ------------------------ |
-| [1. Prepare the configuration](#1-prepare-the-configuration)   | `gwmock config --get`    |
-| [2. Check it on a short span](#2-check-it-on-a-short-span)     | `gwmock run short.yaml`  |
-| [3. Describe the jobs](#3-describe-the-jobs)                   | edit the `batch` section |
-| [4. Choose the number of parts](#4-choose-the-number-of-parts) | `gwmock simulate --part` |
-| [5. Run it](#5-run-it)                                         | `gwmock run mdc.yaml`    |
-| [6. Release](#6-release)                                       | `gwmock repository`      |
+| Step                                                         | What you do                          |
+| ------------------------------------------------------------ | ------------------------------------ |
+| [1. Prepare the configuration](#1-prepare-the-configuration) | `gwmock config --get`, set your seed |
+| [2. Check it on a short span](#2-check-it-on-a-short-span)   | `gwmock run short.yaml --local`      |
+| [3. Fit it to your cluster](#3-fit-it-to-your-cluster)       | on Slurm, switch the `batch` lines   |
+| [4. Run it](#4-run-it)                                       | `gwmock run mdc.yaml`                |
+| [5. Release](#5-release)                                     | publish `release/`                   |
 
 Run every command from one working directory, on a file system that all the jobs
-can reach.
+can reach. It needs about 16 TB for the month: see [Disk space](#disk-space).
 
 ## 1. Prepare the configuration
 
@@ -32,16 +31,26 @@ uv pip install "gwmock[gwpy,jax,deepextractor]"
 gwmock config --get mdc/et_triangle_and_2l --output mdc.yaml
 ```
 
-The file has three parts to edit:
+**The one thing to set is the master seed**, at the top of the file. Every other
+seed is derived from it, so whoever has it knows every source. Draw one, put it
+in `mdc.yaml` and keep the file private:
 
-- **The run:** one master `seed`, and the span, frame length and sampling
-  frequency under `globals`.
-- **`sources`:** each class of source once, with its population and its signals.
-- **`networks`:** each detector network, with its noise, its glitches and the
-  sources it consumes.
+```bash
+python -c "import secrets; print(secrets.randbits(128))"
+chmod 600 mdc.yaml
+```
+
+`gwmock run` refuses the seed that the example comes with, because it is public.
+
+Everything else is filled in: the jobs of an HTCondor cluster, the sealing of a
+blind release, the sources and the networks. On a Slurm cluster, also follow
+[step 3](#3-fit-it-to-your-cluster).
 
 ```yaml
-seed: 20250101
+seed: 20250101 # yours goes here
+
+batch: { ... } # the cluster jobs
+seal: { ... } # what is published, and what is withheld
 
 sources:
     bns: # also bbh, nsbh and burst
@@ -61,15 +70,7 @@ sources, such as `triangle-noise`, `triangle-glitch` and `triangle-bns`: twelve
 in this file. Both networks see the same events. See
 [Sources and networks](configuration.md#sources-and-networks) for every setting.
 
-What you are most likely to change:
-
-- **Seed.** Every other seed is derived from the master seed. The one in the
-  example is public, so anyone can work out its sources. For a challenge whose
-  answer must stay unknown, draw your own and keep it private:
-
-    ```bash
-    python -c "import secrets; print(secrets.randbits(128))"
-    ```
+For another challenge than this one, change:
 
 - **Span and sampling.** `start-time`, `total-duration`, `duration` (the length
   of a frame) and `sampling-frequency`. The populations follow the span.
@@ -82,6 +83,7 @@ What you are most likely to change:
   [gwmock-pop documentation](https://leuven-gravity-institute.github.io/gwmock-pop/user_guide/published_populations/#in-a-gwmock-configuration).
 - **Signals.** `waveform-model` and `minimum-frequency`. A lower
   `minimum-frequency` makes the signals longer and the run more expensive.
+- **Sealing.** Without the `seal` section, nothing is withheld.
 
 ## 2. Check it on a short span
 
@@ -111,93 +113,49 @@ mkdir short && cd short
 gwmock run ../short.yaml --local
 ```
 
-This samples the events, generates all twelve streams and adds them up. The
-strain is in `output/triangle/strain/` and `output/2l/strain/`.
-
-To run the short file on the cluster instead, add the `batch` section of
-[step 3](#3-describe-the-jobs) and leave out `--local`. Leave out the `chunks`
-too: parts beyond the number of events do nothing, but still wait in the queue.
+This samples the events, generates all twelve streams, adds them up and seals
+the result. The strain is in `output/triangle/strain/` and `output/2l/strain/`,
+and the release in `release/`.
 
 The first run downloads the source catalogues and a 2.3 GB glitch dataset into a
 cache in your home directory. The full run finds them there.
 
-## 3. Describe the jobs
+## 3. Fit it to your cluster
 
-Add a `batch` section at the top level of `mdc.yaml`. It applies to every
-stream:
+The file is ready for HTCondor. **For Slurm**, comment out the lines marked
+`# HTCondor` and remove the comment sign of those marked `# Slurm`. They are in
+the `batch` section at the top and in those of `bns`, `bbh` and `nsbh`. Set your
+account, and leave the quotes around the time: YAML reads `72:00:00` as a
+number.
 
-=== "Slurm"
-
-    ```yaml
-    batch:
-        scheduler: slurm
-        job-name: mdc
-        resources:
-            cpus-per-task: 1
-            mem: 16GB
-        submit:
-            account: my_account
-            time: '72:00:00' # keep the quotes: YAML reads 72:00:00 as a number
-    ```
-
-=== "HTCondor"
-
-    ```yaml
-    batch:
-        scheduler: htcondor
-        job-name: mdc
-        resources:
-            request_cpus: 1
-            request_memory: 16GB
-            request_disk: 4GB
-    ```
+| Jobs                         | For each network                | Memory of a job |
+| ---------------------------- | ------------------------------- | --------------- |
+| `bns`                        | 400 parts, at most 50 at once   | 64 GB           |
+| `bbh`                        | 400 parts, at most 50 at once   | 64 GB           |
+| `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           |
+| noise, glitches and bursts   | one job each                    | 8 GB            |
+| merging                      | 50 tasks                        | 8 GB            |
+| sampling the events, sealing | one job each for the whole file | 8 GB            |
 
 The jobs use the gwmock you submit with, so its environment must be in a
 directory the compute nodes can read. If your cluster needs more set-up, such as
 loading modules, put those commands under `extra_lines`
 ([Submitting to a Cluster](cluster.md)).
 
-This gives one job per stream, and one more for sampling the events, for merging
-each network and for sealing. The binary sources hold most of the work, and one
-job is too slow for them. Split `bns`, `bbh` and `nsbh` into parts, which run as
-a job array:
+You may want to change:
 
-```yaml
-sources:
-    bns:
-        batch:
-            chunks:
-                enabled: true
-                n-chunks: 400
-        # population and signal as before
-```
+- **`max-running`**, the number of parts of one stream that run at once. A
+  higher number finishes sooner, but each running `bns` or `bbh` part can keep
+  36 GB on disk until it ends. It can change between two submissions.
+- **`n-chunks`**, the number of parts. More parts are shorter, for a cluster
+  with a short time limit. Settle it before you submit: it cannot change once a
+  stream has begun.
+- **Memory.** If a job is stopped for using too much, raise the request of its
+  source and submit again.
 
-A source's `batch` section is merged over the shared one and applies in every
-network. The parts share the source's _events_: part 3 of 400 generates the
-third block of consecutive events, over all the frames they reach.
-
-Merging needs less time than the binaries, and can be split as well. Give it
-settings of its own in `batch.stages`:
-
-```yaml
-batch:
-    # as before
-    stages:
-        merge:
-            chunks:
-                enabled: true
-                n-chunks: 50 # for each network
-```
-
-Noise, glitch and burst streams each run as one job. Noise and glitches cannot
-be split, because the noise continues from one frame to the next. See
-[Split a signal stream into parts](cluster.md#split-a-signal-stream-into-parts)
-for the details.
-
-## 4. Choose the number of parts
-
-Time one part on a compute node before submitting hundreds. Write it to a
-separate directory:
+These numbers fit the example. After a change to the span, the sampling
+frequency or a signal, time one part first, in a directory of its own, and
+delete it afterwards:
 
 ```bash
 gwmock simulate mdc.yaml --stream triangle-bns --part 200/400 \
@@ -205,23 +163,14 @@ gwmock simulate mdc.yaml --stream triangle-bns --part 200/400 \
 ```
 
 `trial/metadata/parts/0200-of-0400/resource_usage_summary.json` then holds the
-wall time and the peak memory. Choose `n-chunks` so that a part fits well within
-the time limit, because some parts take longer than others, and set the memory
-request above the peak. Do this for each class of binary: a binary neutron star
-is in band much longer than a binary black hole.
+wall time and the peak memory.
 
-Settle `n-chunks` before you submit: it cannot change once a stream has begun.
-Delete `trial` afterwards.
+The parts share a source's _events_: part 3 of 400 generates the third block of
+consecutive events, over all the frames they reach. Noise and glitches cannot be
+split, because the noise continues from one frame to the next. See
+[Split a signal stream into parts](cluster.md#split-a-signal-stream-into-parts).
 
-## 5. Run it
-
-For a blind challenge, first add a `seal` section at the top level:
-
-```yaml
-seal:
-    directory: release
-    archive: withheld.tar
-```
+## 4. Run it
 
 Show the jobs and their order. This writes the scripts to `pipeline/dry-run/`
 and submits nothing:
@@ -261,14 +210,14 @@ When all is done, the command says so. The working directory then holds:
 | `output/<network>/<stream>/` | The noise, glitches and each source on their own          |
 | `metadata/`                  | How every frame was made                                  |
 | `pipeline/`                  | The event lists, job scripts and logs                     |
-| `release/`                   | With `seal`: the strain and checksums, ready to publish   |
-| `withheld.tar`               | With `seal`: the configuration, event lists and records   |
+| `release/`                   | The strain and checksums, ready to publish                |
+| `withheld.tar`               | The configuration, event lists and records                |
 
 See
 [A whole data challenge with one command](cluster.md#a-whole-data-challenge-with-one-command)
 for the details.
 
-## 6. Release
+## 5. Release
 
 - **A blind challenge:** publish the content of `release/`, and nothing else.
   Everything outside it gives the answer away, so keep the working directory and
@@ -282,9 +231,12 @@ for the details.
 A frame of 2048 s at 8192 Hz takes up to 0.13 GB for each detector. The example
 has 1300 frames, five detectors and six streams, so allow:
 
-| Data                       | Up to                                       |
-| -------------------------- | ------------------------------------------- |
-| All twelve streams         | 5.2 TB                                      |
-| Parts of the split streams | 2.6 TB and about one signal length per part |
-| Combined strain            | 0.9 TB                                      |
-| Sealed release             | 0.9 TB, or none where links to files work   |
+| Data                                   | Up to                                       |
+| -------------------------------------- | ------------------------------------------- |
+| All twelve streams                     | 5.2 TB                                      |
+| Parts of the split streams             | 2.6 TB and about one signal length per part |
+| Checkpoints, with 50 parts of a stream | 6 TB while the jobs run                     |
+| Combined strain                        | 0.9 TB                                      |
+| Sealed release                         | 0.9 TB, or none where links to files work   |
+
+Halving `max-running` halves the checkpoints.

@@ -48,31 +48,33 @@ To leave one out, delete its entry under `catalogues`.
   GB dataset on Hugging Face. Each catalogue is checked against the SHA-256 in
   the file, and the glitch population against its digest.
 
-```bash
-uv pip install "gwmock[gwpy,jax,deepextractor]"
-gwmock config --get mdc/et_triangle_and_2l --output config.yaml
-```
+- A cluster with HTCondor or Slurm, where a job can have 64 GB of memory, and
+  about 16 TB of disk space while the jobs run.
 
 ## Running it
 
-The whole challenge is a job for a cluster: there are about 114,000 binaries,
-and a binary neutron star is in band for hours from 2.5 Hz. The guide
-[Generating a Mock Data Challenge](https://leuven-gravity-institute.github.io/gwmock/user-guide/mock-data-challenge/)
-goes through it step by step. With a `batch` section for your cluster, one
-command generates every stream, adds them up and, if you ask for it, seals the
-result for a blind release:
+There are about 114,000 binaries, and a binary neutron star is in band for hours
+from 2.5 Hz, so the whole challenge is a job for a cluster. The file has the
+settings for one. Set the master seed and submit it:
 
 ```bash
-gwmock run config.yaml
+uv pip install "gwmock[gwpy,jax,deepextractor]"
+gwmock config --get mdc/et_triangle_and_2l --output mdc.yaml
+python -c "import secrets; print(secrets.randbits(128))" # put this number at 'seed'
+gwmock run mdc.yaml
 ```
 
-The frames go to `output/<network>/<stream>/` and the records of how each was
-made to `metadata/<network>/<stream>/`. All frames together take up to 5.2 TB.
+The jobs are for HTCondor; for Slurm, switch to the lines marked `# Slurm`. The
+command generates every stream, adds them up, and seals the result for a blind
+release: `release/` is what to publish, and `withheld.tar` what to keep until
+the reveal. The guide
+[Generating a Mock Data Challenge](https://leuven-gravity-institute.github.io/gwmock/user-guide/mock-data-challenge/)
+goes through it step by step.
 
 ## Seed
 
 Every seed is derived from the master seed at the top of the file. The one in
-the file is an example, and so is the data it gives: anyone with this file can
-work out every source. For a challenge whose answer must stay unknown, choose
-one of your own and keep it private (see
+the file is public, and so is the data it gives, so `gwmock run` refuses it.
+Draw one of your own and keep it private: whoever has it can work out every
+source (see
 [Releasing Blind Data](https://leuven-gravity-institute.github.io/gwmock/user-guide/blind-release/)).

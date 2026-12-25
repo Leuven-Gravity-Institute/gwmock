@@ -1,8 +1,27 @@
 # A one-month Einstein Telescope mock data challenge in one file.
 #
-# Every seed is derived from this one. It is an example: a challenge whose sources must stay unknown needs a master
-# seed of its own, kept private.
+# The one thing to set is the master seed. Draw one, put it below and keep it private: whoever has it knows every source.
+#     python -c "import secrets; print(secrets.randbits(128))"
+# Then run 'gwmock run mdc.yaml'. It refuses the seed given here, which is public.
 seed: 20250101
+
+# The cluster jobs, for HTCondor. For Slurm, replace the lines marked HTCondor with those marked Slurm, here and in the
+# sources below.
+batch:
+    job-name: mdc
+    scheduler: htcondor # HTCondor
+    resources: { request_cpus: 1, request_memory: 8GB, request_disk: 4GB } # HTCondor
+    # scheduler: slurm # Slurm
+    # resources: { cpus-per-task: 1, mem: 8GB } # Slurm
+    # submit: { account: my_account, time: '72:00:00' } # Slurm
+    stages:
+        merge:
+            chunks: { enabled: true, n-chunks: 50 } # jobs for each network
+
+# What is published goes to 'release', and what must stay private until the reveal to 'withheld.tar'.
+seal:
+    directory: release
+    archive: withheld.tar
 
 globals:
     simulator-arguments:
@@ -21,6 +40,10 @@ output:
 # Each source is described once. Every network that lists it below sees the same events.
 sources:
     bns:
+        batch:
+            chunks: { enabled: true, n-chunks: 400, max-running: 50 } # jobs for each network
+            resources: { request_memory: 64GB } # HTCondor
+            # resources: { mem: 64GB } # Slurm
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
             source-type: bns
@@ -44,6 +67,10 @@ sources:
 
     # Three populations in one stream: Pop I/II black holes, Pop III black holes and primordial black holes (PBHs).
     bbh:
+        batch:
+            chunks: { enabled: true, n-chunks: 400, max-running: 50 } # jobs for each network
+            resources: { request_memory: 64GB } # HTCondor
+            # resources: { mem: 64GB } # Slurm
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
             source-type: bbh
@@ -81,6 +108,10 @@ sources:
             projection-backend: jax
 
     nsbh:
+        batch:
+            chunks: { enabled: true, n-chunks: 100, max-running: 50 } # jobs for each network
+            resources: { request_memory: 16GB } # HTCondor
+            # resources: { mem: 16GB } # Slurm
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
             source-type: nsbh
