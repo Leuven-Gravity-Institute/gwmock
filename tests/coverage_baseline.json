@@ -52,8 +52,8 @@
         "lines": 97.15
     },
     "src/gwmock/cli/pipeline.py": {
-        "branches": 96.47,
-        "lines": 97.53
+        "branches": 96.52,
+        "lines": 97.56
     },
     "src/gwmock/cli/reindex.py": {
         "branches": 100.0,
@@ -144,8 +144,8 @@
         "lines": 92.88
     },
     "src/gwmock/cli/utils/config.py": {
-        "branches": 83.33,
-        "lines": 94.28
+        "branches": 83.55,
+        "lines": 94.37
     },
     "src/gwmock/cli/utils/config_editor.py": {
         "branches": 67.25,
@@ -284,8 +284,8 @@
         "lines": 100.0
     },
     "src/gwmock/noise/adapter.py": {
-        "branches": 91.3,
-        "lines": 95.33
+        "branches": 91.66,
+        "lines": 95.45
     },
     "src/gwmock/population/__init__.py": {
         "branches": 100.0,
