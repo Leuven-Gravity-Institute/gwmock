@@ -43,8 +43,16 @@ import yaml
 from pydantic import ValidationError
 
 from gwmock.cli.duty_cycle import SEGMENTS_FILE, SEGMENTS_XML_FILE
-from gwmock.cli.utils.config import Config
-from gwmock.cli.utils.networks import Component, NetworkStrain, declares_networks, expand_networks, network_strain
+from gwmock.cli.utils.config import ChunkConfig, Config
+from gwmock.cli.utils.networks import (
+    NETWORKS_KEY,
+    SOURCES_KEY,
+    Component,
+    NetworkStrain,
+    declares_networks,
+    expand_networks,
+    network_strain,
+)
 
 #: The key that marks a multi-stream configuration.
 STREAMS_KEY = "streams"
@@ -862,6 +870,63 @@ def load_streams_and_components(
         return expand_streams(raw), components
     except ValueError as error:
         raise ValueError(f"Configuration validation failed: {error}") from error
+
+
+def refuse_running_limits_without_effect(raw: Mapping[str, Any], configs: Mapping[str | None, Config]) -> None:
+    """Refuse a 'max-running' that limits nothing, unless ``enabled: false`` keeps it for later.
+
+    Only a stream of signals from a population of events can be split. A limit in the shared ``batch`` section is for
+    those, so the other streams of the file may have it as well. It is a default: a stream may set another number, but
+    at least one that can be split must have a limit.
+
+    Args:
+        raw: The configuration file as it is written.
+        configs: The configuration of each of its streams by name, or its only one under None.
+
+    Raises:
+        ValueError: If a limit would have no effect.
+    """
+
+    def read(section: Any) -> ChunkConfig | None:
+        """The chunks that *section* gives itself, if they have a limit."""
+        chunks = ((section or {}).get("batch") or {}).get("chunks") or {}
+        limited = any(_same_key(key) == "max-running" and value is not None for key, value in chunks.items())
+        return ChunkConfig.model_validate(chunks) if limited else None
+
+    def limits(chunks: ChunkConfig | None) -> bool:
+        kept_for_later = chunks is not None and "enabled" in chunks.model_fields_set and not chunks.enabled
+        return chunks is not None and chunks.max_running is not None and not kept_for_later
+
+    networks = raw.get(NETWORKS_KEY) or {}
+    # The section whose 'batch' is a stream's own: that of a source is merged over the shared one, that of an entry
+    # of 'streams' replaces it.
+    sections = dict(raw.get(STREAMS_KEY) or {})
+    for network, settings in networks.items():
+        sections |= {f"{network}-{name}": raw[SOURCES_KEY][name] for name in settings.get(SOURCES_KEY) or ()}
+    split, unsplit = {}, {}
+    for name, config in configs.items():
+        signals = config.orchestration.noise is None and config.orchestration.population is not None
+        (split if signals else unsplit)[name] = None if config.batch is None else config.batch.chunks
+
+    shared = read(raw)
+    taken = any(chunks is not None and chunks.max_running is not None for chunks in split.values())
+    without_effect = [f"stream '{name}'" for name in unsplit if limits(read(sections.get(name)))]
+    without_effect += [
+        f"the noise and glitches of network '{network}'"
+        for network, settings in networks.items()
+        if read(settings) is not None
+        and limits(ChunkConfig.model_validate(merge_globals(raw.get("batch") or {}, settings["batch"])["chunks"]))
+    ]
+    if limits(shared) and not taken:
+        without_effect.append("the job" if None in configs else "any stream that takes the shared 'batch'")
+    if without_effect:
+        raise ValueError(
+            f"'max-running' has no effect for {without_effect[0]}: only signals from a population of events and the "
+            "merge can be split. Remove it, or add 'enabled: false' to keep it for later."
+        )
+    for name, chunks in split.items():
+        if chunks is not None:
+            chunks.refuse_limit_without_effect("the job" if name is None else f"stream '{name}'")
 
 
 def load_network_strain(file_name: Path) -> tuple[dict[str, Config], dict[str, NetworkStrain]]:

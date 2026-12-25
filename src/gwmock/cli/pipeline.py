@@ -38,8 +38,9 @@ from gwmock.cli.utils.networks import NETWORKS_KEY, NOISE, SOURCES_KEY, seal_pat
 from gwmock.cli.utils.streams import (
     load_network_strain,
     load_streams_and_components,
-    refuse_repeated_names,
     merge_globals,
+    refuse_repeated_names,
+    refuse_running_limits_without_effect,
 )
 
 if TYPE_CHECKING:
@@ -134,7 +135,7 @@ def _number_of_parts(batch: BatchConfig | None, what: str) -> int | None:
         if chunks.model_extra:
             raise ValueError(
                 f"'chunks' of {what} does not take {', '.join(sorted(chunks.model_extra))}; it takes enabled, "
-                "n-chunks and parallel."
+                "n-chunks, max-running and parallel."
             )
         given = chunks.model_fields_set
         if chunks.enabled and "n_chunks" not in given:
@@ -144,7 +145,14 @@ def _number_of_parts(batch: BatchConfig | None, what: str) -> int | None:
                 f"'chunks' of {what} has 'n-chunks' but not 'enabled'. Add 'enabled: true' to split it, or "
                 "'enabled: false' to keep the number for later."
             )
+        chunks.refuse_limit_without_effect(what)
     return chunks.n_chunks if chunks is not None and chunks.enabled and chunks.parallel else None
+
+
+def _running_limit(job: Job) -> int | None:
+    """How many parts of *job* may run at once, or None for any number."""
+    chunks = None if job.count is None or job.batch is None else job.batch.chunks
+    return None if chunks is None else chunks.max_running
 
 
 class Pipeline:
@@ -222,6 +230,7 @@ class Pipeline:
         from gwmock.cli.utils.streams import segment_starts
 
         self._refuse_chunks_without_effect()
+        refuse_running_limits_without_effect(self._raw, self.streams)
         yield Job(SAMPLE, SAMPLE, batch=self._stage_batch(SAMPLE))
         for stream, config in self.streams.items():
             orchestration = config.orchestration
@@ -1052,14 +1061,15 @@ class Pipeline:
     def _write_slurm(self, directory: Path, job: Job, left: list[int]) -> Path:
         assert job.batch is not None  # noqa: S101
         options = {**job.batch.resources, **(job.batch.submit or {})}
-        limit = re.search(r"%\d+$", str(options.pop("array", "")))
+        limit = re.search(r"%(\d+)$", str(options.pop("array", "")))
+        running = _running_limit(job) or (limit and limit[1])
         log = "%x+%a" if job.count is not None else "%x"  # no name holds a '+', so no two jobs share a log
         lines = [
             "#!/bin/bash",
             f"#SBATCH --job-name={self._job_name(job)}",
             f"#SBATCH --output={shlex.quote(f'{directory}/output/{log}.output')}",
             f"#SBATCH --error={shlex.quote(f'{directory}/error/{log}.error')}",
-            *([f"#SBATCH --array={_ranges(left)}{limit.group() if limit else ''}"] if job.count is not None else []),
+            *([f"#SBATCH --array={_ranges(left)}{f'%{running}' if running else ''}"] if job.count is not None else []),
             *(f"#SBATCH --{key}={value}" for key, value in options.items()),
             "",
             *self._script(job, "${SLURM_ARRAY_TASK_ID}"),
@@ -1107,6 +1117,10 @@ class Pipeline:
             for node, index in zip(nodes(job), self.left(job), strict=True):
                 yield f"JOB {node} {script}"
                 yield f'VARS {node} part="{index}"'
+                if limit := _running_limit(job):
+                    yield f"CATEGORY {node} job{numbers[name]}"
+            if limit := _running_limit(job):
+                yield f"MAXJOBS job{numbers[name]} {limit}"
         for name in scripts:
             needed = [node for need in self.jobs[name].needs if need in scripts for node in nodes(self.jobs[need])]
             if needed:

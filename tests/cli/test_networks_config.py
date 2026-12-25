@@ -589,6 +589,23 @@ def test_batch_writes_one_job_per_stream_and_an_array_for_a_split_source(tmp_pat
     assert {name for name, text in jobs.items() if "--array=1-4" in text} == {"mdc-triangle-burst", "mdc-hanford-burst"}
 
 
+def test_batch_refuses_a_limit_for_the_noise_and_glitches_of_a_network(tmp_path, monkeypatch, challenge):
+    """A limit for all is for the sources, but one that a network gives itself has nothing to limit."""
+    split = {"enabled": True, "n-chunks": 4, "max-running": 2}
+    challenge["batch"] = {"scheduler": "slurm", "job-name": "mdc", "chunks": split}
+    path = _write(tmp_path, "shared", challenge)
+    monkeypatch.chdir(path.parent)
+    batch_command(config=path)
+    assert "--array=1-4%2\n" in Path("slurm/submit/mdc-triangle-burst.submit").read_text()
+
+    challenge["networks"]["triangle"]["batch"] = {"chunks": {"max-running": 3}}
+    path = _write(tmp_path, "own", challenge)
+    monkeypatch.chdir(path.parent)
+    with pytest.raises(ValueError, match="no effect for the noise and glitches of network 'triangle'"):
+        batch_command(config=path)
+    assert not Path("slurm").exists()
+
+
 def test_a_dry_run_lists_every_component_with_its_seed_and_its_events(tmp_path, monkeypatch, caplog, challenge):
     challenge["networks"]["hanford"]["noise"]["seed"] = 7
     path = _write(tmp_path, "dry", challenge)

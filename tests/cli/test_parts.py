@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1062,6 +1063,47 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
 
 
+@pytest.mark.parametrize(
+    ("scheduler", "file", "expected"),
+    [
+        ("slurm", "slurm/submit/few.submit", ["#SBATCH --array=1-9%3"]),
+        ("htcondor", "htcondor/submit/few.sub", ["max_materialize = 3", "queue 9"]),
+    ],
+)
+def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, scheduler, file, expected):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {
+        "scheduler": scheduler,
+        "job-name": "few",
+        "chunks": {"enabled": True, "n-chunks": 9, "max-running": 3},
+    }
+
+    _batch(Path(_write("config.yaml", config)))
+
+    script = Path(file).read_text().splitlines()
+    assert [line for line in script if re.search("--array|max_materialize|^queue", line)] == expected
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "chunks", "submit", "message"),
+    [
+        ("slurm", {"max-running": 3}, {}, "not 'enabled'"),
+        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3, "parallel": False}, {}, "makes it one job"),
+        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"array": "1-9%3"}, "both 'array'"),
+        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"max_materialize": 3}, "'max_materialize'"),
+        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"MAX_Materialize": 3}, "'MAX_Materialize'"),
+    ],
+)
+def test_batch_refuses_a_limit_without_effect(tmp_path, monkeypatch, scheduler, chunks, submit, message):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {"scheduler": scheduler, "job-name": "few", "chunks": chunks, "submit": submit}
+    with pytest.raises(ValueError, match=message):
+        _batch(Path(_write("config.yaml", config)))
+    assert not Path(scheduler).exists()
+
+
 @pytest.mark.parametrize("scheduler", ["slurm", "htcondor"])
 def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypatch, scheduler):
     monkeypatch.chdir(tmp_path)
@@ -1102,6 +1144,52 @@ def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monke
     script = Path("slurm/submit/mdc-noise.submit").read_text()
     assert "--array" not in script
     assert "#SBATCH --time=1:00" in script.splitlines()
+
+
+_LIMITS = [{"max-running": 2}, {"enabled": True, "n-chunks": 9, "max-running": 2}]
+
+
+@pytest.mark.parametrize("chunks", [*_LIMITS, {**_LIMITS[1], "parallel": False}])
+@pytest.mark.parametrize("orchestration", [_noise_orchestration, _background_orchestration])
+def test_batch_refuses_a_limit_where_nothing_can_be_split(tmp_path, monkeypatch, orchestration, chunks):
+    monkeypatch.chdir(tmp_path)
+    config = {**_config(), "orchestration": orchestration(), "batch": {"chunks": chunks}}
+    with pytest.raises(ValueError, match="no effect for the job: only signals"):
+        _batch(Path(_write("config.yaml", config)))
+    assert not Path("slurm").exists()
+
+    config["batch"]["chunks"] = {**chunks, "enabled": False}
+    _batch(Path(_write("config.yaml", config)))
+
+
+def test_a_limit_for_all_streams_is_for_those_that_can_be_split(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    batch = {"job-name": "mdc", "chunks": _LIMITS[1]}
+    signals = {"orchestration": config["orchestration"]}
+    noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
+    shared = {"globals": config["globals"], "batch": batch}
+    _batch(Path(_write("jobs.yaml", {**shared, "streams": {"bbh": signals, "noise": noise}})))
+    assert "#SBATCH --array=1-9%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+    assert "--array" not in Path("slurm/submit/mdc-noise.submit").read_text()
+
+    limited = {"job-name": "mdc", "chunks": {**_LIMITS[1], "max-running": 3}}
+    streams = {"bbh": {**signals, "batch": limited}, "noise": noise}
+    _batch(Path(_write("default.yaml", {**shared, "streams": streams})), overwrite=True)
+    assert "#SBATCH --array=1-9%3\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+
+    # The noise has a limit of its own, or no signals have one.
+    unlimited = {"job-name": "mdc", "chunks": {"enabled": True, "n-chunks": 9}}
+    for streams, message in (
+        ({"bbh": signals, "noise": {**noise, "batch": batch}}, "stream 'noise'"),
+        ({"bbh": {**signals, "batch": unlimited}, "noise": noise}, "any stream that takes the shared 'batch'"),
+        ({"bbh": {**signals, "batch": unlimited}}, "any stream that takes the shared 'batch'"),
+    ):
+        with pytest.raises(ValueError, match=f"no effect for {message}"):
+            _batch(Path(_write("refused.yaml", {**shared, "streams": streams})), overwrite=True)
+
+    shared["batch"] = {**batch, "chunks": {**_LIMITS[1], "enabled": False}}
+    _batch(Path(_write("later.yaml", {**shared, "streams": {"bbh": {**signals, "batch": unlimited}}})), overwrite=True)
 
 
 def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:

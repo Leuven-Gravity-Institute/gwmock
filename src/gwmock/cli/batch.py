@@ -60,6 +60,7 @@ def _slurm_submit_content(
     config_path: Path,
     stream: str | None = None,
     parts: int | None = None,
+    max_running: int | None = None,
 ) -> str:
     """Build the contents of a Slurm ``sbatch`` submit script, a job array when there are parts."""
     log_name = job_name if parts is None else f"{job_name}-%a"
@@ -73,7 +74,7 @@ def _slurm_submit_content(
         *(
             []
             if parts is None or "array" in {**resources, **(submit_options or {})}
-            else [f"#SBATCH --array=1-{parts}"]
+            else [f"#SBATCH --array=1-{parts}{f'%{max_running}' if max_running else ''}"]
         ),
         "",
     ]
@@ -119,6 +120,7 @@ def _htcondor_submit_content(
     resources: dict,
     submit_options: dict | None,
     parts: int | None = None,
+    max_running: int | None = None,
 ) -> str:
     """Build the contents of an HTCondor submit description file, one process per part when there are parts."""
     log_name = job_name if parts is None else f"{job_name}-$(Process)"
@@ -137,6 +139,8 @@ def _htcondor_submit_content(
     if submit_options:
         for key, val in submit_options.items():
             lines.append(f"{key} = {val}")
+    if parts is not None and max_running is not None:
+        lines.append(f"max_materialize = {max_running}")  # as many as are in the queue at once, waiting or running
     lines.append("queue" if parts is None else f"queue {parts}")
     return "\n".join(lines) + "\n"
 
@@ -267,7 +271,9 @@ def _batch_command_impl(
         logger.error("Configuration file not found: %s", config)
         raise typer.Exit(1)
 
-    from gwmock.cli.utils.streams import load_streams
+    import yaml
+
+    from gwmock.cli.utils.streams import load_streams, refuse_running_limits_without_effect
 
     streams = load_streams(config)
     configs: dict[str | None, Config] = {None: load_config(config)} if streams is None else dict(streams)
@@ -283,6 +289,7 @@ def _batch_command_impl(
             )
         raise typer.Exit(1)
 
+    refuse_running_limits_without_effect(yaml.safe_load(config.read_text(encoding="utf-8")), configs)
     jobs = [_plan_job(config, stream, stream_config) for stream, stream_config in configs.items()]
     # Every file is checked before any is written, so a refusal leaves no half-written set behind.
     planned: dict[Path, _Job] = {}
@@ -347,6 +354,10 @@ class _Job:
     parts: int | None
 
     @property
+    def max_running(self) -> int | None:
+        return None if self.batch.chunks is None else self.batch.chunks.max_running
+
+    @property
     def submit_file(self) -> Path:
         return self.job_dir / "submit" / f"{self.name}.{'submit' if self.scheduler == 'slurm' else 'sub'}"
 
@@ -389,6 +400,7 @@ class _Job:
                     config_path=self.config_path,
                     stream=self.stream,
                     parts=self.parts,
+                    max_running=self.max_running,
                 )
             )
             return
@@ -412,6 +424,7 @@ class _Job:
                 resources=self.batch.resources,
                 submit_options=self.batch.submit,
                 parts=self.parts,
+                max_running=self.max_running,
             )
         )
 
