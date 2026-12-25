@@ -222,6 +222,8 @@ still say more than a search of the analysis band would:
   different events.
 - **A band without noise.** Noise is generated between its cutoffs only. Outside
   them the faint tails of signals and glitches are the loudest thing in the
-  data, and a filter there shows the times of weak events. Let the noise reach
-  below the lowest frequency of every signal and glitch, and up to the Nyquist
-  frequency.
+  data, and a filter there shows the times of weak events. Set
+  `fill_below_cutoff: true` in the noise's `arguments`: the noise then reaches
+  down to 0 Hz. A configuration with a `seal` section is refused if neither
+  `true` nor `false` is given. Leave `high_frequency_cutoff` out, so that the
+  noise reaches the Nyquist frequency; nothing checks this.

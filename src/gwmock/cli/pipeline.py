@@ -384,6 +384,22 @@ class Pipeline:
         parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
         _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts})
 
+    def _check_low_band(self, network: str) -> None:
+        """Refuse noise that leaves an empty band below its cutoff unless the configuration says that it may."""
+        noise = self.streams[f"{network}-{NOISE}"].orchestration.noise
+        arguments = {key.replace("-", "_"): value for key, value in noise.arguments.items()}
+        has_psd = any(arguments.get(key) for key in ("psd_file", "psd_schedule", "psd_files", "csd_files"))
+        if noise.backend is not None or not has_psd or "fill_below_cutoff" in arguments:
+            return
+        if (cutoff := arguments.get("low_frequency_cutoff", 2.0)) == 0:
+            return
+        raise PipelineError(
+            f"The noise of network '{network}' would be almost silent below {cutoff:g} Hz, its low_frequency_cutoff, "
+            "where a filter shows the times of weak signals and glitches. For a sealed release set "
+            f"'fill_below_cutoff: true' in networks.{network}.noise.arguments, which works with psd_file and "
+            "psd_schedule, or set it to false to publish the data with that band empty."
+        )
+
     def _check_seal(self) -> None:
         """Refuse now what the seal would refuse after days of computing."""
         from gwmock.cli.merge_networks import first_merged_names
@@ -398,6 +414,7 @@ class Pipeline:
                     f"Network '{network}' would be released as {' and '.join(strain.streams)} alone, which shows what "
                     "the data holds. A sealed release needs noise and a source in every network."
                 )
+            self._check_low_band(network)
             refuse_file_names(f"{network}/{name}" for name in first_merged_names(strain, self.streams))
         refuse_guessable_seeds([self.config])
         release, archive = self._release_paths()

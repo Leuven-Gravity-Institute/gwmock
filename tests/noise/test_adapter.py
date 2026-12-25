@@ -460,6 +460,7 @@ class TestGlitchPopulationUrlResolution:
             csd_files=None,
             low_frequency_cutoff=2.0,
             high_frequency_cutoff=None,
+            fill_below_cutoff=False,
             spectral_lines=None,
             glitches=[_gengli_glitch_dict(url)],
         )
@@ -526,6 +527,7 @@ class FakeColoredSimulator(_RecordingSimulator):
         seed,
         low_frequency_cutoff,
         high_frequency_cutoff,
+        fill_below_cutoff,
     ) -> None:
         self.kwargs = {
             "psd_file": psd_file,
@@ -536,6 +538,7 @@ class FakeColoredSimulator(_RecordingSimulator):
             "seed": seed,
             "low_frequency_cutoff": low_frequency_cutoff,
             "high_frequency_cutoff": high_frequency_cutoff,
+            "fill_below_cutoff": fill_below_cutoff,
         }
 
 
@@ -610,6 +613,7 @@ def _configure(adapter, **overrides):
         "csd_files": None,
         "low_frequency_cutoff": TEST_LOW_FREQUENCY_CUTOFF,
         "high_frequency_cutoff": TEST_HIGH_FREQUENCY_CUTOFF,
+        "fill_below_cutoff": False,
         "spectral_lines": None,
         "glitches": None,
     }
@@ -664,7 +668,7 @@ class TestDefaultStreamBackendSelection:
         """A single PSD file selects the colored simulator and forwards each argument."""
         adapter = NoiseAdapter.from_backend()
 
-        simulator = _configure(adapter, psd_file="psd.txt")
+        simulator = _configure(adapter, psd_file="psd.txt", fill_below_cutoff=True)
 
         assert isinstance(simulator, FakeColoredSimulator)
         assert simulator.kwargs == {
@@ -676,6 +680,7 @@ class TestDefaultStreamBackendSelection:
             "seed": TEST_SEED,
             "low_frequency_cutoff": TEST_LOW_FREQUENCY_CUTOFF,
             "high_frequency_cutoff": TEST_HIGH_FREQUENCY_CUTOFF,
+            "fill_below_cutoff": True,
         }
 
     def test_psd_schedule_alone_builds_a_colored_simulator(self):
@@ -811,6 +816,7 @@ class TestBuildComponents:
             csd_files={"E1-E2": Path("e1e2.txt")},
             low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
             high_frequency_cutoff=TEST_HIGH_FREQUENCY_CUTOFF,
+            fill_below_cutoff=False,
             spectral_lines=None,
             glitches=None,
         )
@@ -833,6 +839,7 @@ class TestBuildComponents:
             csd_files=None,
             low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
             high_frequency_cutoff=None,
+            fill_below_cutoff=False,
             spectral_lines=None,
             glitches=None,
         )
@@ -851,6 +858,7 @@ class TestBuildComponents:
             csd_files=None,
             low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
             high_frequency_cutoff=TEST_HIGH_FREQUENCY_CUTOFF,
+            fill_below_cutoff=False,
             spectral_lines=None,
             glitches=None,
         )
@@ -864,6 +872,26 @@ class TestBuildComponents:
             "high_frequency_cutoff": TEST_HIGH_FREQUENCY_CUTOFF,
         }
 
+    @pytest.mark.parametrize(("fill", "extra"), [(True, {"fill_below_cutoff": True}), (False, {})])
+    def test_the_component_of_filled_noise_says_so(self, fill, extra):
+        """The setting is an option of the colored component; off, the options are those of earlier versions."""
+        (component,) = noise_adapter._build_components(
+            psd_file=Path("psd.txt"),
+            psd_schedule=None,
+            psd_files=None,
+            csd_files=None,
+            low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
+            high_frequency_cutoff=None,
+            fill_below_cutoff=fill,
+            spectral_lines=None,
+            glitches=None,
+        )
+        assert component.options == {
+            "psd_file": Path("psd.txt"),
+            "low_frequency_cutoff": TEST_LOW_FREQUENCY_CUTOFF,
+            **extra,
+        }
+
     def test_lines_and_glitches_append_their_own_components(self):
         """Lines and glitches are components in their own right, after the noise source."""
         components = noise_adapter._build_components(
@@ -873,6 +901,7 @@ class TestBuildComponents:
             csd_files=None,
             low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
             high_frequency_cutoff=None,
+            fill_below_cutoff=False,
             spectral_lines=["line"],
             glitches=["glitch"],
         )
@@ -891,6 +920,7 @@ class TestBuildComponents:
                 csd_files=None,
                 low_frequency_cutoff=TEST_LOW_FREQUENCY_CUTOFF,
                 high_frequency_cutoff=None,
+                fill_below_cutoff=False,
                 spectral_lines=None,
                 glitches=None,
             )

@@ -403,6 +403,7 @@ exactly these keys, with hyphens and underscores interchangeable:
 | `psd_schedule`          | A PSD that changes over the run                                                         |
 | `low_frequency_cutoff`  | Lowest frequency the noise is generated from, in Hz (default `2.0`)                     |
 | `high_frequency_cutoff` | Highest frequency the noise is generated to, in Hz                                      |
+| `fill_below_cutoff`     | Whether noise is generated below `low_frequency_cutoff` too (default `false`)           |
 | `spectral_lines`        | Narrow spectral lines added to the noise                                                |
 | `glitches`              | Transient glitch models, described below                                                |
 
@@ -417,6 +418,11 @@ its `kind` names, which also calls its floor `low_frequency_cutoff`. A
 stops before anything is generated. A custom `noise.backend` receives
 `noise.arguments` as its constructor's keyword arguments instead, so that
 backend decides which keys it accepts.
+
+With `fill_below_cutoff: true` the noise reaches down to 0 Hz, with the PSD held
+at its value at `low_frequency_cutoff`. It works with `psd_file` and
+`psd_schedule`, and changes the noise that a seed gives. Data for a blind
+challenge need it: see [Releasing Blind Data](blind-release.md).
 
 ### Injection parameters in the data files
 
@@ -1321,6 +1327,7 @@ networks:
         noise:
             arguments:
                 psd_file: ET2026a_10km_psd
+                fill_below_cutoff: true
         glitches:
             models:
                 - population: deepextractor-o3-v1
@@ -1331,6 +1338,7 @@ networks:
         noise:
             arguments:
                 psd_file: ET2026a_15km_psd
+                fill_below_cutoff: true
         sources: [bbh]
 ```
 
