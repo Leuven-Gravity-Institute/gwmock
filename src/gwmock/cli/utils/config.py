@@ -500,6 +500,7 @@ DEFAULT_NOISE_ARGUMENT_KEYS = frozenset(
         "csd_files",
         "low_frequency_cutoff",
         "high_frequency_cutoff",
+        "fill_below_cutoff",
         "spectral_lines",
         "glitches",
     }
@@ -523,8 +524,9 @@ def check_default_noise_arguments(arguments: dict[str, Any]) -> None:
 
     Raises:
         ValueError: If a top-level key is not one the default backend reads, a glitch entry names an
-            unknown ``kind``, a glitch entry has a key its model does not accept, or gwmock-noise
-            refuses a ``population`` entry.
+            unknown ``kind``, a glitch entry has a key its model does not accept, gwmock-noise
+            refuses a ``population`` entry, or ``fill_below_cutoff`` is not a boolean or is on for noise
+            that cannot be filled.
     """
     unrecognised = sorted(key for key in arguments if key.replace("-", "_") not in DEFAULT_NOISE_ARGUMENT_KEYS)
     if unrecognised:
@@ -532,7 +534,19 @@ def check_default_noise_arguments(arguments: dict[str, Any]) -> None:
             f"Unrecognised noise.arguments key(s) for the default noise backend: {', '.join(unrecognised)}. "
             f"Recognised keys: {', '.join(sorted(DEFAULT_NOISE_ARGUMENT_KEYS))}."
         )
-    glitches = next((value for key, value in arguments.items() if key.replace("-", "_") == "glitches"), None)
+    given = {key.replace("-", "_"): value for key, value in arguments.items()}
+    if "fill_below_cutoff" in given:
+        from gwmock.noise.adapter import check_fill_below_cutoff  # noqa: PLC0415
+
+        try:
+            check_fill_below_cutoff(
+                given["fill_below_cutoff"],
+                coloured=bool(given.get("psd_file") or given.get("psd_schedule")),
+                correlated=bool(given.get("psd_files") or given.get("csd_files")),
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"noise.arguments: {error}") from error
+    glitches = given.get("glitches")
     if not isinstance(glitches, list):
         # The type itself is gwmock-noise's to refuse, with its own message.
         return

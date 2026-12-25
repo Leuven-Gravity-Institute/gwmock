@@ -279,6 +279,27 @@ def fetch_glitch_data(glitches: list[Any], sampling_frequency: float) -> None:
         model.generate_waveform(sampling_frequency, rng=np.random.default_rng(0))
 
 
+def check_fill_below_cutoff(fill: Any, *, coloured: bool, correlated: bool) -> None:
+    """Refuse ``fill_below_cutoff`` where nothing would come of it.
+
+    Args:
+        fill: The setting as given.
+        coloured: Whether the noise has a PSD for all its detectors, ``psd_file`` or ``psd_schedule``.
+        correlated: Whether it has ``psd_files`` or ``csd_files``, which take precedence.
+
+    Raises:
+        TypeError: If the setting is not a boolean.
+        ValueError: If it is on for noise that gwmock-noise cannot fill.
+    """
+    if not isinstance(fill, bool):
+        raise TypeError(f"fill_below_cutoff must be true or false, got {fill!r}.")
+    if fill and (correlated or not coloured):
+        raise ValueError(
+            "fill_below_cutoff needs noise coloured with psd_file or psd_schedule; noise from psd_files or "
+            "csd_files, or without a PSD, cannot be filled."
+        )
+
+
 def _build_components(
     *,
     psd_file: Path | None,
@@ -287,10 +308,14 @@ def _build_components(
     csd_files: dict[str, Path] | None,
     low_frequency_cutoff: float,
     high_frequency_cutoff: float | None,
+    fill_below_cutoff: bool,
     spectral_lines: list[Any] | None,
     glitches: list[Any] | None,
 ) -> list[NoiseComponentConfig]:
     """Translate legacy flat noise fields into the v0.3 component list."""
+    check_fill_below_cutoff(
+        fill_below_cutoff, coloured=bool(psd_file or psd_schedule), correlated=bool(psd_files or csd_files)
+    )
     components: list[NoiseComponentConfig] = []
 
     if psd_files is not None or csd_files is not None:
@@ -312,6 +337,8 @@ def _build_components(
         options["low_frequency_cutoff"] = low_frequency_cutoff
         if high_frequency_cutoff is not None:
             options["high_frequency_cutoff"] = high_frequency_cutoff
+        if fill_below_cutoff:
+            options["fill_below_cutoff"] = True
         components.append(NoiseComponentConfig(simulator="colored", options=options))
 
     if spectral_lines:
@@ -399,6 +426,7 @@ class NoiseAdapter:
         csd_files: dict[str, str | Path] | None = None,
         low_frequency_cutoff: float = 2.0,
         high_frequency_cutoff: float | None = None,
+        fill_below_cutoff: bool = False,
         spectral_lines: list[Any] | None = None,
         glitches: list[Any] | None = None,
     ) -> SimulationResult:
@@ -421,6 +449,7 @@ class NoiseAdapter:
             csd_files: The CSD files.
             low_frequency_cutoff: The low frequency cutoff.
             high_frequency_cutoff: The high frequency cutoff.
+            fill_below_cutoff: Whether coloured noise is generated below its low frequency cutoff too.
             spectral_lines: The spectral lines.
             glitches: The glitches.
 
@@ -444,6 +473,7 @@ class NoiseAdapter:
             csd_files=csd_files,
             low_frequency_cutoff=low_frequency_cutoff,
             high_frequency_cutoff=high_frequency_cutoff,
+            fill_below_cutoff=fill_below_cutoff,
             spectral_lines=spectral_lines,
             glitches=glitches,
         )
@@ -476,6 +506,7 @@ class NoiseAdapter:
         csd_files: dict[str, str | Path] | None = None,
         low_frequency_cutoff: float = 2.0,
         high_frequency_cutoff: float | None = None,
+        fill_below_cutoff: bool = False,
         spectral_lines: list[Any] | None = None,
         glitches: list[Any] | None = None,
     ) -> Iterator[dict[str, np.ndarray]]:
@@ -513,6 +544,7 @@ class NoiseAdapter:
             csd_files: The CSD files.
             low_frequency_cutoff: The low frequency cutoff.
             high_frequency_cutoff: The high frequency cutoff.
+            fill_below_cutoff: Whether coloured noise is generated below its low frequency cutoff too.
             spectral_lines: The spectral lines.
             glitches: The glitches.
 
@@ -555,6 +587,7 @@ class NoiseAdapter:
             csd_files=csd_files,
             low_frequency_cutoff=low_frequency_cutoff,
             high_frequency_cutoff=high_frequency_cutoff,
+            fill_below_cutoff=fill_below_cutoff,
             spectral_lines=spectral_lines,
             glitches=glitches,
         )
@@ -609,6 +642,7 @@ class NoiseAdapter:
         csd_files: dict[str, str | Path] | None = None,
         low_frequency_cutoff: float = 2.0,
         high_frequency_cutoff: float | None = None,
+        fill_below_cutoff: bool = False,
         spectral_lines: list[Any] | None = None,
         glitches: list[Any] | None = None,
     ) -> NoiseConfig:
@@ -631,6 +665,7 @@ class NoiseAdapter:
             csd_files: The CSD files.
             low_frequency_cutoff: The low frequency cutoff.
             high_frequency_cutoff: The high frequency cutoff.
+            fill_below_cutoff: Whether coloured noise is generated below its low frequency cutoff too.
             spectral_lines: The spectral lines.
             glitches: The glitches.
 
@@ -644,6 +679,7 @@ class NoiseAdapter:
             csd_files=_coerce_path_mapping(csd_files),
             low_frequency_cutoff=low_frequency_cutoff,
             high_frequency_cutoff=high_frequency_cutoff,
+            fill_below_cutoff=fill_below_cutoff,
             spectral_lines=spectral_lines,
             glitches=glitches,
         )
@@ -845,6 +881,7 @@ class NoiseAdapter:
         csd_files: dict[str, str | Path] | None,
         low_frequency_cutoff: float,
         high_frequency_cutoff: float | None,
+        fill_below_cutoff: bool,
         spectral_lines: list[Any] | None,
         glitches: list[Any] | None,
     ) -> NoiseSimulator:
@@ -861,6 +898,7 @@ class NoiseAdapter:
             csd_files: The CSD files.
             low_frequency_cutoff: The low frequency cutoff.
             high_frequency_cutoff: The high frequency cutoff.
+            fill_below_cutoff: Whether coloured noise is generated below its low frequency cutoff too.
             spectral_lines: The spectral lines.
             glitches: The glitches.
 
@@ -879,6 +917,7 @@ class NoiseAdapter:
                 csd_files=csd_files,
                 low_frequency_cutoff=low_frequency_cutoff,
                 high_frequency_cutoff=high_frequency_cutoff,
+                fill_below_cutoff=fill_below_cutoff,
                 spectral_lines=spectral_lines,
                 glitches=glitches,
             )
@@ -903,6 +942,7 @@ class NoiseAdapter:
         csd_files: dict[str, str | Path] | None,
         low_frequency_cutoff: float,
         high_frequency_cutoff: float | None,
+        fill_below_cutoff: bool,
         spectral_lines: list[Any] | None,
         glitches: list[Any] | None,
     ) -> NoiseSimulator | None:
@@ -919,6 +959,7 @@ class NoiseAdapter:
             csd_files: The CSD files.
             low_frequency_cutoff: The low frequency cutoff.
             high_frequency_cutoff: The high frequency cutoff.
+            fill_below_cutoff: Whether coloured noise is generated below its low frequency cutoff too.
             spectral_lines: The spectral lines.
             glitches: The glitches.
 
@@ -939,6 +980,10 @@ class NoiseAdapter:
         normalized_csd_files = _coerce_path_mapping(csd_files)
         normalized_psd_schedule = _coerce_path_schedule(psd_schedule)
         normalized_psd_file = _coerce_path(psd_file)
+
+        check_fill_below_cutoff(
+            fill_below_cutoff, coloured=bool(psd_file or psd_schedule), correlated=bool(psd_files or csd_files)
+        )
 
         simulator: NoiseSimulator | None = None
         if normalized_psd_files is not None or normalized_csd_files is not None:
@@ -962,6 +1007,7 @@ class NoiseAdapter:
                 seed=seed,
                 low_frequency_cutoff=low_frequency_cutoff,
                 high_frequency_cutoff=high_frequency_cutoff,
+                fill_below_cutoff=fill_below_cutoff,
             )
 
         if spectral_lines is not None:

@@ -67,12 +67,12 @@ CHALLENGE: dict[str, Any] = {
     "networks": {
         "one": {
             "detectors": ["H1"],
-            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd", "fill_below_cutoff": True}},
             "sources": ["burst"],
         },
         "two": {
             "detectors": ["V1"],
-            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd"}},
+            "noise": {"arguments": {"psd_file": "ET_10_full_cryo_psd", "fill_below_cutoff": True}},
             "sources": ["burst"],
         },
     },
@@ -549,6 +549,63 @@ def test_the_names_checked_for_the_seal_are_those_of_the_merged_files(challenge,
     for network, strain in pipeline.strains.items():
         written = {path.name for path in Path(f"output/{network}/strain").glob("*-1000000000-*.hdf5")}
         assert written == set(first_merged_names(strain, pipeline.streams)) != set()
+
+
+@pytest.mark.parametrize("where", ["here", "dry run", "scheduler"])
+def test_noise_that_is_silent_below_its_cutoff_is_not_sealed(challenge, monkeypatch, where):
+    del _with_batch(challenge, "slurm")["networks"]["two"]["noise"]["arguments"]["fill_below_cutoff"]
+    _write(challenge)
+    monkeypatch.setattr(Pipeline, "_check_scheduler", lambda _: None)
+    monkeypatch.setattr(Pipeline, "_submit_slurm", lambda *_: pytest.fail("it was submitted"))
+    options = {"here": ["--local"], "dry run": ["--dry-run"], "scheduler": []}[where]
+    shown = " ".join(_run(*options, code=1).split())
+    assert "network 'two' would be almost silent below 2 Hz" in shown
+    assert "'fill_below_cutoff: true' in networks.two.noise.arguments" in shown
+    assert not Path("pipeline/events").exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"fill_below_cutoff": True},
+        {"fill-below-cutoff": True},
+        {"fill_below_cutoff": False},
+        {"low_frequency_cutoff": 0},
+    ],
+)
+def test_noise_whose_low_band_was_decided_on_is_sealed(challenge, arguments):
+    challenge["seal"] = {}
+    challenge["networks"]["two"]["noise"]["arguments"] = {"psd_file": "ET_10_full_cryo_psd", **arguments}
+    Pipeline(_write(challenge))._check_seal()
+
+
+def test_the_noise_that_a_configuration_fills_reaches_below_its_cutoff(challenge):
+    """Both networks have the cutoff; only the first has the fill."""
+    for name, fill in (("one", True), ("two", False)):
+        challenge["networks"][name] = {
+            "detectors": ["H1"],
+            "noise": {
+                "arguments": {"psd_file": "ET_10_full_cryo_psd", "low_frequency_cutoff": 30, "fill_below_cutoff": fill}
+            },
+        }
+    del challenge["sources"]
+    _write(challenge)
+    _run()
+
+    def low_part(network: str) -> float:
+        """The amplitude below 15 Hz relative to that at 40 to 60 Hz."""
+        (path,) = Path(f"output/{network}/strain").glob("*-1000000000-8.hdf5")
+        strain = _strain(path)[: 8 * 256]
+        amplitude = np.abs(np.fft.rfft(strain * np.hanning(strain.size)))
+        return amplitude[8:120].mean() / amplitude[320:480].mean()
+
+    assert low_part("one") > 0.3
+    assert low_part("two") < 0.03
+
+
+def test_unfilled_noise_is_not_refused_without_a_seal(challenge):
+    del challenge["networks"]["two"]["noise"]["arguments"]["fill_below_cutoff"]
+    Pipeline(_write(challenge))._check_seal()
 
 
 @pytest.mark.parametrize(("without", "left"), [("noise", "one-burst"), ("sources", "one-noise")])
