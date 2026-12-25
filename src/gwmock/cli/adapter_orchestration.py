@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from itertools import accumulate, repeat
@@ -155,7 +159,7 @@ class PartPlan:
     next_first_segment: int
 
 
-def _plain_value(value: Any) -> Any:
+def plain_value(value: Any) -> Any:
     """A numpy scalar as the Python number it holds, anything else unchanged."""
     return value.item() if isinstance(value, np.generic) else value
 
@@ -163,6 +167,69 @@ def _plain_value(value: Any) -> Any:
 def _normalize_keys(values: dict[str, Any]) -> dict[str, Any]:
     """Convert YAML-style hyphenated keys into Python identifiers."""
     return {key.replace("-", "_"): value for key, value in values.items()}
+
+
+def digest_events(events: Iterable[Mapping[str, Any]]) -> str:
+    """SHA-256 of a list of events, equal for two draws of the same population."""
+    digest = hashlib.sha256()
+    for event in events:
+        digest.update(repr(sorted((str(key), plain_value(value)) for key, value in event.items())).encode())
+    return digest.hexdigest()
+
+
+#: The sampled list that the runs inside ``using_events`` take their events from.
+_SAMPLED_EVENTS: ContextVar[Sequence[Mapping[str, Any]] | None] = ContextVar("sampled_events", default=None)
+
+# Processors round a sine or a logarithm differently, by less than a part in 1e12 where it was measured. The limit is
+# relative to a parameter's largest value (1 s for a GPS time). What it lets through is replaced by the sampled numbers.
+_ROUNDING = 1e-9
+
+
+@contextmanager
+def using_events(events: Sequence[Mapping[str, Any]]) -> Iterator[None]:
+    """Give the runs inside the block exactly these events, sampled once from the population they are configured with.
+
+    Every run still draws its population and refuses events that differ by more than rounding. Machines with
+    different processors can disagree in the last digit, and then their files could not be told to hold the same events.
+    """
+    token = _SAMPLED_EVENTS.set(events)
+    try:
+        yield
+    finally:
+        _SAMPLED_EVENTS.reset(token)
+
+
+def _as_sampled(drawn: Sequence[Mapping[str, Any]], sampled: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The drawn events with the numbers of the sampled ones."""
+    scale: dict[str, float] = {}
+    for event in sampled:
+        for key, value in event.items():
+            if isinstance(value, float) and math.isfinite(value):
+                scale[key] = max(scale.get(key, 0.0), abs(value))
+
+    def same(key: str, one: Any, other: Any) -> bool:
+        if not (isinstance(one, float) and isinstance(other, float)):
+            # As they are written: 9 and 9.0 are equal, but give the events another digest.
+            return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
+        return (math.isnan(one) and math.isnan(other)) or math.isclose(
+            one, other, rel_tol=_ROUNDING, abs_tol=_ROUNDING * scale.get(key, 0.0)
+        )
+
+    events = []
+    for one, other in zip(drawn, sampled, strict=False):
+        if one.keys() != other.keys() or not all(same(key, plain_value(one[key]), other[key]) for key in one):
+            break
+        # In the type that was drawn, so that nothing else changes.
+        events.append(
+            {key: type(value)(other[key]) if isinstance(other[key], float) else value for key, value in one.items()}
+        )
+    if not len(events) == len(drawn) == len(sampled):
+        raise DeterministicRefusalError(
+            f"The population gives other events than the sampled ones ({len(drawn)} and {len(sampled)} events, the "
+            f"first difference in number {len(events) + 1}). Are its catalogue and the versions of gwmock and "
+            "gwmock-pop the same as when they were sampled?"
+        )
+    return events
 
 
 class _NoiseTemplateProxy:
@@ -264,6 +331,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._active_noise_output_arguments: dict[str, Any] = {}
         self._active_noise_file_name: str | list[str] | None = None
         self._active_overwrite = False
+        self._active_before_writing: Callable[[Iterable[Path]], None] | None = None
         self._noise_stream: Iterator[dict[str, Any]] | None = None
         self._noise_stream_position = 0
         # The glitch truth rows for the chunk this batch writes, read off the injector when
@@ -434,6 +502,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 orchestration_config.population,  # type: ignore[arg-type]
                 population_seed,
             )
+            if (sampled := _SAMPLED_EVENTS.get()) is not None:
+                population_events = _as_sampled(population_events, sampled)
         elif has_signal:
             source_type = str(orchestration_config.signal.source_type)  # type: ignore[union-attr]
 
@@ -532,9 +602,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return noise_arguments, detector_network, detector_resolution, resolved_detectors
 
     @classmethod
-    def count_events(cls, population_config: Any, seed: int) -> int:
-        """Draw the population of a run with this seed and return its number of events."""
-        return len(cls._build_population_context(population_config, derive_seed(seed, "population"))[0])
+    def draw_events(cls, population_config: Any, seed: int) -> list[dict[str, Any]]:
+        """Draw the population of a run with this seed, in the order the run takes its events."""
+        return cls._build_population_context(population_config, derive_seed(seed, "population"))[0]
 
     @classmethod
     def _build_population_context(
@@ -857,7 +927,14 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             resolved["noise"] = {"arguments": noise_resolved}
         return resolved
 
-    def set_batch_context(self, *, batch: Any, output_directory: Path, overwrite: bool) -> None:
+    def set_batch_context(
+        self,
+        *,
+        batch: Any,
+        output_directory: Path,
+        overwrite: bool,
+        before_writing: Callable[[Iterable[Path]], None] | None = None,
+    ) -> None:
         """Resolve per-batch output directories and runtime arguments."""
         if batch.simulator_config.signal is not None:
             signal_output = batch.simulator_config.signal.output
@@ -886,6 +963,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             self._active_duty_cycle_output = duty_cycle_config.output
         self._active_overwrite = overwrite
+        self._active_before_writing = before_writing
+
+    def before_writing(self, files: Iterable[Path]) -> None:
+        """Name the files about to be written to whoever asked for it, who may refuse them."""
+        if self._active_before_writing is not None:
+            self._active_before_writing(files)
 
     def simulate(self) -> AdapterOrchestrationResult:
         """Generate signal and/or noise for the current batch depending on active adapters."""
@@ -922,9 +1005,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._duty_cycle_output_format()
         self.duty_cycle_channels()
         paths = self.duty_cycle_output_paths()
+        directory = self._active_duty_cycle_output_directory
+        self.before_writing([*paths.values(), *(directory / name for name in self._stale_segment_files())])
         if self._active_overwrite:
             return
-        directory = self._active_duty_cycle_output_directory
         existing = [str(path) for path in paths.values() if path.exists()]
         existing += [str(directory / name) for name in self._stale_segment_files() if (directory / name).exists()]
         if existing:
@@ -1557,10 +1641,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     @cached_property
     def events_digest(self) -> str:
         """SHA-256 of every event of the whole population, by which two runs prove they drew the same one."""
-        digest = hashlib.sha256()
-        for event in self._population_events:
-            digest.update(repr(sorted((str(key), _plain_value(value)) for key, value in event.items())).encode())
-        return digest.hexdigest()
+        return digest_events(self._population_events)
 
     def _placement_key(self, position: int) -> float:
         """Return the time the event at *position* starts, for ordering consumption.
@@ -2423,11 +2504,15 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             first = str(channel_raw[0])
             channel_str = first.split(":", 1)[1] if ":" in first else first
-        elif len(noise_detectors) == 1 and str(channel_raw).startswith(f"{noise_detectors[0]}:"):
+        elif (
+            len(noise_detectors) == 1
+            and ":" in str(channel_raw)
+            and noise_detectors[0] in str(channel_raw).partition(":")[0]
+        ):
             # `{{ detectors }}:STRAIN` over a one-element detector list expands to a string rather
-            # than a one-element list, and the string already carries the detector prefix. Adding
-            # it again would name the channel `ET1:ET1:STRAIN`, unlike the signal file of the
-            # same run.
+            # than a one-element list, and the string already carries a prefix, the detector's name
+            # or one built from it such as `ET1_SITE:STRAIN`. Adding another would name the channel
+            # `ET1:ET1:STRAIN`, unlike the signal file of the same run.
             channels_dict = {noise_detectors[0]: str(channel_raw)}
             channel_str = str(channel_raw).split(":", 1)[1]
         else:
@@ -2441,6 +2526,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                     f"Noise adapter output(s) already exist: {', '.join(str(path) for path in existing)}. "
                     "Use overwrite=True to overwrite them."
                 )
+        self.before_writing(output_paths)
 
         # The batch's epoch reaches the injector before the chunk is drawn, so each glitch is
         # recorded against the GPS time of the frame it lands in rather than a time the injector

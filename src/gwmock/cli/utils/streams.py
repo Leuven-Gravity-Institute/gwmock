@@ -497,7 +497,7 @@ def _names_can_coincide(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
     return True
 
 
-def _timing(config: Config) -> dict[str, float]:
+def segment_timing(config: Config) -> dict[str, float]:
     from gwmock.cli.utils.config_resolution import resolve_timing  # noqa: PLC0415
 
     return resolve_timing({key.replace("-", "_"): value for key, value in config.globals.simulator_arguments.items()})
@@ -508,7 +508,7 @@ def segment_starts(config: Config) -> list[float]:
 
     With a duration such as 0.2 s, multiples of it differ from these in the last bits.
     """
-    timing = _timing(config)
+    timing = segment_timing(config)
     steps = itertools.repeat(timing["duration"] + timing["segment_gap"], int(timing["max_samples"]) - 1)
     return list(itertools.accumulate(steps, initial=timing["start_time"]))
 
@@ -540,10 +540,46 @@ def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
     class Timing(TimeSeriesMixin, Simulator):
         """The timing of a run, without what it generates."""
 
-    segment = Timing(**_timing(config))
+    segment = Timing(**segment_timing(config))
     for counter, start in enumerate(segment_starts(config)):
         segment.counter, segment.start_time = counter, Quantity(start, unit="s")
         yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}
+
+
+def refuse_repeated_names(config: Config, merged: str | None = None) -> None:
+    """Refuse file names that do not tell the segments of a stream apart, since each would replace the one before.
+
+    Args:
+        config: The stream's configuration.
+        merged: The file name of the merged strain, to check it instead of the stream's own.
+
+    Raises:
+        ValueError: If two segments have one file name, whatever the detector.
+    """
+    targets = (
+        [("merge", Path(), merged, True)] if merged is not None else _output_targets(config)
+    )  # each with a detector's own name, so two of one segment were compared when the file was read
+    # The segment lists cover the whole run, and are the same in every segment.
+    lists = {
+        name
+        for fixed in _DUTY_CYCLE_FIXED_NAMES
+        for name in _with_detector_tokens(fixed, section_detectors(config).get("duty_cycle"))
+    }
+    resolved = functools.cache(Path.resolve)  # one directory can be spelled in several ways
+    owner: dict[Path, tuple[int, int]] = {}
+    for segment, values in enumerate(_values_by_segment(config)):
+        for index, (section, directory, name, is_template) in enumerate(targets):
+            filled = name
+            if is_template:
+                filled = _TEMPLATE_VARIABLE.sub(lambda match, values=values: values.get(match[1], match[0]), name)
+            path = directory / filled
+            before = owner.setdefault(resolved(path.parent) / path.name, (segment, index))
+            is_list = section == "duty-cycle" and name in lists
+            if before[0] != segment and not (is_list and before[1] == index):
+                raise ValueError(
+                    f"The file name {name!r} is the same for several segments, or as {targets[before[1]][2]!r} in "
+                    "another segment, so one file would replace the other. Put '{{ start_time }}' in it."
+                )
 
 
 def _coincide_in_a_segment(config: Config, a: tuple[str, bool], b: tuple[str, bool]) -> bool:

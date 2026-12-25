@@ -10,7 +10,7 @@ and sources into one file per detector and frame, with nothing named on the comm
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +62,8 @@ def merge_networks(
     networks: list[str] | None = None,
     part: str | None = None,
     overwrite: bool = False,
+    events: Mapping[str, str] | None = None,
+    before_writing: Callable[[set[Path]], None] | None = None,
     options: dict[str, Any],
 ) -> None:
     """Write the combined strain of every network of a configuration, or of the ones named.
@@ -74,6 +76,9 @@ def merge_networks(
         networks: The networks to merge, or None for all.
         part: ``k/n`` to merge the k-th of n shares of the frames, for a job array.
         overwrite: Whether to replace merged files that exist.
+        events: The digest of the event list each stream was to be made from, by stream, to refuse any other.
+        before_writing: Called with the merged files and records of each network once its streams are found
+            complete, before anything is written; it may raise to refuse them.
         options: The options of a merge that concern its record.
 
     Raises:
@@ -97,7 +102,17 @@ def merge_networks(
         if share is not None:
             low, high = ((share.index - 1 + shift) * len(segments) // share.count for shift in (0, 1))
             chosen = segments[low:high]
-        _merge_network(name, strain, streams, segments, set(chosen), overwrite=overwrite, options=options)
+        _merge_network(
+            name,
+            strain,
+            streams,
+            segments,
+            set(chosen),
+            overwrite=overwrite,
+            events=events or {},
+            before_writing=before_writing,
+            options=options,
+        )
 
 
 def _merge_network(
@@ -108,17 +123,80 @@ def _merge_network(
     chosen: set[float],
     *,
     overwrite: bool,
+    events: Mapping[str, str],
+    before_writing: Callable[[set[Path]], None] | None,
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
-    from gwmock.cli.merge import _check_hashes, _merge_files, write_split_frames
+    from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, temporary_record, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
+
+    targets, splits = _targets(name, strain, streams, segments, events)
+    # Those of the other shares too, whose jobs would find a missing file only after this one has written.
+    parts = {whole: sources for split in splits.values() for whole, (_, sources) in split.frames.items()}
+    paths = {path for frame in targets.values() for path, _ in frame.sources}
+    paths |= {path for whole, sources in parts.items() if not whole.is_file() for path, _ in sources}
+    absent = sorted(str(path) for path in paths - set(parts) if not path.is_file())
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} file(s) of network '{name}' are missing though their records are there, such as "
+            f"{absent[0]}. Nothing was merged for this network."
+        )
+    targets = {target: frame for target, frame in targets.items() if float(frame.t0) in chosen}
+    written = {path for target in targets for path in (target, target.with_suffix(".metadata.yaml"))}
+    if options["split_metadata"]:
+        written |= {private_metadata_path(target.with_suffix(".metadata.yaml")) for target in targets}
+    existing = sorted(str(path) for path in written if path.exists())
+    if existing and not overwrite:
+        raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
+    missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
+    unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
+    sources = {
+        source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
+    }
+    typer.echo(f"Network {name}: checking the streams' files...")
+    # All of them before anything is written, so a file that is refused leaves no half-merged network.
+    _check_hashes([path for path, _ in sorted(sources)], [str(record) for _, record in sorted(sources)])
+    if before_writing is not None:
+        frames = {*targets, *unwritten}
+        records = {frame.with_suffix(".metadata.yaml") for frame in frames}
+        private = {private_metadata_path(record) for record in records} if options["split_metadata"] else set()
+        temporary = {temporary_output(frame) for frame in frames} | {temporary_record(record) for record in records}
+        before_writing(frames | records | private | temporary)
+    for stream, frames_to_add in missing.items():
+        if frames_to_add:
+            write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
+        typer.echo(f"{stream}: the parts are added up.")
+    for target, frame in targets.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        channel = _rendered(strain, frame)[1]
+        _merge_files(
+            file_names=[path for path, _ in frame.sources],
+            channels=[frame.channel],
+            output=str(target),
+            output_channel=None if channel == frame.channel else channel,
+            metadata=[str(record) for _, record in frame.sources],
+            copy_channel=list(frame.state_vectors),
+            checked=True,
+            **options,
+        )
+    typer.echo(f"Network {name}: merged {len(strain.streams)} streams into {len(targets)} files.")
+
+
+def _targets(
+    name: str,
+    strain: NetworkStrain,
+    streams: Mapping[str, Config],
+    segments: list[float],
+    events: Mapping[str, str],
+) -> tuple[dict[Path, _Frame], dict[str, SplitStream]]:
+    """Every merged file of a network with the frame it holds, and the streams that were run in parts."""
     from gwmock.cli.utils.streams import section_detectors
 
     outputs = {}
     splits: dict[str, SplitStream] = {}
     for stream in strain.streams:
-        outputs[stream], split = _stream_outputs(stream, streams[stream])
+        outputs[stream], split = _stream_outputs(stream, streams[stream], events.get(stream))
         if split is not None:
             splits[stream] = split
     masked = [stream for stream in strain.streams if streams[stream].orchestration.duty_cycle is not None]
@@ -140,53 +218,98 @@ def _merge_network(
             f"The merged files of network '{name}' would share a name: 'file_name' under 'merge' needs "
             "{{ detectors }} and {{ start_time }}."
         )
-    # Those of the other shares too, whose jobs would find a missing file only after this one has written.
-    parts = {whole: sources for split in splits.values() for whole, (_, sources) in split.frames.items()}
-    paths = {path for frame in frames for path, _ in frame.sources}
-    paths |= {path for whole, sources in parts.items() if not whole.is_file() for path, _ in sources}
-    absent = sorted(str(path) for path in paths - set(parts) if not path.is_file())
-    if absent:
-        raise FileNotFoundError(
-            f"{len(absent)} file(s) of network '{name}' are missing though their records are there, such as "
-            f"{absent[0]}. Nothing was merged for this network."
+    return targets, splits
+
+
+def merged_files(name: str, strain: NetworkStrain, streams: Mapping[str, Config]) -> list[Path]:
+    """The merged files of a network whose streams have all been run."""
+    from gwmock.cli.utils.streams import segment_starts
+
+    return list(_targets(name, strain, streams, segment_starts(streams[strain.streams[0]]), {})[0])
+
+
+def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> list[str]:
+    """The names of a network's merged files in the first segment, before any stream has been run."""
+    from gwmock.cli.utils.streams import segment_timing
+
+    config = streams[strain.streams[0]]
+    timing = segment_timing(config)
+    t0, duration = (
+        int(value) if float(value).is_integer() else value for value in (timing["start_time"], timing["duration"])
+    )
+    return [
+        _rendered(strain, SimpleNamespace(detector=detector, t0=t0, duration=duration))[0]
+        for detector in _channel_detectors(config)
+    ]
+
+
+def check_channel_names(network: str, strain: NetworkStrain, streams: Mapping[str, Config]) -> None:
+    """Refuse channel names under which the files of a network's streams could not be merged.
+
+    Raises:
+        ValueError: If the names before the colon do not tell the detectors, if they use another template variable, or
+            if the streams do not have the same channels.
+    """
+    first = strain.streams[0]
+    for stream in strain.streams:
+        try:
+            _channel_detectors(streams[stream])
+        except ValueError as error:
+            raise ValueError(f"Network '{network}', stream '{stream}': {error}") from None
+        one, other = (_channels(streams[name]) for name in (first, stream))
+        if one != other:
+            raise ValueError(
+                f"Network '{network}': 'channel' under 'output' is {one[0]!r} in stream '{first}' but {other[0]!r} in "
+                f"stream '{stream}'. It must be the same in all streams, or they could not be merged."
+            )
+
+
+def _channels(config: Config) -> list[Any]:
+    """The different 'channel' settings of a stream's strain, one unless its sections disagree."""
+    settings = (getattr(config.orchestration, section, None) for section in ("noise", "signal"))
+    given = [section.output.arguments.get("channel") for section in settings if section is not None]
+    return [channel for index, channel in enumerate(given) if channel not in given[:index]]
+
+
+def _channel_detectors(config: Config) -> list[str]:
+    """What a stream's channels call its detectors, which is what the merge names its files after.
+
+    Raises:
+        ValueError: If there is not one channel for each detector, with the detector before the colon, or if they use
+            another template variable. Those can differ between the streams, parts or files that are merged.
+    """
+    from gwmock.cli.utils.streams import section_detectors
+    from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
+
+    found: set[str] = set()
+    for section, detectors in section_detectors(config).items():
+        settings = getattr(config.orchestration, section, None)
+        if section == "duty_cycle" or settings is None:
+            continue
+        given = settings.output.arguments.get("channel")
+        advice = (
+            f"'channel' under 'output' is {given!r}, but needs the detector before the colon, as in "
+            "'{{ detectors }}:STRAIN', or a list with one such name for each detector, in their order"
         )
-    targets = {target: frame for target, frame in targets.items() if float(frame.t0) in chosen}
-    written = {path for target in targets for path in (target, target.with_suffix(".metadata.yaml"))}
-    if options["split_metadata"]:
-        written |= {private_metadata_path(target.with_suffix(".metadata.yaml")) for target in targets}
-    existing = sorted(str(path) for path in written if path.exists())
-    if existing and not overwrite:
-        raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
-
-    missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
-    unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
-    sources = {
-        source for frame in targets.values() for file in frame.sources for source in unwritten.get(file[0], [file])
-    }
-    typer.echo(f"Network {name}: checking the streams' files...")
-    # All of them before anything is written, so a file that is refused leaves no half-merged network.
-    _check_hashes([path for path, _ in sorted(sources)], [str(record) for _, record in sorted(sources)])
-    for stream, frames_to_add in missing.items():
-        if frames_to_add:
-            write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
-        typer.echo(f"{stream}: the parts are added up.")
-    for target, frame in targets.items():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        channel = _rendered(strain, frame)[1]
-        _merge_files(
-            file_names=[path for path, _ in frame.sources],
-            channels=[frame.channel],
-            output=str(target),
-            output_channel=None if channel == frame.channel else channel,
-            metadata=[str(record) for _, record in frame.sources],
-            copy_channel=list(frame.state_vectors),
-            checked=True,
-            **options,
-        )
-    typer.echo(f"Network {name}: merged {len(strain.streams)} streams into {len(targets)} files.")
+        try:
+            filled = expand_template_variables(given, SimpleNamespace(detectors=detectors))
+            if "{{" in str(filled):  # a filter, as in '{{ detectors | lower }}', which gwmock does not have
+                raise UnknownTemplateVariableError("it has a placeholder that is no variable's name")
+        except UnknownTemplateVariableError as error:
+            raise ValueError(f"{advice}. It takes no template variable but '{{{{ detectors }}}}': {error}") from None
+        parts = [str(channel).partition(_SEPARATOR) for channel in (filled if isinstance(filled, list) else [filled])]
+        names = [name for name, _, _ in parts]
+        # Without the detector, the noise puts it in front of the name but the signal does not.
+        complete = all(separator for _, separator, _ in parts) and len(set(names)) == len(names) == len(detectors)
+        if not complete or not all(map(str.__contains__, names, detectors)):
+            raise ValueError(f"{advice}.")
+        if section == "noise" and any(_SEPARATOR in after for _, _, after in parts):
+            raise ValueError(f"'channel' under 'output' is {given!r}, but noise channels take one colon.")
+        found |= set(names)
+    return sorted(found)
 
 
-def _rendered(strain: NetworkStrain, frame: _Frame) -> tuple[str, str]:
+def _rendered(strain: NetworkStrain, frame: _Frame | SimpleNamespace) -> tuple[str, str]:
     """The name and channel of a frame's merged file."""
     from gwmock.cli.utils.template import expand_template_variables
 
@@ -314,6 +437,8 @@ class _Records:
         self._directories: dict[str, tuple[Config, dict[str, Path]]] = {}
         #: The records read whose other settings hold shortened paths still.
         self.shortened: set[Path] = set()
+        #: The digests of the event lists the records read were made from.
+        self.events: set[str | None] = set()
 
     def read(self, file: Path) -> dict[str, Any]:
         return self.complete(file, json.loads(file.read_text(encoding="utf-8")))
@@ -322,6 +447,7 @@ class _Records:
         """The *record* of *file* with its paths."""
         from gwmock.cli.utils.metadata import load_private_metadata, with_private_details
 
+        self.events.add((record.get("population") or {}).get("events_sha256"))
         if not record.get("private_metadata") or load_private_metadata(file, record) is not None:
             return with_private_details(file, record)
         self.shortened.add(file)
@@ -374,7 +500,16 @@ class _Records:
         return self._directories[key]
 
 
-def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitStream | None]:
+def _check_events(stream: str, found: set[str | None], events: str | None) -> None:
+    """Refuse a stream made from another event list than the one with the digest *events*."""
+    if events is not None and found != {events}:
+        raise ValueError(
+            f"Stream '{stream}' was made from another list of events than the one sampled for its source. Nothing was "
+            "merged for this network. Remove the stream's frames and records and generate it again."
+        )
+
+
+def _stream_outputs(stream: str, config: Config, events: str | None = None) -> tuple[list[_Output], SplitStream | None]:
     """The files of one stream, those of a split stream as they are once its parts are added up."""
     from gwmock.cli.utils.parts import PARTS_DIRECTORY, load_split_stream
 
@@ -391,6 +526,7 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
             split = load_split_stream(directory, complete=reader.complete)
         except ValueError as error:
             raise ValueError(f"Stream '{stream}': {error}") from error
+        _check_events(stream, reader.events, events)
         # The parts have been compared with each other, so one record speaks for all.
         first = next(record for _, sources in split.frames.values() for _, record in sources)
         _check_configuration(stream, config, [(reader.read(first), first in reader.shortened)])
@@ -401,6 +537,7 @@ def _stream_outputs(stream: str, config: Config) -> tuple[list[_Output], SplitSt
     if not records:
         raise ValueError(f"Stream '{stream}' has not been run: {directory} holds no record. Nothing was merged.")
     documents = {file: reader.read(file) for file in records}
+    _check_events(stream, reader.events, events)
     _check_configuration(stream, config, ((document, file in reader.shortened) for file, document in documents.items()))
     return [output for file, document in documents.items() for output in _record_outputs(file, document)], None
 

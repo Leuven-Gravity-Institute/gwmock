@@ -20,7 +20,7 @@ import stat
 import subprocess
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
 from functools import cache, partial
@@ -80,6 +80,10 @@ _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 #: The metadata directory's index of batch records.
 METADATA_INDEX_FILE_NAME = "index.yaml"
+
+#: All the indexes of a records directory.
+INDEX_FILE_NAMES = (METADATA_INDEX_FILE_NAME, *(spec.index_file_name for spec in TRUTH_INDEXES))
+
 #: Suffix of the sidecar lock file an index is updated under.
 INDEX_LOCK_SUFFIX = ".lock"
 logger.setLevel(logging.DEBUG)
@@ -843,6 +847,8 @@ def update_metadata_index(
         else:
             index = {}
 
+        # A batch written again may have other files than whatever had its record's name before
+        index = {name: record for name, record in index.items() if record != metadata_file_name}
         # Add entries for all output files
         for output_file in output_files:
             index[output_file.name] = metadata_file_name
@@ -1901,6 +1907,57 @@ def _rebuild_index(spec: IndexSpec, metadata_directory: Path, encoding: str = "u
     return RebuiltIndex(index_file=index_file, batches=contributing, events=len(index))
 
 
+def _is_sidecar(file: Path) -> bool:
+    """Whether *file* is what an index is locked through: a regular file with a digest, or nothing, in it."""
+    if file.is_symlink() or not file.is_file():
+        return False
+    try:
+        return re.fullmatch(r"\s*([0-9a-f]{64}|absent)?\s*", file.read_text(encoding="utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
+
+
+def restore_indexes(metadata_directory: Path, is_own: Callable[[Path], bool]) -> None:
+    """Make the indexes of a stopped run again from its batch records, so that it can add to them.
+
+    What is there may have been put there since, and need not even be an index, so it is moved aside. So is a record
+    that is none, or that the run has not written.
+
+    Args:
+        metadata_directory: Directory holding ``*.metadata.json`` and the indexes.
+        is_own: Says of a record whether the run has written it.
+    """
+    for name in INDEX_FILE_NAMES:
+        lock_file = _index_lock_file(file := metadata_directory / name)
+        if not (os.path.lexists(file) or os.path.lexists(lock_file)):
+            continue
+        if os.path.lexists(lock_file) and not _is_sidecar(lock_file):
+            _set_aside(lock_file)
+        # The sidecar itself stays: another writer can hold the lock on it, which a new one would not honour.
+        with _exclusive_index_lock(file):
+            if os.path.lexists(file):
+                _set_aside(file)
+            if lock_file.exists():
+                os.truncate(lock_file, 0)  # the digest of the index that is gone
+    index: dict[str, str] = {}
+    for file in sorted(metadata_directory.glob("*.metadata.json")):
+        if not is_own(file):
+            _set_aside(file)
+            continue
+        try:
+            record = json.loads(file.read_text(encoding="utf-8"))
+            for spec in TRUTH_INDEXES:
+                _validated_batch_metadata(spec, file, record)
+            index |= {Path(output).name: file.name for output in record["output_files"]}
+        except (OSError, ValueError, KeyError, TypeError, IndexRebuildError):
+            _set_aside(file)
+    if index:
+        _atomically_write_index(metadata_directory / METADATA_INDEX_FILE_NAME, index)
+        for spec in TRUTH_INDEXES:
+            if _index_from_batch_metadata(spec, metadata_directory, "utf-8")[1]:
+                _rebuild_index(spec, metadata_directory)
+
+
 def _require_batch_metadata(metadata_directory: Path) -> list[Path]:
     """Return the batch metadata files in *metadata_directory*, refusing if there are none.
 
@@ -2614,6 +2671,7 @@ def process_batch(
                 simulator=simulator,
                 output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
             )
+            cast(AdapterOrchestrator, simulator).before_writing(signal_output_files)
             if first_files is not None:
                 first_files.prepare(signal_output_files)
             simulator.save_data(
@@ -2991,17 +3049,16 @@ def _remove_records(record: Path) -> None:
     batch_file = re.compile(
         rf"{re.escape(simulator_name)}-\d+\.(metadata\.json|private\.json|metadata{re.escape(STATE_FILE_INFIX)}.*\.npy)"
     )
-    indexes = (METADATA_INDEX_FILE_NAME, SIGNAL_INDEX.index_file_name, GLITCH_INDEX.index_file_name)
-    index_files = {name + suffix for name in indexes for suffix in ("", ".lock")}
+    index_files = {name + suffix for name in INDEX_FILE_NAMES for suffix in ("", ".lock")}
     for file in list(record.parent.iterdir()):
         if file.name in index_files or batch_file.fullmatch(file.name):
             file.unlink()
 
 
 def _set_aside(file: Path) -> None:
-    """Rename *file* to a free name beside it."""
+    """Rename *file* to a name beside it that nothing has, not even a broken link."""
     number = 1
-    while (target := file.with_name(f"{file.name}.interrupted-{number}")).exists():
+    while os.path.lexists(target := file.with_name(f"{file.name}.interrupted-{number}")):
         number += 1
     file.rename(target)
     logger.warning("Moved %s, left by a run that was stopped, to %s.", file, target.name)
@@ -3019,6 +3076,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     ignore_checkpoint: bool = False,
     allow_version_change: bool = False,
     max_retries: int = 3,
+    before_writing: Callable[[Iterable[Path]], None] | None = None,
+    on_complete: Callable[[], None] | None = None,
 ) -> None:
     """Execute a complete simulation plan.
 
@@ -3055,6 +3114,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             of refusing (:func:`require_matching_versions`), with a warning naming them. For a
             version change known not to alter what the run writes.
         max_retries: Maximum retries per batch
+        on_complete: Called once every batch is written, before the checkpoint is removed. A caller that notes
+            the end of the run here can be stopped at any time: a run without the note still has its checkpoint.
     """
     logger.info("Executing simulation plan: %d batches", plan.total_batches)
 
@@ -3088,7 +3149,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     # The projection effects as resolved, not only as written: a configuration that omits them gets
     # the defaults, which are not in the config hash and are not what an older gwmock projected with.
     plan_sha256 = run_fingerprint(
-        [batch.config_sha256 for batch in plan.batches],
+        [batch.resume_sha256 or batch.config_sha256 for batch in plan.batches],
         output_directory,
         metadata_directory,
         referenced_populations,
@@ -3194,7 +3255,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
             first_files = None
-            if is_part and not resuming:
+            if is_part and not resuming and before_writing is None:  # who else knows what an earlier run left
                 recorded = any(metadata_directory.glob("*.metadata.json"))
                 if recorded and not stopped_in_first_batch and not overwrite:
                     raise FileExistsError(
@@ -3295,6 +3356,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                                 batch=_batch,
                                 output_directory=_output_directory,
                                 overwrite=_overwrite,
+                                **({} if before_writing is None else {"before_writing": before_writing}),
                             )
 
                         # Generate data by calling next() - this advances simulator state
@@ -3312,6 +3374,9 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                             first_files=_first_files,
                         )
 
+                        if before_writing is not None:
+                            record = metadata_directory / f"{_batch.simulator_name}-{_batch.batch_index}.metadata.json"
+                            before_writing([record, private_metadata_path(record)])
                         # Only save metadata if data save succeeded
                         # This ensures metadata only exists for successfully saved data
                         save_batch_metadata(
@@ -3392,6 +3457,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                     )
                     raise
 
+    if on_complete is not None:
+        on_complete()
     # All batches completed successfully - clean up checkpoint files.
     # First let go of every spilled tail, so its file can be removed: on Windows a file cannot be deleted
     # while it is mapped. The last simulator, the checkpoint's copy of each tail and the last batch's

@@ -3,6 +3,162 @@
 The `gwmock batch` command allows you to build and submit gwmock simulations as
 batch jobs on a cluster running either **Slurm** or **HTCondor**.
 
+## A whole data challenge with one command
+
+`gwmock run` takes a configuration with
+[sources and networks](configuration.md#sources-and-networks) from its events to
+merged strain, and seals it for a blind release if the file asks for that:
+
+```bash
+gwmock run mdc.yaml --dry-run # show the jobs, and write their scripts
+gwmock run mdc.yaml
+```
+
+| Stage      | Jobs                                   | What it does                                                                                 |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `sample`   | one                                    | Draws the events of every source once, and downloads catalogues, glitch data and ephemerides |
+| `generate` | one per stream, split as `chunks` says | Generates the frames, after checking that the events are the sampled ones                    |
+| `merge`    | one per network                        | Adds up the parts, then the network's streams, after checking every file against its record  |
+| `seal`     | one, with a `seal` section             | Fills the release directory and writes the archive to withhold                               |
+
+With a `batch` section, the stages are submitted together as jobs that wait for
+the ones they need: Slurm jobs with dependencies, or an HTCondor DAG. Without
+one, or with `--local`, they run one after another on this machine.
+
+**To go on after a failure, give the same command again.** It submits only the
+tasks that have not finished, and a stopped stream resumes after its last
+finished frame, or starts over if it was still writing its first. It never
+writes over files that were there before it began. The command is refused while
+jobs it submitted are still waiting or running, also with `--task`. When a job
+fails, the jobs that need it do not start.
+
+The configuration cannot change once the first task has finished, except for its
+`batch` settings: a longer time limit, for example. `n-chunks` of a stream can
+change until the stream has begun.
+
+`n-chunks` is the largest number of parts. If a source has fewer events, its
+events are split into one part each, and the other tasks end at once without
+writing anything. They still wait in the queue, so choose a number that suits
+the span. `chunks` is refused where it would have no effect: without `n-chunks`
+or `enabled`, with an unknown setting, or for noise, glitches, the sampling or
+the seal.
+
+### Settings for the other stages
+
+A stream's job settings are the shared `batch` section and that of its source or
+network. The other stages use the shared section with their own part of
+`batch.stages` merged over it:
+
+```yaml
+batch:
+    scheduler: slurm
+    job-name: mdc
+    resources: { mem: 16GB, cpus-per-task: 1 }
+    submit: { time: '72:00:00' }
+    stages:
+        sample:
+            submit: { time: '2:00:00' }
+        merge:
+            chunks: { enabled: true, n-chunks: 50 } # 50 tasks for each network
+            submit: { time: '4:00:00' }
+```
+
+Where one login serves several Slurm clusters, name one with `clusters` in the
+shared `submit` settings. All jobs must run on it, because Slurm jobs cannot
+wait for jobs on another cluster.
+
+HTCondor needs a working directory without spaces, quotes or `$` in its path.
+
+The `channel` under `output` needs the detector before the colon, as in
+`{{ detectors }}:STRAIN`, or must be a list with one such name for each
+detector, in their order. It must be the same in all streams of a network, so
+leave out `{{ component }}`. It takes no template variable but
+`{{ detectors }}`. This is checked before the first job.
+
+The jobs use the gwmock that submitted them, so its environment must be in a
+directory the compute nodes can read. You need `extra_lines` only for other
+set-up, such as loading modules. If these lines bring another gwmock than the
+node had before them, such as that of an environment they activate, the jobs use
+that one.
+
+### Sealing a blind release
+
+Add a `seal` section:
+
+```yaml
+seal:
+    directory: release # the default
+    archive: withheld.tar # the default
+```
+
+The directory then holds the merged strain, in one folder for each network, and
+`SHA256SUMS`. The archive holds the configuration, the event lists and all
+records; keep it back until the reveal. See
+[Releasing Blind Data](blind-release.md).
+
+The settings are checked before the first job. Refused are:
+
+- a master seed that can be guessed
+- a network without noise, whose strain would show its signals, and one without
+  a source
+- an archive inside the release directory or the other way round, and one named
+  like a network or the checksum file
+- names of merged files or networks that the seal does not take
+- a release directory that is not empty, and an archive that exists already
+- a release directory or an archive that cannot be written, or that overlaps
+  what the pipeline reads or writes, including `pipeline/`
+
+The seal then checks the files themselves, at the end.
+
+### Files
+
+Everything is under `pipeline/` in the working directory: `events/` has the
+event list of each source, `done/` a marker for each finished task, `begun/` one
+for each task that was stopped or is running, `usage/` the time and memory each
+stream took, and `jobs/0001/` the scripts and logs of the first submission. The
+event lists give the answer to a blind challenge, so keep the directory private.
+To generate a finished stream again, delete its markers, frames and records. Its
+network is then merged and sealed again too, so if there is a sealed release
+already, move its directory and archive away first.
+
+A task notes the names of its files before it writes them. If a file with one of
+these names is there and no note has it, the task stops and names it: move that
+file away and give the same command again. What a stopped task left unfinished
+is kept, renamed to end in `.interrupted-1`; delete it once you do not need it.
+In the release directory it goes to `release.interrupted-1` beside it, so that
+it is never published. Only finished files that are made again are replaced, and
+only if their content is still the same. All of `pipeline/` is the pipeline's
+own, so do not put files there.
+
+Every job takes its events from these lists, so all networks and parts hold the
+same ones, whatever processors the nodes have. Each job also draws the events
+itself and stops if they differ from the list, which means that the catalogue or
+a package changed after the sampling. Differences of up to a part in $10^9$ of a
+parameter's largest value count as rounding: up to 1 s for a GPS time. They do
+not reach the data, which use the numbers in the list.
+
+### Compute nodes without a network connection
+
+Run the first stage yourself on the login node. The jobs then find its files in
+the cache, and `gwmock run` starts with the second stage:
+
+```bash
+gwmock run mdc.yaml --task sample
+gwmock run mdc.yaml
+```
+
+Let the task finish first: a job that finds its task running already fails, and
+the jobs that need it do not start.
+
+That stage downloads what the jobs need: catalogues, glitch data and the
+ephemeris tables of the [projection effects](configuration.md).
+
+Every node must see the working directory and your home directory, where the
+caches are. To keep them elsewhere, set `XDG_CACHE_HOME` to a directory that the
+login node and all compute nodes share, and set it in the jobs as well, with
+`extra_lines`. The same holds for `GWMOCK_SIGNAL_CACHE_DIR`, if you set it for
+the ephemeris tables.
+
 ## Overview
 
 The `gwmock batch` command has two mutually exclusive modes:

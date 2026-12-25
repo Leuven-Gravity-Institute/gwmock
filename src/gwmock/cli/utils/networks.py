@@ -57,7 +57,11 @@ LAYOUT_KEYS = frozenset({NETWORKS_KEY, SOURCES_KEY})
 STRAIN = "strain"
 MERGE_KEY = "merge"
 
-_TOP_LEVEL_KEYS = frozenset({SEED_KEY, "globals", "output", MERGE_KEY, "batch", SOURCES_KEY, NETWORKS_KEY})
+#: The section that has ``gwmock run`` seal the merged strain for a blind release.
+SEAL_KEY = "seal"
+
+_TOP_LEVEL_KEYS = frozenset({SEED_KEY, "globals", "output", MERGE_KEY, "batch", SOURCES_KEY, NETWORKS_KEY, SEAL_KEY})
+_SEAL_KEYS = frozenset({"directory", "archive"})
 _MERGE_KEYS = frozenset({"file_name", "channel"})
 _SOURCE_KEYS = frozenset({SEED_KEY, "population", "signal", "batch"})
 _NETWORK_KEYS = frozenset({"detectors", NOISE, "glitches", "duty-cycle", SOURCES_KEY, "batch"})
@@ -430,6 +434,7 @@ def expand_networks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[Compo
         if reserved in sources:
             raise ValueError(f"A source cannot be named '{reserved}': a network's own files have that name.")
     _section(raw.get(MERGE_KEY), f"'{MERGE_KEY}'", _MERGE_KEYS)
+    seal_paths(raw)
     # Every source, also one that no network consumes: a misspelt key is refused before the source is used.
     sources = {name: _section(settings, f"Source '{name}'", _SOURCE_KEYS) for name, settings in sources.items()}
     expansion = _Expansion(raw)
@@ -443,6 +448,21 @@ def expand_networks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[Compo
     if expansion.batch is not None:
         expanded["batch"] = expansion.batch
     return expanded, expansion.components
+
+
+def seal_paths(raw: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The release directory and the archive of withheld files, or None for a file that does not ask for a seal.
+
+    Raises:
+        ValueError: If the section is malformed.
+    """
+    if SEAL_KEY not in raw:
+        return None
+    given = {"directory": "release", "archive": "withheld.tar", **_section(raw[SEAL_KEY], f"'{SEAL_KEY}'", _SEAL_KEYS)}
+    for key, value in given.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"'{key}' under '{SEAL_KEY}' must be a path, got {value!r}.")
+    return given["directory"], given["archive"]
 
 
 def network_strain(raw: Mapping[str, Any]) -> dict[str, NetworkStrain]:

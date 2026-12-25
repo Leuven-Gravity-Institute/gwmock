@@ -5,7 +5,7 @@ A sub-command to handle data generation using simulation plans.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -145,7 +145,7 @@ def _log_components(components: Iterable[Component], selected: Mapping[str, Conf
         orchestration = selected[streams[0]].orchestration
         events = ""
         if orchestration.population is not None:
-            events = f", {AdapterOrchestrator.count_events(orchestration.population, component.seed)} events"
+            events = f", {len(AdapterOrchestrator.draw_events(orchestration.population, component.seed))} events"
         logger.info(
             "%s: seed %d (%s)%s, for %s",
             component.name,
@@ -175,6 +175,10 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
     isolate: bool = False,
     streams: list[str] | None = None,
     part: str | None = None,
+    configuration_sha256: str | None = None,
+    before_writing: Callable[[Iterable[Path]], None] | None = None,
+    on_complete: Callable[[], None] | None = None,
+    resource_file: Path | None = None,
 ) -> None:
     """Internal implementation of simulate command that accepts both str and list[str].
 
@@ -198,6 +202,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         isolate: Reproduction mode: re-run inside the recorded environment.
         streams: Names of the streams to run from a multi-stream configuration; all when empty.
         part: ``k/n`` to generate only part k of n of the one signal stream being run.
+        configuration_sha256: What identifies the configuration when a stopped run is resumed, in place of the digest
+            of the whole file. The file is then a configuration, whatever its name.
+        on_complete: Called once every batch of a stream is written, before its checkpoint is removed.
 
     Returns:
         None
@@ -242,7 +249,9 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
         selected_part = None if part is None else parse_part(part)
 
         # ===== Auto-detect mode: Config file vs Metadata files =====
-        if len(config_file_names_list) == 1:
+        if configuration_sha256 is not None:
+            is_metadata = False
+        elif len(config_file_names_list) == 1:
             # Single argument: could be YAML config or metadata file
             single_path = Path(config_file_names_list[0])
             is_metadata = (
@@ -311,20 +320,26 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     ignore_checkpoint=ignore_checkpoint,
                     allow_version_change=allow_version_change,
                     max_retries=3,
+                    before_writing=before_writing,
+                    on_complete=on_complete,
                 )
 
-            resource_monitor.log_summary(logger)
-
             # Write the resource usage summary to a json file.
-            if selected_part is not None and final_metadata_dir is not None:
-                resource_file = final_metadata_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
+            if resource_file is not None:
+                usage_file = resource_file
+            elif selected_part is not None and final_metadata_dir is not None:
+                usage_file = final_metadata_dir / RESOURCE_USAGE_SUMMARY_FILE_NAME
             else:
-                resource_file = working_dir / (
+                usage_file = working_dir / (
                     RESOURCE_USAGE_SUMMARY_FILE_NAME
                     if stream is None
                     else STREAM_RESOURCE_USAGE_SUMMARY_FILE_NAME.format(stream=stream)
                 )
-            resource_monitor.save_metrics(resource_file, overwrite=True)
+            try:
+                resource_monitor.log_summary(logger)
+                resource_monitor.save_metrics(usage_file, overwrite=True)
+            except Exception as error:  # the data is complete, and may be marked as such already
+                logger.warning("The resource usage could not be reported: %s", error)
 
             logger.info(
                 "Simulation%s completed successfully. Output written to %s",
@@ -431,7 +446,12 @@ def _simulate_impl(  # pylint: disable=too-many-locals, too-many-branches, too-m
                     logger.info("Running part %s", part_label(selected_part))
                 stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
                 plan = create_plan_from_config(
-                    config, stream_checkpoint_dir, author=author, email=email, config_file=config_path
+                    config,
+                    stream_checkpoint_dir,
+                    author=author,
+                    email=email,
+                    config_file=config_path,
+                    resume_sha256=configuration_sha256,
                 )
                 logger.info(
                     "Created simulation plan%s with %d batches",

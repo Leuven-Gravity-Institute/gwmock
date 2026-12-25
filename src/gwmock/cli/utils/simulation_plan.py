@@ -90,6 +90,9 @@ class SimulationBatch:
     config_sha256: str | None = None
     """SHA256 of the original config file when known."""
 
+    resume_sha256: str | None = None
+    """What a checkpoint must match to resume, where that is not the digest of the whole config file."""
+
     def __post_init__(self):
         """Post-initialization checks.
 
@@ -375,6 +378,7 @@ def create_plan_from_config(
     author: str | None = None,
     email: str | None = None,
     config_file: Path | None = None,
+    resume_sha256: str | None = None,
 ) -> SimulationPlan:
     """Create a simulation plan from a configuration file.
 
@@ -390,6 +394,7 @@ def create_plan_from_config(
         author: Optional author name for metadata
         email: Optional author email for metadata
         config_file: Original YAML config path when known
+        resume_sha256: What a checkpoint must match to resume, in place of the digest of ``config_file``
 
     Returns:
         SimulationPlan with all batches defined across all simulators
@@ -425,6 +430,7 @@ def create_plan_from_config(
             email=email,
             config_payload=config_payload,
             config_sha256=config_sha256,
+            resume_sha256=resume_sha256,
         )
         plan.add_batch(batch)
 
