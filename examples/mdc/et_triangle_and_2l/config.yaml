@@ -241,6 +241,7 @@ networks:
             arguments:
                 psd_file: ET2026a_10km_psd
                 low_frequency_cutoff: 2.5
+                fill_below_cutoff: true # without it a low-pass filter shows the times of glitches
         glitches:
             models:
                 # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
@@ -257,6 +258,7 @@ networks:
             arguments:
                 psd_file: ET2026a_15km_psd
                 low_frequency_cutoff: 2.5
+                fill_below_cutoff: true # without it a low-pass filter shows the times of glitches
         glitches:
             models:
                 # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.

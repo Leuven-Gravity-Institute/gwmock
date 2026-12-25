@@ -37,6 +37,7 @@ def test_every_stream_of_a_design_uses_its_detectors_and_noise_curve(streams, de
     glitch = streams[f"{design}-glitch"].orchestration.noise.arguments
     assert noise["detectors"] == glitch["detectors"] == [detectors]
     assert noise["psd_file"] == glitch["glitches"][0]["psd_file"] == psd
+    assert noise["fill_below_cutoff"] is True
     for signal in _SIGNALS:
         assert streams[f"{design}-{signal}"].orchestration.signal.detectors == [detectors]
 
