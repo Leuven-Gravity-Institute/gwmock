@@ -248,20 +248,15 @@ files = [
   "tests/e2e/references/*.json",
 ]
 # The end-to-end suite: which examples run, and how their outputs are compared with the references. Neither
-# base-tests nor coverage runs it, so any change to the code of these files is declared, in a pull request
-# that changes nothing in src.
+# base-tests nor coverage runs the tests marked e2e, so any change to the code of these files is declared, in
+# a pull request that changes no code under src.
 checkers = ["tests/e2e/*.py"]
 # May come with code once declared, since it cannot be split from the code: a suppression comment on a
-# new line, a new test that skips where an optional package is missing, a word that the spelling check does
-# not know, and references that move with the code (the e2e job fails on either half alone). An existing
-# test of the default run that gains a skip still runs in base-tests, which uses main's copy of it; for a
-# reference only its entry in the record says why it moved.
-with-code = [
-  "suppression-added",
-  "skip-added",
-  ".typos.toml",
-  "tests/e2e/references/*.json",
-]
+# new line, a new test that skips where an optional package is missing, and references that move with the
+# code (the e2e job fails on either half alone). An existing test of the default run that gains a skip still
+# runs in base-tests, which uses main's copy of it; for a reference only its entry in the record says why it
+# moved.
+with-code = ["suppression-added", "skip-added", "tests/e2e/references/*.json"]
 
 [tool.suiteguard.base-tests]
 # A pull request's code is judged with the base branch's copy of these directories, and pytest loads
