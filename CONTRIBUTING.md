@@ -143,9 +143,10 @@ submitting a merge request—this guide will help you get started.
       fails, its log shows the baseline it measured.
     - **suiteguard (spec)** compares the pull request with `main` and lists the ways it finds in which
       it weakens the checks: a removed test or assertion, an added skip, a loosened tolerance, a
-      changed checker setting, and so on. Any change of the Python files in `tests/e2e/` counts too,
-      since the other two checks do not run the end-to-end tests. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
-      in a pull request that changes no code. Four kinds of change may come with code once they are
+      changed checker setting, and so on. Any change to the code of a Python file that is already in
+      `tests/e2e/` counts too, since the other two checks do not run the end-to-end tests. Each must
+      be declared in the spec-change record (`tests/spec_changes.toml`), in a pull request that
+      changes no code. Four kinds of change may come with code once they are
       declared, since they often cannot be split from it: an added suppression comment (such as
       `# noqa`), an added skip, a changed `.typos.toml`, and a changed end-to-end reference
       (`tests/e2e/references/*.json`; `examples/README.md` says how to write them).

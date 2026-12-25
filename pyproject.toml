@@ -248,7 +248,8 @@ files = [
   "tests/e2e/references/*.json",
 ]
 # The end-to-end suite: which examples run, and how their outputs are compared with the references. Neither
-# base-tests nor coverage runs it, so every change of it is declared, in a pull request without code.
+# base-tests nor coverage runs it, so any change to the code of these files is declared, in a pull request
+# that changes nothing in src.
 checkers = ["tests/e2e/*.py"]
 # May come with code once declared, since it cannot be split from the code: a suppression comment on a
 # new line, a new test that skips where an optional package is missing, a word that the spelling check does
