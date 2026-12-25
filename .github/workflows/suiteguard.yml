@@ -51,7 +51,7 @@ jobs:
                   echo "::error::could not fetch or verify the LALPulsar ephemeris tables from git.ligo.org after three attempts"
                   exit 1
 
-            - uses: isaac-cf-wong/suiteguard@0d7303810e170693b9fb38a66239e074bb18c6f4 # v0.4.0
+            - uses: isaac-cf-wong/suiteguard@4e19247da926c7558cebba28044cbfab2b09ff8d # v0.5.0
               with:
                   check: ${{ matrix.check }}
                   python-version: '3.13'
