@@ -60,6 +60,7 @@ def _slurm_submit_content(
     config_path: Path,
     stream: str | None = None,
     parts: int | None = None,
+    max_running: int | None = None,
 ) -> str:
     """Build the contents of a Slurm ``sbatch`` submit script, a job array when there are parts."""
     log_name = job_name if parts is None else f"{job_name}-%a"
@@ -73,7 +74,7 @@ def _slurm_submit_content(
         *(
             []
             if parts is None or "array" in {**resources, **(submit_options or {})}
-            else [f"#SBATCH --array=1-{parts}"]
+            else [f"#SBATCH --array=1-{parts}{f'%{max_running}' if max_running else ''}"]
         ),
         "",
     ]
@@ -119,6 +120,7 @@ def _htcondor_submit_content(
     resources: dict,
     submit_options: dict | None,
     parts: int | None = None,
+    max_running: int | None = None,
 ) -> str:
     """Build the contents of an HTCondor submit description file, one process per part when there are parts."""
     log_name = job_name if parts is None else f"{job_name}-$(Process)"
@@ -137,6 +139,8 @@ def _htcondor_submit_content(
     if submit_options:
         for key, val in submit_options.items():
             lines.append(f"{key} = {val}")
+    if parts is not None and max_running is not None:
+        lines.append(f"max_materialize = {max_running}")  # as many as are in the queue at once, waiting or running
     lines.append("queue" if parts is None else f"queue {parts}")
     return "\n".join(lines) + "\n"
 
@@ -347,6 +351,10 @@ class _Job:
     parts: int | None
 
     @property
+    def max_running(self) -> int | None:
+        return None if self.batch.chunks is None else self.batch.chunks.max_running
+
+    @property
     def submit_file(self) -> Path:
         return self.job_dir / "submit" / f"{self.name}.{'submit' if self.scheduler == 'slurm' else 'sub'}"
 
@@ -389,6 +397,7 @@ class _Job:
                     config_path=self.config_path,
                     stream=self.stream,
                     parts=self.parts,
+                    max_running=self.max_running,
                 )
             )
             return
@@ -412,6 +421,7 @@ class _Job:
                 resources=self.batch.resources,
                 submit_options=self.batch.submit,
                 parts=self.parts,
+                max_running=self.max_running,
             )
         )
 
@@ -450,6 +460,8 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
             "%s is written as one job: only a stream of signals from a population of events can be split.", name
         )
         parts = None
+    elif chunks is not None and orchestration.noise is None and orchestration.population is not None:
+        chunks.refuse_limit_without_effect(name)
     if parts is not None:
         config_for_part(config, PopulationPart(index=1, count=parts))  # refuses what cannot be split, before queueing
     elif chunks is not None and chunks.enabled:

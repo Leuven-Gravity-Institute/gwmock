@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1060,6 +1061,46 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
 
     script = Path("slurm/submit/few.submit").read_text().splitlines()
     assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "file", "expected"),
+    [
+        ("slurm", "slurm/submit/few.submit", ["#SBATCH --array=1-9%3"]),
+        ("htcondor", "htcondor/submit/few.sub", ["max_materialize = 3", "queue 9"]),
+    ],
+)
+def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, scheduler, file, expected):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {
+        "scheduler": scheduler,
+        "job-name": "few",
+        "chunks": {"enabled": True, "n-chunks": 9, "max-running": 3},
+    }
+
+    _batch(Path(_write("config.yaml", config)))
+
+    script = Path(file).read_text().splitlines()
+    assert [line for line in script if re.search("--array|max_materialize|^queue", line)] == expected
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "chunks", "submit", "message"),
+    [
+        ("slurm", {"max-running": 3}, {}, "not 'enabled'"),
+        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3, "parallel": False}, {}, "makes it one job"),
+        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"array": "1-9%3"}, "both 'array'"),
+        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"max_materialize": 3}, "'max_materialize'"),
+    ],
+)
+def test_batch_refuses_a_limit_without_effect(tmp_path, monkeypatch, scheduler, chunks, submit, message):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config["batch"] = {"scheduler": scheduler, "job-name": "few", "chunks": chunks, "submit": submit}
+    with pytest.raises(ValueError, match=message):
+        _batch(Path(_write("config.yaml", config)))
+    assert not Path(scheduler).exists()
 
 
 @pytest.mark.parametrize("scheduler", ["slurm", "htcondor"])

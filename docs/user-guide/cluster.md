@@ -43,6 +43,18 @@ the span. `chunks` is refused where it would have no effect: without `n-chunks`
 or `enabled`, with an unknown setting, or for noise, glitches, the sampling or
 the seal.
 
+To limit how many parts run at once, add `max-running` to `chunks`:
+
+```yaml
+chunks: { enabled: true, n-chunks: 400, max-running: 50 }
+```
+
+It applies to each stream, and to the merge of each network, on its own. A
+running part keeps the signals that reach beyond its last frame in
+`.gwmock_checkpoints/`. With long signals this takes tens of gigabytes for each
+part, so the limit also bounds the disk space. The number can change between two
+submissions.
+
 ### Settings for the other stages
 
 A stream's job settings are the shared `batch` section and that of its source or
@@ -447,8 +459,8 @@ the noise stream.
 !!! note "Limits on array size"
     Many Slurm clusters accept array indices only up to 1000. The limit is
     `MaxArraySize` in the output of `scontrol show config`. To limit how many
-    tasks run at once, add `array: 1-400%50` under `batch.submit`; it replaces
-    the generated range.
+    tasks run at once, add `max-running: 50` to `chunks`, with either scheduler.
+    An `array` under `batch.submit` replaces the generated range.
 
 ### Optional
 
