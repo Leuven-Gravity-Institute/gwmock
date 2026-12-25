@@ -141,12 +141,14 @@ submitting a merge request—this guide will help you get started.
       entry raised in the same pull request, so that the gain is kept. A new source file needs at
       least 95% line and branch coverage. A run in which any test fails fails the check. When it
       fails, its log shows the baseline it measured.
-    - **suiteguard (spec)** compares the pull request with `main` and lists every way it weakens the
-      checks: a removed test or assertion, an added skip, a loosened tolerance, a changed checker
-      setting, and so on. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
-      in a pull request that changes no code. Three kinds of change may come with code once they are
+    - **suiteguard (spec)** compares the pull request with `main` and lists the ways it finds in which
+      it weakens the checks: a removed test or assertion, an added skip, a loosened tolerance, a
+      changed checker setting, and so on. Any change of the Python files in `tests/e2e/` counts too,
+      since the other two checks do not run the end-to-end tests. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
+      in a pull request that changes no code. Four kinds of change may come with code once they are
       declared, since they often cannot be split from it: an added suppression comment (such as
-      `# noqa`), an added skip, and a changed end-to-end reference (`tests/e2e/references/*.json`).
+      `# noqa`), an added skip, a changed `.typos.toml`, and a changed end-to-end reference
+      (`tests/e2e/references/*.json`; `examples/README.md` says how to write them).
 
     To change behaviour that existing tests pin down, use two pull requests:
 
@@ -182,7 +184,7 @@ submitting a merge request—this guide will help you get started.
     UV_PYTHON=3.13 uvx suiteguard@0.5.0 coverage check --base "$work/main" --head . --work "$work/coverage"
     ```
 
-    To write the coverage baseline for your branch:
+    To write the coverage baseline for your branch, which also adds the entries of new source files:
 
     ```shell
     UV_PYTHON=3.13 uvx suiteguard@0.5.0 coverage update
