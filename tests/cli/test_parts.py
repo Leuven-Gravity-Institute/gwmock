@@ -1173,11 +1173,15 @@ def test_a_limit_for_all_streams_is_for_those_that_can_be_split(tmp_path, monkey
     assert "#SBATCH --array=1-9%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
     assert "--array" not in Path("slurm/submit/mdc-noise.submit").read_text()
 
-    # The noise has a limit of its own, or no signals take the shared one.
+    limited = {"job-name": "mdc", "chunks": {**_LIMITS[1], "max-running": 3}}
+    streams = {"bbh": {**signals, "batch": limited}, "noise": noise}
+    _batch(Path(_write("default.yaml", {**shared, "streams": streams})), overwrite=True)
+    assert "#SBATCH --array=1-9%3\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+
+    # The noise has a limit of its own, or no signals have one.
     unlimited = {"job-name": "mdc", "chunks": {"enabled": True, "n-chunks": 9}}
     for streams, message in (
         ({"bbh": signals, "noise": {**noise, "batch": batch}}, "stream 'noise'"),
-        ({"bbh": {**signals, "batch": batch}, "noise": noise}, "any stream that takes the shared 'batch'"),
         ({"bbh": {**signals, "batch": unlimited}, "noise": noise}, "any stream that takes the shared 'batch'"),
         ({"bbh": {**signals, "batch": unlimited}}, "any stream that takes the shared 'batch'"),
     ):

@@ -779,20 +779,35 @@ def test_a_limit_for_a_file_without_sources_is_refused(challenge, chunks):
 
 
 def test_a_shared_limit_that_no_source_takes_is_refused(challenge):
-    """Each source may set its own limit, or have no chunks; a source that is not to be split keeps the shared one."""
     config = _with_batch(challenge, "slurm")
     config["batch"]["chunks"] = {"enabled": True, "n-chunks": 3, "max-running": 2}
-    sources = config["sources"]
-    for chunks in (None, {"max-running": 1}, {"max_running": 1}):
-        for source in sources.values():
-            source["batch"] = {"chunks": chunks}
-        _write(config)
-        output = " ".join(_run("--dry-run", code=1).split())
-        assert "'max-running' has no effect for any stream that takes the shared 'batch'" in output
-    for chunks in ({}, {"enabled": False}, {"enabled": False, "parallel": False}):
-        next(iter(sources.values()))["batch"] = {"chunks": chunks}
-        _write(config)
-        _run("--dry-run")
+    for source in config["sources"].values():
+        source["batch"] = {"chunks": None}
+    _write(config)
+    output = " ".join(_run("--dry-run", code=1).split())
+    assert "'max-running' has no effect for any stream that takes the shared 'batch'" in output
+
+
+@pytest.mark.parametrize(
+    ("chunks", "array"),
+    [
+        ({}, "1-3%2"),
+        ({"max-running": 1}, "1-3%1"),
+        ({"max-running": 2}, "1-3%2"),
+        ({"max_running": 1, "n_chunks": 5}, "1-5%1"),
+        ({"enabled": False}, None),
+        ({"enabled": False, "parallel": False}, None),
+    ],
+)
+def test_a_shared_limit_is_a_default_for_the_sources(challenge, chunks, array):
+    """A source may set another number, or say that it is not to be split, which keeps the limit for later."""
+    config = _with_batch(challenge, "slurm")
+    config["batch"]["chunks"] = {"enabled": True, "n-chunks": 3, "max-running": 2}
+    config["sources"]["burst"]["batch"] = {"chunks": chunks}
+    _write(config)
+    _run("--dry-run")
+    script = next(Path("pipeline/dry-run").rglob("generate-one-burst*")).read_text()
+    assert (f"--array={array}" in script) if array else ("--array" not in script)
 
 
 def test_a_limit_can_be_kept_for_later(challenge):

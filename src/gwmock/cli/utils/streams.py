@@ -876,7 +876,8 @@ def refuse_running_limits_without_effect(raw: Mapping[str, Any], configs: Mappin
     """Refuse a 'max-running' that limits nothing, unless ``enabled: false`` keeps it for later.
 
     Only a stream of signals from a population of events can be split. A limit in the shared ``batch`` section is for
-    those, so the other streams of the file may have it as well, but at least one that can be split must take it.
+    those, so the other streams of the file may have it as well. It is a default: a stream may set another number, but
+    at least one that can be split must have a limit.
 
     Args:
         raw: The configuration file as it is written.
@@ -908,10 +909,7 @@ def refuse_running_limits_without_effect(raw: Mapping[str, Any], configs: Mappin
         (split if signals else unsplit)[name] = None if config.batch is None else config.batch.chunks
 
     shared = read(raw)
-    taken = any(
-        chunks is not None and chunks.max_running is not None and read(sections.get(name)) is None
-        for name, chunks in split.items()
-    )
+    taken = any(chunks is not None and chunks.max_running is not None for chunks in split.values())
     without_effect = [f"stream '{name}'" for name in unsplit if limits(read(sections.get(name)))]
     without_effect += [
         f"the noise and glitches of network '{network}'"

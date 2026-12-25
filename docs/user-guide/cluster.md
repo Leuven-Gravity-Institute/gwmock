@@ -53,9 +53,10 @@ It applies to each stream, and to the merge of each network, on its own. A
 running part keeps the signals that reach beyond its last frame in
 `.gwmock_checkpoints/`. With long signals this takes tens of gigabytes for each
 part, so the limit also bounds the disk space. The number can change between two
-submissions. It is refused where it limits nothing, also when it stands in the
-shared `batch` and no source takes it, and beside a limit of the scheduler's own
-(`array` or `max_materialize`). `enabled: false` keeps it for later.
+submissions. In the shared `batch` it is the default for the sources, and each
+may set its own. It is refused where it limits nothing, and beside a limit of
+the scheduler's own (`array` or `max_materialize`). `enabled: false` keeps it
+for later.
 
 ### Settings for the other stages
 
