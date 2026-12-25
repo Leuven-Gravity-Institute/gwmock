@@ -232,14 +232,26 @@ output = "coverage.xml"
 [tool.suiteguard.spec]
 # suiteguard (.github/workflows/suiteguard.yml): a pull request that weakens a check (removes a test
 # or an assertion, adds a skip, loosens a tolerance, relaxes a checker setting, ...) must declare it
-# in the record and must not change code under these source directories.
+# in the record and must not change code under these source directories, except as `with-code` says.
 src = ["src"]
 tests = ["tests"]
 record = "tests/spec_changes.toml"
 settings = ["tool.pytest", "tool.coverage", "tool.ruff"]
-# Compares the end-to-end runs with their references. The references themselves are not watched: they
-# change together with the code that moves them, which the rule above would forbid.
+# The first three are the defaults of suiteguard; the last are the outputs that the end-to-end runs must
+# reproduce.
+files = [
+  ".pre-commit-config.yaml",
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  "tests/e2e/references/*.json",
+]
+# Compares the end-to-end runs with their references.
 checkers = ["tests/e2e/reference_values.py"]
+# May come with code once declared, since it cannot be split from the code: a suppression comment on a
+# new line, a new test that skips where an optional package is missing, and references that move with the
+# code (the e2e job fails on either half alone). An existing test that gains a skip still runs in
+# base-tests, which uses main's copy of it; for a reference only its entry in the record says why it moved.
+with-code = ["suppression-added", "skip-added", "tests/e2e/references/*.json"]
 
 [tool.suiteguard.base-tests]
 # A pull request's code is judged with the base branch's copy of these directories, and pytest loads

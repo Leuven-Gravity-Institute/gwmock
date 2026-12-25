@@ -2,8 +2,9 @@
 #
 # A pull request that weakens the checks (removes a test or an assertion, adds a skip, loosens a
 # tolerance, adds a suppression comment, relaxes a checker setting, lowers the coverage baseline or
-# drops a test dependency) changes no code, and adds one entry here per item that
-# `suiteguard spec` reports, with the reason. Entries are only ever added. See CONTRIBUTING.md.
+# drops a test dependency) adds one entry here per item that `suiteguard spec` reports, with the
+# reason, and changes no code unless `with-code` in pyproject.toml names every one of these items.
+# Entries are only ever added. See CONTRIBUTING.md.
 #
 # [[change]]
 # item = "assert-removed: tests/test_strain_schema.py::test_name"

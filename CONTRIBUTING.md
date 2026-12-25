@@ -144,7 +144,9 @@ submitting a merge request—this guide will help you get started.
     - **suiteguard (spec)** compares the pull request with `main` and lists every way it weakens the
       checks: a removed test or assertion, an added skip, a loosened tolerance, a changed checker
       setting, and so on. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
-      in a pull request that changes no code.
+      in a pull request that changes no code. Three kinds of change may come with code once they are
+      declared, since they often cannot be split from it: an added suppression comment (such as
+      `# noqa`), an added skip, and a changed end-to-end reference (`tests/e2e/references/*.json`).
 
     To change behaviour that existing tests pin down, use two pull requests:
 
