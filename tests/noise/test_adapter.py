@@ -406,6 +406,14 @@ class TestGlitchPopulationUrlResolution:
         assert calls[0][1]["allow_existing"] is True
         assert calls[0][1]["dest_path_from_hashed_url"] is True
 
+    def test_downloads_are_kept_where_every_node_of_a_cluster_finds_them(self, monkeypatch, tmp_path: Path):
+        """A node's own temporary directory is empty for a job that runs on another node."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        assert noise_adapter._glitch_population_cache_directory() == tmp_path / ".cache/gwmock/noise_glitches"
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "shared"))
+        assert noise_adapter._glitch_population_cache_directory() == tmp_path / "shared/gwmock/noise_glitches"
+
     def test_resolve_passes_through_non_url_values(self, monkeypatch, tmp_path: Path):
         """Local paths and named assets are returned unchanged without downloading."""
 

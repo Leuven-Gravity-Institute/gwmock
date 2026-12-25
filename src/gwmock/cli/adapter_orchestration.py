@@ -331,6 +331,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._active_noise_output_arguments: dict[str, Any] = {}
         self._active_noise_file_name: str | list[str] | None = None
         self._active_overwrite = False
+        self._active_before_writing: Callable[[Iterable[Path]], None] | None = None
         self._noise_stream: Iterator[dict[str, Any]] | None = None
         self._noise_stream_position = 0
         # The glitch truth rows for the chunk this batch writes, read off the injector when
@@ -926,7 +927,14 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             resolved["noise"] = {"arguments": noise_resolved}
         return resolved
 
-    def set_batch_context(self, *, batch: Any, output_directory: Path, overwrite: bool) -> None:
+    def set_batch_context(
+        self,
+        *,
+        batch: Any,
+        output_directory: Path,
+        overwrite: bool,
+        before_writing: Callable[[Iterable[Path]], None] | None = None,
+    ) -> None:
         """Resolve per-batch output directories and runtime arguments."""
         if batch.simulator_config.signal is not None:
             signal_output = batch.simulator_config.signal.output
@@ -955,6 +963,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             self._active_duty_cycle_output = duty_cycle_config.output
         self._active_overwrite = overwrite
+        self._active_before_writing = before_writing
+
+    def before_writing(self, files: Iterable[Path]) -> None:
+        """Name the files about to be written to whoever asked for it, who may refuse them."""
+        if self._active_before_writing is not None:
+            self._active_before_writing(files)
 
     def simulate(self) -> AdapterOrchestrationResult:
         """Generate signal and/or noise for the current batch depending on active adapters."""
@@ -991,9 +1005,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self._duty_cycle_output_format()
         self.duty_cycle_channels()
         paths = self.duty_cycle_output_paths()
+        directory = self._active_duty_cycle_output_directory
+        self.before_writing([*paths.values(), *(directory / name for name in self._stale_segment_files())])
         if self._active_overwrite:
             return
-        directory = self._active_duty_cycle_output_directory
         existing = [str(path) for path in paths.values() if path.exists()]
         existing += [str(directory / name) for name in self._stale_segment_files() if (directory / name).exists()]
         if existing:
@@ -2489,7 +2504,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             )
             first = str(channel_raw[0])
             channel_str = first.split(":", 1)[1] if ":" in first else first
-        elif len(noise_detectors) == 1 and noise_detectors[0] in str(channel_raw).partition(":")[0]:
+        elif (
+            len(noise_detectors) == 1
+            and ":" in str(channel_raw)
+            and noise_detectors[0] in str(channel_raw).partition(":")[0]
+        ):
             # `{{ detectors }}:STRAIN` over a one-element detector list expands to a string rather
             # than a one-element list, and the string already carries a prefix, the detector's name
             # or one built from it such as `ET1_SITE:STRAIN`. Adding another would name the channel
@@ -2507,6 +2526,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                     f"Noise adapter output(s) already exist: {', '.join(str(path) for path in existing)}. "
                     "Use overwrite=True to overwrite them."
                 )
+        self.before_writing(output_paths)
 
         # The batch's epoch reaches the injector before the chunk is drawn, so each glitch is
         # recorded against the GPS time of the frame it lands in rather than a time the injector

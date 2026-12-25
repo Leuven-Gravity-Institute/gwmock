@@ -10,7 +10,7 @@ and sources into one file per detector and frame, with nothing named on the comm
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +63,7 @@ def merge_networks(
     part: str | None = None,
     overwrite: bool = False,
     events: Mapping[str, str] | None = None,
+    before_writing: Callable[[set[Path]], None] | None = None,
     options: dict[str, Any],
 ) -> None:
     """Write the combined strain of every network of a configuration, or of the ones named.
@@ -76,6 +77,8 @@ def merge_networks(
         part: ``k/n`` to merge the k-th of n shares of the frames, for a job array.
         overwrite: Whether to replace merged files that exist.
         events: The digest of the event list each stream was to be made from, by stream, to refuse any other.
+        before_writing: Called with the merged files and records of each network once its streams are found
+            complete, before anything is written; it may raise to refuse them.
         options: The options of a merge that concern its record.
 
     Raises:
@@ -100,7 +103,15 @@ def merge_networks(
             low, high = ((share.index - 1 + shift) * len(segments) // share.count for shift in (0, 1))
             chosen = segments[low:high]
         _merge_network(
-            name, strain, streams, segments, set(chosen), overwrite=overwrite, events=events or {}, options=options
+            name,
+            strain,
+            streams,
+            segments,
+            set(chosen),
+            overwrite=overwrite,
+            events=events or {},
+            before_writing=before_writing,
+            options=options,
         )
 
 
@@ -113,10 +124,11 @@ def _merge_network(
     *,
     overwrite: bool,
     events: Mapping[str, str],
+    before_writing: Callable[[set[Path]], None] | None,
     options: dict[str, Any],
 ) -> None:
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
-    from gwmock.cli.merge import _check_hashes, _merge_files, write_split_frames
+    from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, temporary_record, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
 
     targets, splits = _targets(name, strain, streams, segments, events)
@@ -137,7 +149,6 @@ def _merge_network(
     existing = sorted(str(path) for path in written if path.exists())
     if existing and not overwrite:
         raise FileExistsError(f"{len(existing)} merged file(s) exist, such as {existing[0]}. Use --overwrite.")
-
     missing = {stream: _missing_frames(split, chosen) for stream, split in splits.items()}
     unwritten = {whole: parts for frames in missing.values() for whole, (_, parts) in frames.items()}
     sources = {
@@ -146,6 +157,12 @@ def _merge_network(
     typer.echo(f"Network {name}: checking the streams' files...")
     # All of them before anything is written, so a file that is refused leaves no half-merged network.
     _check_hashes([path for path, _ in sorted(sources)], [str(record) for _, record in sorted(sources)])
+    if before_writing is not None:
+        frames = {*targets, *unwritten}
+        records = {frame.with_suffix(".metadata.yaml") for frame in frames}
+        private = {private_metadata_path(record) for record in records} if options["split_metadata"] else set()
+        temporary = {temporary_output(frame) for frame in frames} | {temporary_record(record) for record in records}
+        before_writing(frames | records | private | temporary)
     for stream, frames_to_add in missing.items():
         if frames_to_add:
             write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
@@ -222,7 +239,7 @@ def first_merged_names(strain: NetworkStrain, streams: Mapping[str, Config]) -> 
     )
     return [
         _rendered(strain, SimpleNamespace(detector=detector, t0=t0, duration=duration))[0]
-        for detector in _channel_detectors(config, t0, duration)
+        for detector in _channel_detectors(config)
     ]
 
 
@@ -230,22 +247,36 @@ def check_channel_names(network: str, strain: NetworkStrain, streams: Mapping[st
     """Refuse channel names under which the files of a network's streams could not be merged.
 
     Raises:
-        ValueError: If the names before the colon do not tell the detectors, or are known only in the run.
+        ValueError: If the names before the colon do not tell the detectors, if they use another template variable, or
+            if the streams do not have the same channels.
     """
-    if len(strain.streams) < 2:  # noqa: PLR2004
-        return
+    first = strain.streams[0]
     for stream in strain.streams:
         try:
-            _channel_detectors(streams[stream], 0, 1)
+            _channel_detectors(streams[stream])
         except ValueError as error:
             raise ValueError(f"Network '{network}', stream '{stream}': {error}") from None
+        one, other = (_channels(streams[name]) for name in (first, stream))
+        if one != other:
+            raise ValueError(
+                f"Network '{network}': 'channel' under 'output' is {one[0]!r} in stream '{first}' but {other[0]!r} in "
+                f"stream '{stream}'. It must be the same in all streams, or they could not be merged."
+            )
 
 
-def _channel_detectors(config: Config, start_time: float, duration: float) -> list[str]:
+def _channels(config: Config) -> list[Any]:
+    """The different 'channel' settings of a stream's strain, one unless its sections disagree."""
+    settings = (getattr(config.orchestration, section, None) for section in ("noise", "signal"))
+    given = [section.output.arguments.get("channel") for section in settings if section is not None]
+    return [channel for index, channel in enumerate(given) if channel not in given[:index]]
+
+
+def _channel_detectors(config: Config) -> list[str]:
     """What a stream's channels call its detectors, which is what the merge names its files after.
 
     Raises:
-        ValueError: If a channel does not tell its detector before the colon, or tells it only in the run.
+        ValueError: If there is not one channel for each detector, with the detector before the colon, or if they use
+            another template variable. Those can differ between the streams, parts or files that are merged.
     """
     from gwmock.cli.utils.streams import section_detectors
     from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
@@ -255,24 +286,26 @@ def _channel_detectors(config: Config, start_time: float, duration: float) -> li
         settings = getattr(config.orchestration, section, None)
         if section == "duty_cycle" or settings is None:
             continue
-        values = SimpleNamespace(detectors=detectors, start_time=start_time, duration=duration)
-        given = settings.output.arguments.get("channel") or ""
-        # What follows the colon may be known only in the run; it names no file.
-        before = [str(channel).partition(_SEPARATOR) for channel in ([given] if isinstance(given, str) else given)]
-        if not all(separator for _, separator, _ in before):
-            found |= set(detectors)
-            continue
-        advice = f"'channel' is {given!r}, but needs the detector before the colon, as in '{{{{ detectors }}}}:STRAIN'"
+        given = settings.output.arguments.get("channel")
+        advice = (
+            f"'channel' under 'output' is {given!r}, but needs the detector before the colon, as in "
+            "'{{ detectors }}:STRAIN', or a list with one such name for each detector, in their order"
+        )
         try:
-            names = [expand_template_variables(name, values) for name, _, _ in before]
+            filled = expand_template_variables(given, SimpleNamespace(detectors=detectors))
+            if "{{" in str(filled):  # a filter, as in '{{ detectors | lower }}', which gwmock does not have
+                raise UnknownTemplateVariableError("it has a placeholder that is no variable's name")
         except UnknownTemplateVariableError as error:
-            raise ValueError(f"{advice}: {error}") from None
-        if isinstance(given, str):
-            names = [names[0]] if isinstance(names[0], str) else names[0]
-            # A name that is the same for every detector is put after the detector in the noise, but not in the signal.
-            if len(names) != len(detectors) or not all(map(str.__contains__, names, detectors)):
-                raise ValueError(f"{advice}.")
-        found |= set(map(str, names))
+            raise ValueError(f"{advice}. It takes no template variable but '{{{{ detectors }}}}': {error}") from None
+        parts = [str(channel).partition(_SEPARATOR) for channel in (filled if isinstance(filled, list) else [filled])]
+        names = [name for name, _, _ in parts]
+        # Without the detector, the noise puts it in front of the name but the signal does not.
+        complete = all(separator for _, separator, _ in parts) and len(set(names)) == len(names) == len(detectors)
+        if not complete or not all(map(str.__contains__, names, detectors)):
+            raise ValueError(f"{advice}.")
+        if section == "noise" and any(_SEPARATOR in after for _, _, after in parts):
+            raise ValueError(f"'channel' under 'output' is {given!r}, but noise channels take one colon.")
+        found |= set(names)
     return sorted(found)
 
 

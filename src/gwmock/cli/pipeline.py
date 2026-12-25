@@ -4,13 +4,17 @@
 
 Everything the pipeline keeps is in ``pipeline`` under the working directory: the event list of each source, a marker
 for every finished task, and the scripts and logs of each submission. A task leaves its marker last, so running the
-command again finds what is left to do from the markers alone.
+command again finds what is left to do from the markers alone. A task that may write over its own files when it was
+stopped, and over no others, says in ``begun`` that it has started, and turns that into its marker at the end.
 """
 
 from __future__ import annotations
 
 import contextlib
+import filecmp
+import glob
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -19,8 +23,10 @@ import shlex
 import shutil
 import subprocess  # nosec B404
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +35,12 @@ import yaml
 
 from gwmock.cli.utils.config import BatchConfig, PopulationPart
 from gwmock.cli.utils.networks import NETWORKS_KEY, NOISE, SOURCES_KEY, seal_paths
-from gwmock.cli.utils.streams import load_network_strain, load_streams_and_components, merge_globals
+from gwmock.cli.utils.streams import (
+    load_network_strain,
+    load_streams_and_components,
+    refuse_repeated_names,
+    merge_globals,
+)
 
 if TYPE_CHECKING:
     from gwmock.cli.utils.config import Config
@@ -43,10 +54,16 @@ _STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
 _STAGES_KEY = "stages"
 _SCHEDULERS = ("slurm", "htcondor")
 _SUBMIT_TIMEOUT = 300
+#: The arguments that name the tables of the Earth and the Sun for the delays, with those used unless others are given.
+_EPHEMERIS_TABLES = {"earth_ephemeris": "earth00-40-DE405.dat.gz", "sun_ephemeris": "sun00-40-DE405.dat.gz"}
 #: How a job's settings name its Slurm cluster, where one login serves several.
 _CLUSTER_KEYS = ("cluster", "clusters")
 #: What HTCondor's log says when DAGMan, which watches over the jobs, has ended or was removed.
 _DAGMAN_ENDED = re.compile(r"^(005|009) \(", re.MULTILINE)
+
+
+#: The checksum file while the seal writes it, left if the seal is killed then.
+_UNFINISHED_SUMS = re.compile(r"\.SHA256SUMS\..*\.tmp")
 
 
 class PipelineError(RuntimeError):
@@ -148,7 +165,9 @@ class Pipeline:
         self.components = loaded[1]
         self._raw = yaml.safe_load(self.config.read_text(encoding="utf-8"))
         first = next(iter(self.streams.values()))
-        self.working_directory = Path(first.globals.working_directory or ".").resolve()
+        #: As the file spells it, which is how the merged files are named; it may go through a symbolic link.
+        self._given_directory = Path(first.globals.working_directory or ".")
+        self.working_directory = self._given_directory.resolve()
         self.directory = self.working_directory / DIRECTORY
         self.seal = seal_paths(self._raw)
         self.digest = hashlib.sha256(
@@ -156,6 +175,11 @@ class Pipeline:
         ).hexdigest()
         for network, strain in self.strains.items():
             check_channel_names(network, strain, self.streams)
+            for stream in strain.streams:
+                refuse_repeated_names(self.streams[stream])
+            refuse_repeated_names(self.streams[strain.streams[0]], strain.file_name)
+        #: What the running task has cleared the way for: it may write these again after an error.
+        self._claimed: set[str] = set()
         self.jobs = {job.name: job for job in self._plan()}
         self.scheduler = self._scheduler()
 
@@ -235,12 +259,73 @@ class Pipeline:
     # ----- what has been done
 
     def _marker(self, task: str) -> Path:
-        # One file name for each task: neither ':' nor '/' is in the name of a stream or network.
-        return self.directory / "done" / f"{task.replace('/', '-of-')}.json"
+        # One file name for each task, also on Windows, which takes no ':': the name of a stream or network has no '='.
+        return self.directory / "done" / f"{task.replace(':', '=').replace('/', '-of-')}.json"
 
     def left(self, job: Job) -> list[int]:
-        """The tasks of a job that have not finished."""
+        """The tasks of a job that have not finished, or that ran before something they need was started again."""
+        # Sampling again gives the same events, or every later task refuses them.
+        if any(self.left(self.jobs[name]) for name in job.needs if name != SAMPLE):
+            return list(job.indices)
         return [index for index in job.indices if not self._marker(job.task(index)).exists()]
+
+    def _forget_what_needs(self, job: Job) -> None:
+        """Take back the markers of all jobs that need *job*, whose results are about to change."""
+        for other in self.jobs.values():
+            if job.name in other.needs and job.stage != SAMPLE:
+                # Also those of another number of parts, which would count again once that number is set again.
+                whole = self._marker(other.stage if other.subject is None else f"{other.stage}:{other.subject}")
+                for marker in list(whole.parent.glob("*.json")):
+                    if marker == whole or marker.name.startswith(f"{whole.stem}="):
+                        # The note of what a merge has written stays: it writes over that.
+                        begun = self.directory / "begun" / marker.name
+                        begun.parent.mkdir(parents=True, exist_ok=True)
+                        with contextlib.suppress(FileNotFoundError):
+                            marker.replace(begun)
+                if other.stage == SEAL:
+                    self._begun(SEAL).unlink(missing_ok=True)  # what it has written is of the earlier data
+                self._forget_what_needs(other)
+
+    def _begun(self, task: str) -> Path:
+        """Says that what a task finds of its own files was left by an earlier attempt, which was stopped."""
+        return self.directory / "begun" / self._marker(task).name
+
+    def _finish(self, task: str) -> None:
+        """Mark a task as finished, in one step, so that it is never both begun and finished."""
+        marker, begun = self._marker(task), self._begun(task)
+        if begun.exists():
+            # The digests tell these files from any put in their place, however alike in size and time.
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            files = [self.directory / name for name in self._files_in(begun)]
+            files += [state for file in files for state in _state_files(file)]
+            _write(begun, {"task": task, "files": {self._name(file): _digest(file) for file in files}})
+            begun.replace(marker)
+        elif not marker.exists():
+            _write(marker, {"task": task})
+
+    def _sums_of_a_stopped_seal(self, release: Path, archive: Path) -> dict[str, str] | None:
+        """What the checksum file of a seal that did not finish lists, or None if there is none from this seal."""
+        from gwmock.cli.seal import DEFAULT_SUMS_NAME, SealError, read_sums
+
+        begun, sums = self._begun(SEAL), release / DEFAULT_SUMS_NAME
+        if not (begun.exists() and sums.is_file()):
+            return None
+        try:
+            listed = read_sums(sums)
+        except (SealError, UnicodeDecodeError):
+            return None
+        return listed if set(listed) == {*self._merged_files(), archive.name} else None
+
+    def _is_sealed(self, release: Path, archive: Path) -> bool:
+        """Whether a seal that was stopped had put its archive in place, so that only its marker is missing."""
+        from gwmock.cli.seal import file_sha256
+
+        listed = self._sums_of_a_stopped_seal(release, archive)
+        return listed is not None and archive.is_file() and file_sha256(archive) == listed[archive.name]
+
+    def _is_reserved(self, release: Path, archive: Path) -> bool:
+        """Whether a seal was stopped once it had taken the archive's name with an empty file, before it filled it."""
+        return archive.is_file() and not archive.stat().st_size and bool(self._sums_of_a_stopped_seal(release, archive))
 
     @property
     def _state_file(self) -> Path:
@@ -286,6 +371,7 @@ class Pipeline:
     def _start(self) -> None:
         """Take note of the configuration, before the first task of a run."""
         self._check_seal()
+        self._check_merged()
         parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
         _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts})
 
@@ -297,10 +383,11 @@ class Pipeline:
         if self.seal is None or not self.left(self.jobs[SEAL]):
             return
         for network, strain in self.strains.items():
-            if len(strain.streams) < 2 or f"{network}-{NOISE}" not in strain.streams:  # noqa: PLR2004
+            with_source = {stream for c in self.components if c.name.startswith("sources/") for stream in c.streams}
+            if f"{network}-{NOISE}" not in strain.streams or with_source.isdisjoint(strain.streams):
                 raise PipelineError(
                     f"Network '{network}' would be released as {' and '.join(strain.streams)} alone, which shows what "
-                    "the data holds. A sealed release needs noise and something else in every network."
+                    "the data holds. A sealed release needs noise and a source in every network."
                 )
             refuse_file_names(f"{network}/{name}" for name in first_merged_names(strain, self.streams))
         refuse_guessable_seeds([self.config])
@@ -315,7 +402,7 @@ class Pipeline:
                     f"The '{key}' under 'seal', {path}, cannot be written: {nearest} is not a directory you can write "
                     "to. Give another."
                 )
-        if archive.exists():
+        if archive.exists() and not self._is_reserved(release, archive) and not self._is_sealed(release, archive):
             raise PipelineError(f"{archive} exists already. Move it, or give another 'archive' under 'seal'.")
         if archive.is_relative_to(release):
             raise PipelineError(f"The archive {archive} must be outside the release directory {release}.")
@@ -332,6 +419,10 @@ class Pipeline:
         if release.is_relative_to(archive):
             raise PipelineError(f"The release directory {release} cannot be inside the archive {archive}.")
         unexpected = self._unexpected_in_release(release)
+        if self._begun(SEAL).exists():
+            unexpected = [name for name in unexpected if not _UNFINISHED_SUMS.fullmatch(name)]
+        if self._sums_of_a_stopped_seal(release, archive) is not None:
+            unexpected = [name for name in unexpected if name != DEFAULT_SUMS_NAME]
         if unexpected:
             raise PipelineError(
                 f"{release} holds what is not merged strain, such as {unexpected[0]}. Empty it, or give "
@@ -365,16 +456,21 @@ class Pipeline:
         if waiting:
             raise PipelineError(f"{task} needs {', '.join(waiting)}, which has not finished.")
         logger.info("Running %s", task)
+        self._claimed.clear()
+        self._forget_what_needs(job)
         part = None if job.count is None else f"{index}/{job.count}"
+        report = None
         if job.stage == SAMPLE:
             self._sample()
         elif job.stage == GENERATE:
-            self._generate(str(job.subject), part)
+            self._generate(task, str(job.subject), part)
         elif job.stage == MERGE:
-            self._merge(str(job.subject), part)
+            self._merge(task, str(job.subject), part)
         else:
-            self._seal()
-        _write(marker, {"task": task})
+            report = self._seal()
+        self._finish(task)
+        if report is not None:
+            typer.echo(report)  # only now: a seal without its marker is made again, with another checksum
 
     def _find(self, task: str) -> tuple[Job, int]:
         for job in self.jobs.values():
@@ -407,9 +503,13 @@ class Pipeline:
 
     def _sample(self) -> None:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
-        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, digest_events, plain_value
+        from gwmock_signal.projection.solar_system import resolve_table
+
+        from gwmock.cli.adapter_orchestration import AdapterOrchestrator, _normalize_keys, digest_events, plain_value
+        from gwmock.cli.utils.streams import segment_timing
         from gwmock.noise.adapter import fetch_glitch_data
 
+        (self.directory / "events").mkdir(parents=True, exist_ok=True)  # the seal takes it, also without a source
         for component in self.components:
             config = self.streams[component.streams[0]]
             population = config.orchestration.population
@@ -430,12 +530,20 @@ class Pipeline:
                 logger.info("%s: %d events", component.name, len(events))
             noise = config.orchestration.noise
             if noise is not None and noise.arguments.get("glitches"):
-                fetch_glitch_data(noise.arguments["glitches"])
+                fetch_glitch_data(noise.arguments["glitches"], float(segment_timing(config)["sampling_frequency"]))
                 logger.info("%s: the glitch data is ready.", component.name)
+            signal = config.orchestration.signal
+            if signal is not None and signal.effects.to_projection_effects().solar_system:
+                given = _normalize_keys(signal.arguments or {})
+                for name, table in _EPHEMERIS_TABLES.items():
+                    resolve_table(given.get(name) or table)
+                logger.info("%s: the ephemeris tables are ready.", component.name)
 
-    def _generate(self, stream: str, part: str | None) -> None:
+    def _generate(self, task: str, stream: str, part: str | None) -> None:
         from gwmock.cli.adapter_orchestration import digest_events, using_events
         from gwmock.cli.simulate import _simulate_impl
+        from gwmock.cli.simulate_utils import restore_indexes
+        from gwmock.cli.utils.parts import config_for_part, parse_part
 
         file = self._events_file(stream)
         events = None
@@ -452,11 +560,122 @@ class Pipeline:
                 logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
                 return
             part = f"{index}/{used}"
+        config = self.streams[stream] if part is None else config_for_part(self.streams[stream], parse_part(part))
+        begun = self._begun(task)
+        if not begun.exists():
+            records = [path for path in self._metadata_directory(config).glob("[!.]*") if not path.is_dir()]
+            if records:
+                raise PipelineError(
+                    f"{task} has not begun, but there are records of its stream already, such as {min(records)}. Move "
+                    "them and their frames away."
+                )
+            _write(begun, {"task": task, "files": {}})
+        else:
+            noted = self._files_in(begun)
+            restore_indexes(
+                self._metadata_directory(config),
+                is_own=lambda file: self._name(file) in noted and not file.is_symlink(),
+            )
+
+        usage = self.directory / "usage" / begun.name
+        usage.parent.mkdir(exist_ok=True)
+
+        def claim(files: Iterable[Path]) -> None:
+            try:
+                self._claim(task, files, [begun])
+            except PipelineError as error:
+                raise DeterministicRefusalError(str(error)) from None  # another attempt would find the same
+
         # The jobs may run on different processors, so all of them take the same list.
         with contextlib.nullcontext() if events is None else using_events(events):
-            _simulate_impl(str(self.config), streams=[stream], part=part)
+            _simulate_impl(
+                str(self.config),
+                streams=[stream],
+                part=part,
+                overwrite=True,  # 'claim' leaves nothing in the way but what this very process has written
+                before_writing=claim,
+                configuration_sha256=self.digest,
+                resource_file=usage,
+                # While the checkpoint is there, or a task stopped after its last frame would start from the first.
+                on_complete=partial(self._finish, task),
+            )
 
-    def _merge(self, network: str, part: str | None) -> None:
+    def _name(self, file: Path) -> str:
+        """A file as the pipeline notes it, which stays true when the working directory is moved."""
+        return Path(os.path.relpath(file.parent.resolve() / file.name, self.directory.resolve())).as_posix()
+
+    @staticmethod
+    def _files_in(note: Path) -> dict[str, str | None]:
+        """The files a note names, each with its SHA-256 when its task finished, or None before that."""
+        try:
+            return json.loads(note.read_text(encoding="utf-8")).get("files", {})
+        except FileNotFoundError:  # never there, or renamed just now by its own task
+            return {}
+
+    def _in_the_way(self, files: Iterable[Path], notes: Iterable[Path]) -> dict[Path, list[str | None]]:
+        """Which of *files* are there, each with what the *notes* give as its SHA-256.
+
+        Raises:
+            PipelineError: If one is there that none of the *notes* names.
+        """
+        there = sorted(file for file in files if os.path.lexists(file))
+        noted = [self._files_in(note) for note in notes] if there else []
+        found = {}
+        for file in there:
+            own = [note[self._name(file)] for note in noted if self._name(file) in note]
+            if not own:
+                raise PipelineError(
+                    f"{file} exists already, and this pipeline has not written it. Move it away, or give another "
+                    "directory for the output."
+                )
+            found[file] = own
+        return found
+
+    def _claim(self, task: str, files: Iterable[Path], notes: Iterable[Path]) -> None:
+        """Clear the way for the files a task is about to write, and note them for an attempt after this one.
+
+        A file that a stopped task has left is moved aside, because nothing tells it from one that was put there since.
+        """
+        from gwmock.cli.simulate_utils import _set_aside
+        from gwmock.cli.utils.metadata import STATE_FILE_INFIX
+
+        files = [file for file in files if self._name(file) not in self._claimed]
+        for file, own in self._in_the_way(files, notes).items():
+            if (digest := _digest(file)) is not None and digest in own:
+                file.unlink()  # not written over in place: a release can hold a hard link to it
+            else:
+                _set_aside(file)
+        for file in files:
+            if file.name.endswith(".metadata.json"):  # the arrays of its state lie beside it
+                for state in list(file.parent.glob(f"{glob.escape(file.stem)}{STATE_FILE_INFIX}*.npy")):
+                    _set_aside(state)
+        if files:
+            names = {self._name(file) for file in files}
+            noted = self._files_in(self._begun(task))
+            _write(self._begun(task), {"task": task, "files": {**noted, **dict.fromkeys(sorted(names))}})
+            self._claimed |= names  # only now, or a batch tried again after this failed would write without a note
+
+    def _merge_notes(self, network: str) -> list[Path]:
+        """The notes of all merges of a network, begun or finished, however they were split."""
+        whole = self._marker(f"{MERGE}:{network}")
+        begun = self.directory / "begun"
+        # One that finishes meanwhile moves from the first to the second, one taken back the other way.
+        return [
+            note
+            for folder in (begun, whole.parent, begun)
+            for note in (folder / whole.name, *folder.glob(f"{whole.stem}=*.json"))
+        ]
+
+    def _check_merged(self) -> None:
+        """Refuse merged files of another run now, and not after days of computing."""
+        from gwmock.cli.merge_networks import first_merged_names
+
+        for network, strain in self.strains.items():
+            directory = self._given_directory / strain.directory
+            names = first_merged_names(strain, self.streams)
+            self._in_the_way([directory / name for name in names], self._merge_notes(network))
+
+    def _merge(self, task: str, network: str, part: str | None) -> None:
         from gwmock.cli.merge_networks import merge_networks
 
         events = {stream: self._sampled_digest(stream) for stream in self.strains[network].streams}
@@ -464,7 +683,8 @@ class Pipeline:
             self.config,
             networks=[network],
             part=part,
-            overwrite=True,  # what a task that was stopped has written, made again from the same files
+            overwrite=True,  # '_claim' leaves nothing in the way
+            before_writing=lambda files: self._claim(task, files, self._merge_notes(network)),
             events={stream: digest for stream, digest in events.items() if digest is not None},
             options={
                 "author": None,
@@ -487,6 +707,49 @@ class Pipeline:
         """The directories with the records of all streams."""
         return sorted({self._metadata_directory(config).parent.parent for config in self.streams.values()})
 
+    def _noted(self, stage: str, subject: str) -> dict[str, str | None]:
+        """The files that the finished tasks of a stream or a network have noted, each with its SHA-256."""
+        jobs = [job for job in self.jobs.values() if (job.stage, job.subject) == (stage, subject)]
+        notes = [self._files_in(self._marker(job.task(index))) for job in jobs for index in job.indices]
+        return {name: digest for note in notes for name, digest in note.items()}
+
+    def _refuse_changed(self, file: Path, noted: Mapping[str, str | None], writer: str, *, digest: str = "") -> None:
+        """Refuse a file that is not as its task has left it, so that none of another run is sealed."""
+        if (digest or _digest(file)) != (noted.get(self._name(file)) or "none"):
+            raise PipelineError(
+                f"{file.parent.resolve() / file.name} is not the file that {writer} wrote. Put that back, or make the files of {writer} "
+                "again."
+            )
+
+    def _stage_records(self, directory: Path) -> list[Path]:
+        """Put the records of all streams in *directory*, and nothing else that may be beside them.
+
+        Returns:
+            The directories to withhold, laid out like those with the records of all streams.
+        """
+        from gwmock.cli.simulate_utils import INDEX_LOCK_SUFFIX, restore_indexes
+
+        for stream, config in self.streams.items():
+            given = self._metadata_directory(config)
+            layout = Path(os.path.relpath(given, self.working_directory))
+            if ".." in layout.parts:  # outside the working directory
+                layout = given.relative_to(given.parent.parent.parent)
+            noted = self._noted(GENERATE, stream)
+            records = [self.directory / name for name in noted if name.endswith(".metadata.json")]
+            if not records:
+                raise PipelineError(f"There is no note of the records of stream '{stream}'. Generate it again.")
+            for record in records:
+                self._refuse_changed(record, noted, f"stream '{stream}'")
+                target = directory / layout / os.path.relpath(record.parent.resolve(), given.resolve())
+                for file in (record, *_state_files(record)):
+                    self._refuse_changed(file, noted, f"stream '{stream}'")
+                    _link(file, target / file.name)
+        for records in {record.parent for record in directory.rglob("*.metadata.json")}:
+            restore_indexes(records, is_own=lambda _: True)
+            for lock in records.glob(f"*{INDEX_LOCK_SUFFIX}"):
+                lock.unlink()
+        return sorted(directory.iterdir())
+
     def _own_paths(self) -> list[Path]:
         """What the pipeline reads and writes, which what the seal writes must stay clear of."""
         outputs = [config.globals.output_directory or "output" for config in self.streams.values()]
@@ -499,7 +762,7 @@ class Pipeline:
         from gwmock.cli.merge_networks import merged_files
 
         return {
-            f"{network}/{path.absolute().relative_to(self.working_directory / strain.directory).as_posix()}": path
+            f"{network}/{path.relative_to(self._given_directory / strain.directory).as_posix()}": path
             for network, strain in self.strains.items()
             for path in merged_files(network, strain, self.streams)
         }
@@ -522,26 +785,74 @@ class Pipeline:
         """Whether a stage before the seal has work left."""
         return any(self.left(job) for job in self.jobs.values() if job.stage != SEAL)
 
-    def _seal(self) -> None:
-        """Put the merged frames in the release directory and everything that explains them in the archive."""
-        from gwmock.cli.seal import seal_release
+    def _seal(self) -> str:
+        """Put the merged frames in the release directory and everything that explains them in the archive.
+
+        Returns:
+            What to tell the user once the seal is marked as finished.
+        """
+        from gwmock.cli.seal import file_sha256, read_sums, seal_release
+        from gwmock.cli.simulate_utils import _set_aside
 
         self._check_seal()
         release, archive = self._release_paths()
-        withheld = self.directory / "withheld"
-        shutil.rmtree(withheld, ignore_errors=True)
-        for name, source in self._merged_files().items():
+        if self._is_reserved(release, archive):
+            _set_aside(archive)
+        withheld, staged = self.directory / "withheld", self.directory / "sealing" / archive.name
+        for directory in (withheld, staged.parent):
+            shutil.rmtree(directory, ignore_errors=True)
+        if self._is_sealed(release, archive):
+            listed = self._sums_of_a_stopped_seal(release, archive) or {}
+            for name in self._merged_files():
+                if not (release / name).is_file() or file_sha256(release / name) != listed[name]:
+                    raise PipelineError(
+                        f"{release / name} has changed since the seal that was stopped wrote its checksum. Move "
+                        f"{release} and {archive} away to seal again."
+                    )
+            return f"Publish {release}. Keep {archive.name} back until the reveal."
+        for file in release.glob(".*"):
+            if _UNFINISHED_SUMS.fullmatch(file.name):
+                file.unlink()
+        records = self._stage_records(withheld / "records")
+        aside = next(
+            path
+            for number in itertools.count(1)
+            if not os.path.lexists(path := release.with_name(f"{release.name}.interrupted-{number}"))
+        )
+        merged = self._merged_files()
+        noted = {network: self._noted(MERGE, network) for network in self.strains}
+        for name, source in merged.items():
+            network = name.partition("/")[0]
+            self._refuse_changed(source.with_suffix(".metadata.yaml"), noted[network], f"the merge of '{network}'")
+            if source.is_symlink() or not source.is_file():  # some versions of Python link to what a link leads to
+                self._refuse_changed(source, noted[network], f"the merge of '{network}'")
+        for name, source in merged.items():
+            _clear_for(source, release / name, aside / name)
             _link(source, release / name)
             record = source.with_suffix(".metadata.yaml")
             _link(record, withheld / "strain-records" / Path(name).with_suffix(".metadata.yaml"))
+        _write(self._begun(SEAL), {"task": SEAL})
         result = seal_release(
-            release, [self.config, *self._metadata(), withheld / "strain-records", self.directory / "events"], archive
+            release,
+            [self.config, *records, withheld / "strain-records", self.directory / "events"],
+            staged,
+            overwrite=True,  # only the checksum file of a seal that was stopped: another was refused above
         )
+        listed = read_sums(result.sums_file)  # rather than reading every frame once more
+        try:
+            for name, source in merged.items():
+                network = name.partition("/")[0]
+                self._refuse_changed(source, noted[network], f"the merge of '{network}'", digest=listed[name])
+        except PipelineError:
+            result.sums_file.unlink()
+            raise
+        _put_in_place(staged, archive)
         shutil.rmtree(withheld)
-        typer.echo(
-            f"Sealed {len(result.withheld_files)} withheld file(s) into {result.archive} (SHA-256 "
+        shutil.rmtree(staged.parent, ignore_errors=True)
+        return (
+            f"Sealed {len(result.withheld_files)} withheld file(s) into {archive} (SHA-256 "
             f"{result.archive_sha256}).\nPublish {release}, which holds {len(result.public_files)} frames and "
-            f"{result.sums_file.name}. Keep {result.archive.name} back until the reveal."
+            f"{result.sums_file.name}. Keep {archive.name} back until the reveal."
         )
 
     # ----- running
@@ -568,12 +879,15 @@ class Pipeline:
         """Keep two commands from working on one pipeline."""
         with _locked(self.directory / "lock", f"Another 'gwmock run' is working in {self.directory}."):
             self._refuse_running_jobs()
+            # Only here: a task run by hand could remove the note of jobs that were submitted since it looked.
+            self._submission_file.unlink(missing_ok=True)
             yield
 
     def show(self, *, local: bool) -> None:
         """Write the scripts of the jobs that are left, where nothing submits them, and list all jobs in order."""
         self._check_state()
         self._check_seal()
+        self._check_merged()
         for job in self.jobs.values():
             left = len(self.left(job))
             tasks = f"{left} task{'s' if left != 1 else ''}" if left else "finished"
@@ -602,8 +916,10 @@ class Pipeline:
             directory = jobs_directory / f"{number:04d}"
             scripts = self._write_scripts(directory)
             tasks = sum(len(self.left(job)) for job in self.jobs.values())
-            submission = self._submit_slurm(scripts) if self.scheduler == "slurm" else self._submit_condor(directory)
-            _write(self._submission_file, submission)
+            if self.scheduler == "slurm":
+                self._submit_slurm(scripts, directory)
+            else:
+                self._submit_condor(directory)
         typer.echo(f"Submitted {len(scripts)} job(s) with {tasks} task(s) in all. Their logs are in {directory}.")
         typer.echo("When they have ended, give the same command again: it submits whatever has not finished.")
 
@@ -645,14 +961,16 @@ class Pipeline:
                 "The jobs must all name one Slurm cluster, because a job cannot wait for one on another cluster. "
                 f"They name: {', '.join(sorted(name or '(none)' for name in named))}."
             )
-        return named.pop()
+        # Without an option, sbatch takes the cluster from these.
+        return named.pop() or os.environ.get("SBATCH_CLUSTERS") or os.environ.get("SLURM_CLUSTERS") or ""
 
-    def _slurm_jobs(self, cluster: str) -> set[str]:
-        """The jobs of this user on *cluster* that Slurm has not finished with."""
-        result = self._command("squeue", "--me", "--noheader", "--format=%F", *_on(cluster))
+    def _slurm_jobs(self, cluster: str) -> dict[str, str]:
+        """The jobs of this user on *cluster* that Slurm has not finished with, and the script of each."""
+        result = self._command("squeue", "--me", "--noheader", "--format=%F %o", *_on(cluster))
         if result.returncode:
             raise PipelineError(f"Slurm does not say which jobs are running: {result.stderr.strip()}")
-        return set(result.stdout.split())
+        jobs = (line.strip().partition(" ") for line in result.stdout.splitlines())
+        return {job: script.strip() for job, _, script in jobs}
 
     def _refuse_running_jobs(self) -> None:
         """Refuse to go on while jobs submitted before can still write."""
@@ -660,7 +978,13 @@ class Pipeline:
             return
         submission = json.loads(self._submission_file.read_text(encoding="utf-8"))
         if submission["scheduler"] == "slurm":
-            running = sorted(self._slurm_jobs(submission["cluster"]) & set(submission["jobs"]))
+            # A job is known by its script where Slurm took it but sbatch was stopped before it gave the number.
+            scripts = submission.get("directory")
+            running = sorted(
+                job
+                for job, script in self._slurm_jobs(submission["cluster"]).items()
+                if job in submission["jobs"] or (scripts and Path(script).parent == Path(scripts))
+            )
             if running:
                 raise PipelineError(
                     f"Jobs submitted before have not ended: {', '.join(running)}. Wait for them, or cancel them with "
@@ -669,11 +993,11 @@ class Pipeline:
         else:
             log = Path(submission["log"])
             if not (log.exists() and _DAGMAN_ENDED.search(log.read_text(encoding="utf-8", errors="replace"))):
+                cancel = f"with 'condor_rm {submission['jobs'][0]}'" if submission["jobs"] else "(see condor_q)"
                 raise PipelineError(
-                    f"Jobs submitted before have not ended. Wait for them, or cancel them with 'condor_rm "
-                    f"{submission['jobs'][0]}'. If HTCondor no longer has them, delete {self._submission_file}."
+                    f"Jobs submitted before have not ended. Wait for them, or cancel them {cancel}. If HTCondor does "
+                    f"not have them, delete {self._submission_file}."
                 )
-        self._submission_file.unlink(missing_ok=True)
 
     def _write_scripts(self, directory: Path) -> dict[str, Path]:
         """Write what is submitted for every job that is left, and HTCondor's graph of them."""
@@ -788,14 +1112,23 @@ class Pipeline:
             if needed:
                 yield f"PARENT {' '.join(needed)} CHILD {' '.join(nodes(self.jobs[name]))}"
 
-    def _submit_slurm(self, scripts: Mapping[str, Path]) -> dict[str, Any]:
+    def _submit_slurm(self, scripts: Mapping[str, Path], directory: Path) -> None:
         """Submit the jobs in order; when one is refused, cancel those submitted before it.
 
-        Each is noted down as soon as Slurm has it, so that the next command finds it whatever happens here.
+        The directory of the scripts is noted down first and each job as soon as Slurm has it, so that the next command
+        finds them whatever happens here.
         """
         submitted: dict[str, str] = {}
-        submission: dict[str, Any] = {}
         cluster = self._slurm_cluster()
+
+        def note() -> None:
+            jobs = list(submitted.values())
+            _write(
+                self._submission_file,
+                {"scheduler": "slurm", "jobs": jobs, "cluster": cluster, "directory": str(directory)},
+            )
+
+        note()
         for name, script in scripts.items():
             needed = [submitted[need] for need in self.jobs[name].needs if need in submitted]
             # A job whose dependency failed would otherwise wait in the queue for ever.
@@ -823,26 +1156,34 @@ class Pipeline:
             # The cluster follows where it is not the default one, which the environment can choose as well.
             submitted[name], _, reported = result.stdout.strip().partition(";")
             cluster = reported or cluster
-            submission = {"scheduler": "slurm", "jobs": list(submitted.values()), "cluster": cluster}
-            _write(self._submission_file, submission)
+            note()
             typer.echo(f"{name}: job {submitted[name]}")
-        return submission
 
-    def _submit_condor(self, directory: Path) -> dict[str, Any]:
+    def _submit_condor(self, directory: Path) -> None:
         """Submit the graph, which HTCondor's DAGMan then works through."""
         graph = directory / "pipeline.dag"
+        submission: dict[str, Any] = {"scheduler": "htcondor", "jobs": [], "log": f"{graph}.dagman.log"}
+        # Before HTCondor has it, so that the next command knows of it if this one is stopped.
+        _write(self._submission_file, submission)
         result = self._command("condor_submit_dag", str(graph))
         found = re.search(r"submitted to cluster (\d+)", result.stdout)
         if result.returncode or found is None:
+            if result.returncode:
+                self._submission_file.unlink()
             raise PipelineError(f"HTCondor refused {graph}: {(result.stdout + result.stderr).strip()}")
         typer.echo(f"DAGMan job {found.group(1)}")
-        return {"scheduler": "htcondor", "jobs": [found.group(1)], "log": f"{graph}.dagman.log"}
+        _write(self._submission_file, {**submission, "jobs": [found.group(1)]})
 
 
 @contextlib.contextmanager
 def _locked(file: Path, message: str) -> Iterator[None]:
     """Hold the lock *file*, which is free again when its process ends, or refuse with *message*."""
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        logger.warning("This system has no file locks, so nothing stops two commands from working at the same time.")
+        yield
+        return
 
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("w") as lock:
@@ -871,10 +1212,70 @@ def _ranges(indices: Sequence[int]) -> str:
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
 
 
+def _state_files(record: Path) -> list[Path]:
+    """The files beside a stream's record that hold the arrays of its state."""
+    if not record.name.endswith(".metadata.json") or _digest(record) is None:
+        return []
+    state = json.loads(record.read_text(encoding="utf-8")).get("pre_batch_state") or {}
+    return [
+        record.with_name(value["file"])
+        for value in state.values()
+        if isinstance(value, dict) and value.get("_external_file")
+    ]
+
+
+def _digest(file: Path) -> str | None:
+    """The SHA-256 of a file, or None if there is no regular file: what a link leads to is not the pipeline's."""
+    from gwmock.cli.seal import file_sha256
+
+    return file_sha256(file) if file.is_file() and not file.is_symlink() else None
+
+
+def _put_in_place(staged: Path, archive: Path) -> None:
+    """Move the finished archive to where it is asked for, complete or not at all, and never over another file."""
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    exists = f"{archive} exists already. Move it, or give another 'archive' under 'seal'."
+    try:
+        os.link(staged, archive)
+    except FileExistsError:
+        raise PipelineError(exists) from None
+    except OSError:  # another file system, or one without links
+        # mkstemp makes it readable by its owner alone, from before the first byte.
+        descriptor, name = tempfile.mkstemp(prefix=f".{archive.name}.", suffix=".tmp", dir=archive.parent)
+        try:
+            with staged.open("rb") as source, os.fdopen(descriptor, "wb") as copy:
+                shutil.copyfileobj(source, copy)
+            try:
+                os.link(name, archive)
+            except FileExistsError:
+                raise
+            except OSError:  # no links at all: take the name first, which fails if it is taken
+                os.close(os.open(archive, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                os.replace(name, archive)
+        except FileExistsError:
+            raise PipelineError(exists) from None
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+def _clear_for(source: Path, target: Path, aside: Path) -> None:
+    """Make way for *source* at *target* in the release directory, which a seal that was stopped may have filled.
+
+    Anything there but the same bytes is moved to *aside*, out of what will be published.
+    """
+    if not os.path.lexists(target):
+        return
+    if target.is_file() and not target.is_symlink() and filecmp.cmp(source, target, shallow=False):
+        target.unlink()
+        return
+    aside.parent.mkdir(parents=True, exist_ok=True)
+    target.rename(aside)
+    logger.warning("Moved %s, which is not the merged frame, to %s.", target, aside)
+
+
 def _link(source: Path, target: Path) -> None:
     """Put *source* at *target* without using space twice where the file system allows it."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.unlink(missing_ok=True)
     try:
         os.link(source, target)
     except OSError:
