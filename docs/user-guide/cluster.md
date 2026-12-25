@@ -116,6 +116,8 @@ The settings are checked before the first job. Refused are:
 - a master seed that can be guessed
 - a network without noise, whose strain would show its signals, and one without
   a source
+- noise that leaves the band below its `low_frequency_cutoff` empty, unless
+  `fill_below_cutoff` is given (`true` fills it)
 - an archive inside the release directory or the other way round, and one named
   like a network or the checksum file
 - names of merged files or networks that the seal does not take

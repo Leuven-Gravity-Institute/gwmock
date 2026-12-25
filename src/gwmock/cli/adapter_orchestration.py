@@ -2577,6 +2577,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             csd_files=self.noise_arguments.get("csd_files"),
             low_frequency_cutoff=self.noise_arguments.get("low_frequency_cutoff", 2.0),
             high_frequency_cutoff=self.noise_arguments.get("high_frequency_cutoff"),
+            fill_below_cutoff=self.noise_arguments.get("fill_below_cutoff", False),
             spectral_lines=self.noise_arguments.get("spectral_lines"),
             glitches=self.noise_arguments.get("glitches"),
         )
@@ -2784,6 +2785,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             csd_files=self.noise_arguments.get("csd_files"),
             low_frequency_cutoff=self.noise_arguments.get("low_frequency_cutoff", 2.0),
             high_frequency_cutoff=self.noise_arguments.get("high_frequency_cutoff"),
+            fill_below_cutoff=self.noise_arguments.get("fill_below_cutoff", False),
             spectral_lines=self.noise_arguments.get("spectral_lines"),
             glitches=self.noise_arguments.get("glitches"),
         )
