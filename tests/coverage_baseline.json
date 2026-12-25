@@ -1,0 +1,398 @@
+{
+    "src/gwmock/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/__main__.py": {
+        "branches": 0.0,
+        "lines": 0.0
+    },
+    "src/gwmock/_optional.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/adapter_orchestration.py": {
+        "branches": 90.04,
+        "lines": 94.39
+    },
+    "src/gwmock/cli/batch.py": {
+        "branches": 90.56,
+        "lines": 94.35
+    },
+    "src/gwmock/cli/config.py": {
+        "branches": 86.95,
+        "lines": 93.19
+    },
+    "src/gwmock/cli/duty_cycle.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/find_glitch.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/find_signal.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/main.py": {
+        "branches": 75.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/merge.py": {
+        "branches": 96.47,
+        "lines": 98.59
+    },
+    "src/gwmock/cli/merge_networks.py": {
+        "branches": 93.65,
+        "lines": 97.15
+    },
+    "src/gwmock/cli/pipeline.py": {
+        "branches": 96.47,
+        "lines": 97.53
+    },
+    "src/gwmock/cli/reindex.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/create.py": {
+        "branches": 78.57,
+        "lines": 90.47
+    },
+    "src/gwmock/cli/repository/delete.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/download.py": {
+        "branches": 75.0,
+        "lines": 89.65
+    },
+    "src/gwmock/cli/repository/list_depositions.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/main.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/metadata/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/metadata/main.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/metadata/update.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/publish.py": {
+        "branches": 75.0,
+        "lines": 96.0
+    },
+    "src/gwmock/cli/repository/upload.py": {
+        "branches": 90.0,
+        "lines": 97.61
+    },
+    "src/gwmock/cli/repository/utils.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/repository/verify.py": {
+        "branches": 50.0,
+        "lines": 89.65
+    },
+    "src/gwmock/cli/run.py": {
+        "branches": 87.5,
+        "lines": 95.0
+    },
+    "src/gwmock/cli/seal.py": {
+        "branches": 97.76,
+        "lines": 96.75
+    },
+    "src/gwmock/cli/seal_checks.py": {
+        "branches": 96.83,
+        "lines": 99.45
+    },
+    "src/gwmock/cli/simulate.py": {
+        "branches": 91.11,
+        "lines": 94.02
+    },
+    "src/gwmock/cli/simulate_utils.py": {
+        "branches": 88.57,
+        "lines": 92.71
+    },
+    "src/gwmock/cli/utils/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/utils/backend_resolver.py": {
+        "branches": 82.25,
+        "lines": 85.98
+    },
+    "src/gwmock/cli/utils/checkpoint.py": {
+        "branches": 92.22,
+        "lines": 92.88
+    },
+    "src/gwmock/cli/utils/config.py": {
+        "branches": 83.33,
+        "lines": 94.28
+    },
+    "src/gwmock/cli/utils/config_editor.py": {
+        "branches": 67.25,
+        "lines": 76.88
+    },
+    "src/gwmock/cli/utils/config_resolution.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/utils/config_state.py": {
+        "branches": 93.05,
+        "lines": 97.77
+    },
+    "src/gwmock/cli/utils/discovery.py": {
+        "branches": 100.0,
+        "lines": 67.39
+    },
+    "src/gwmock/cli/utils/environment.py": {
+        "branches": 76.0,
+        "lines": 90.0
+    },
+    "src/gwmock/cli/utils/hash.py": {
+        "branches": 91.17,
+        "lines": 94.73
+    },
+    "src/gwmock/cli/utils/metadata.py": {
+        "branches": 93.82,
+        "lines": 95.82
+    },
+    "src/gwmock/cli/utils/networks.py": {
+        "branches": 99.07,
+        "lines": 99.64
+    },
+    "src/gwmock/cli/utils/parts.py": {
+        "branches": 88.7,
+        "lines": 95.37
+    },
+    "src/gwmock/cli/utils/retry.py": {
+        "branches": 0.0,
+        "lines": 0.0
+    },
+    "src/gwmock/cli/utils/segment_layout.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/utils/signal_lookup.py": {
+        "branches": 90.0,
+        "lines": 93.93
+    },
+    "src/gwmock/cli/utils/simulation_plan.py": {
+        "branches": 98.83,
+        "lines": 99.59
+    },
+    "src/gwmock/cli/utils/streams.py": {
+        "branches": 96.46,
+        "lines": 97.75
+    },
+    "src/gwmock/cli/utils/template.py": {
+        "branches": 100.0,
+        "lines": 81.25
+    },
+    "src/gwmock/cli/utils/truth_index.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/utils/utils.py": {
+        "branches": 100.0,
+        "lines": 96.61
+    },
+    "src/gwmock/cli/validate.py": {
+        "branches": 88.0,
+        "lines": 88.66
+    },
+    "src/gwmock/data/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/serialize/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/serialize/decoder.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/serialize/encoder.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/serialize/serializable.py": {
+        "branches": 100.0,
+        "lines": 75.0
+    },
+    "src/gwmock/data/time_series/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/time_series/inject.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/time_series/spilled.py": {
+        "branches": 83.33,
+        "lines": 92.77
+    },
+    "src/gwmock/data/time_series/time_series.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/data/time_series/time_series_list.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/mixin/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/mixin/randomness.py": {
+        "branches": 75.0,
+        "lines": 97.22
+    },
+    "src/gwmock/mixin/time_series.py": {
+        "branches": 77.27,
+        "lines": 90.35
+    },
+    "src/gwmock/monitor/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/monitor/resource.py": {
+        "branches": 95.0,
+        "lines": 93.45
+    },
+    "src/gwmock/noise/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/noise/adapter.py": {
+        "branches": 91.3,
+        "lines": 95.33
+    },
+    "src/gwmock/population/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/population/adapter.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/repository/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/repository/zenodo.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/signal/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/signal/adapter.py": {
+        "branches": 88.88,
+        "lines": 95.48
+    },
+    "src/gwmock/signal/device_chunks.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/signal/execution_support.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/signal/population_columns.py": {
+        "branches": 98.64,
+        "lines": 99.08
+    },
+    "src/gwmock/signal/projection_backend.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/simulator/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/simulator/base.py": {
+        "branches": 91.66,
+        "lines": 96.49
+    },
+    "src/gwmock/simulator/seeds.py": {
+        "branches": 83.33,
+        "lines": 93.75
+    },
+    "src/gwmock/simulator/state.py": {
+        "branches": 75.0,
+        "lines": 94.2
+    },
+    "src/gwmock/strain_schema.py": {
+        "branches": 98.43,
+        "lines": 99.3
+    },
+    "src/gwmock/utils/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/datetime_parser.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/download.py": {
+        "branches": 93.75,
+        "lines": 96.96
+    },
+    "src/gwmock/utils/errors.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/et_2l_geometry.py": {
+        "branches": 33.33,
+        "lines": 20.93
+    },
+    "src/gwmock/utils/io.py": {
+        "branches": 69.44,
+        "lines": 78.57
+    },
+    "src/gwmock/utils/log.py": {
+        "branches": 81.81,
+        "lines": 73.07
+    },
+    "src/gwmock/utils/population.py": {
+        "branches": 33.33,
+        "lines": 40.9
+    },
+    "src/gwmock/utils/random.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/retry.py": {
+        "branches": 75.0,
+        "lines": 96.29
+    },
+    "src/gwmock/utils/triangular_et_geometry.py": {
+        "branches": 100.0,
+        "lines": 18.75
+    },
+    "src/gwmock/version.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    }
+}

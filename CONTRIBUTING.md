@@ -126,6 +126,66 @@ submitting a merge request—this guide will help you get started.
     `GWMOCK_MUTMUT_FORK_SAFE_WORKERS=0` to go back to mutmut's own in-process workers -- useful
     for measuring the difference, not for a run whose numbers you intend to quote.
 
+    A pull request is also judged by [suiteguard](https://github.com/isaac-cf-wong/suiteguard),
+    with the rules and the tests as they are on `main` (`.github/workflows/suiteguard.yml`; settings
+    under `[tool.suiteguard]` in `pyproject.toml`). It has three checks:
+
+    - **suiteguard (base-tests)** runs `main`'s copy of `tests/` against the pull request's code,
+      plus any test files the pull request adds. Every test that passes on `main` must also pass
+      against the pull request; being skipped or not running at all counts as a failure. Editing or
+      deleting a test in the pull request therefore does not change the tests that judge it, and a
+      `conftest.py` added by the pull request is not used.
+    - **suiteguard (coverage)** runs the pull request's own tests and compares each source file's
+      line and branch coverage with its entry in `tests/coverage_baseline.json`. The coverage must
+      equal the entry: a file whose coverage fell fails, and a file whose coverage rose needs its
+      entry raised in the same pull request, so that the gain is kept. A new source file needs at
+      least 95% line and branch coverage. A run in which any test fails fails the check. When it
+      fails, its log shows the baseline it measured.
+    - **suiteguard (spec)** compares the pull request with `main` and lists every way it weakens the
+      checks: a removed test or assertion, an added skip, a loosened tolerance, a changed checker
+      setting, and so on. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
+      in a pull request that changes no code.
+
+    To change behaviour that existing tests pin down, use two pull requests:
+
+    1. A pull request that changes no code under `src/` (comments aside): it loosens or removes the
+       assertions that pin the old behaviour, and adds one entry per change, with its reason, to
+       the spec-change record.
+    2. A pull request that changes the code and adds tests for the new behaviour.
+
+    An entry names the item exactly as the check prints it, and entries already on `main` are never
+    edited or removed:
+
+    ```toml
+    [[change]]
+    item = "assert-removed: tests/test_strain_schema.py::test_name"
+    reason = "Why the assertion no longer holds, and which test pins the new rule."
+    ```
+
+    The reference of the [spec check](https://isaac-cf-wong.com/suiteguard/api/spec_check/) describes
+    every kind of item, how changed calls and their tolerances are compared, and what the check
+    cannot see.
+
+    Marking an existing test `integration`, `e2e` or `pipelines` takes it out of the default run, so
+    it has to be declared too. The checks do not run the tests with those marks.
+
+    You can run the checks locally, with `main` merged into your branch. These commands put a copy of
+    `main` and their results in a new temporary directory:
+
+    ```shell
+    work=$(mktemp -d)
+    git clone --quiet --branch main https://github.com/Leuven-Gravity-Institute/gwmock.git "$work/main"
+    uvx suiteguard@0.4.0 spec --base "$work/main" --head .
+    UV_PYTHON=3.13 uvx suiteguard@0.4.0 base-tests --base "$work/main" --head . --work "$work/base-tests"
+    UV_PYTHON=3.13 uvx suiteguard@0.4.0 coverage check --base "$work/main" --head . --work "$work/coverage"
+    ```
+
+    To write the coverage baseline for your branch:
+
+    ```shell
+    UV_PYTHON=3.13 uvx suiteguard@0.4.0 coverage update
+    ```
+
 8. Open a Pull Request
 
     Clearly describe the motivation and scope of your change, especially how it impacts GW data simulation.
