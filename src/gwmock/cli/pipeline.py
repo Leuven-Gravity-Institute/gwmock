@@ -38,8 +38,9 @@ from gwmock.cli.utils.networks import NETWORKS_KEY, NOISE, SOURCES_KEY, seal_pat
 from gwmock.cli.utils.streams import (
     load_network_strain,
     load_streams_and_components,
-    refuse_repeated_names,
     merge_globals,
+    refuse_repeated_names,
+    refuse_running_limits_without_effect,
 )
 
 if TYPE_CHECKING:
@@ -229,6 +230,7 @@ class Pipeline:
         from gwmock.cli.utils.streams import segment_starts
 
         self._refuse_chunks_without_effect()
+        refuse_running_limits_without_effect(self._raw, self.streams)
         yield Job(SAMPLE, SAMPLE, batch=self._stage_batch(SAMPLE))
         for stream, config in self.streams.items():
             orchestration = config.orchestration
