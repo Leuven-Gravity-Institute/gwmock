@@ -1154,7 +1154,7 @@ _LIMITS = [{"max-running": 2}, {"enabled": True, "n-chunks": 9, "max-running": 2
 def test_batch_refuses_a_limit_where_nothing_can_be_split(tmp_path, monkeypatch, orchestration, chunks):
     monkeypatch.chdir(tmp_path)
     config = {**_config(), "orchestration": orchestration(), "batch": {"chunks": chunks}}
-    with pytest.raises(ValueError, match="no effect for the job, which cannot be split"):
+    with pytest.raises(ValueError, match="no effect for the job: only signals"):
         _batch(Path(_write("config.yaml", config)))
     assert not Path("slurm").exists()
 
@@ -1173,13 +1173,19 @@ def test_a_limit_for_all_streams_is_for_those_that_can_be_split(tmp_path, monkey
     assert "#SBATCH --array=1-9%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
     assert "--array" not in Path("slurm/submit/mdc-noise.submit").read_text()
 
-    # The noise has a limit of its own, or is the only one to take the shared settings.
-    for streams in (
-        {"bbh": signals, "noise": {**noise, "batch": batch}},
-        {"bbh": {**signals, "batch": batch}, "noise": noise},
+    # The noise has a limit of its own, or no signals take the shared one.
+    unlimited = {"job-name": "mdc", "chunks": {"enabled": True, "n-chunks": 9}}
+    for streams, message in (
+        ({"bbh": signals, "noise": {**noise, "batch": batch}}, "stream 'noise'"),
+        ({"bbh": {**signals, "batch": batch}, "noise": noise}, "any stream that takes the shared 'batch'"),
+        ({"bbh": {**signals, "batch": unlimited}, "noise": noise}, "any stream that takes the shared 'batch'"),
+        ({"bbh": {**signals, "batch": unlimited}}, "any stream that takes the shared 'batch'"),
     ):
-        with pytest.raises(ValueError, match="no effect for stream 'noise'"):
+        with pytest.raises(ValueError, match=f"no effect for {message}"):
             _batch(Path(_write("refused.yaml", {**shared, "streams": streams})), overwrite=True)
+
+    shared["batch"] = {**batch, "chunks": {**_LIMITS[1], "enabled": False}}
+    _batch(Path(_write("later.yaml", {**shared, "streams": {"bbh": {**signals, "batch": unlimited}}})), overwrite=True)
 
 
 def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:

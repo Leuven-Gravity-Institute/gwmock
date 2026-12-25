@@ -770,10 +770,29 @@ def test_a_limit_for_a_file_without_sources_is_refused(challenge, chunks):
         del network["sources"]
     config["batch"]["chunks"] = chunks
     _write(config)
-    assert "'max-running' has no effect for stream 'one-noise'" in " ".join(_run("--dry-run", code=1).split())
+    assert "'max-running' has no effect for any stream that takes the shared 'batch'" in " ".join(
+        _run("--dry-run", code=1).split()
+    )
     config["batch"]["chunks"] = {**chunks, "enabled": False}
     _write(config)
     _run("--dry-run")
+
+
+def test_a_shared_limit_that_no_source_takes_is_refused(challenge):
+    """Each source may set its own limit, or have no chunks; a source that is not to be split keeps the shared one."""
+    config = _with_batch(challenge, "slurm")
+    config["batch"]["chunks"] = {"enabled": True, "n-chunks": 3, "max-running": 2}
+    sources = config["sources"]
+    for chunks in (None, {"max-running": 1}, {"max_running": 1}):
+        for source in sources.values():
+            source["batch"] = {"chunks": chunks}
+        _write(config)
+        output = " ".join(_run("--dry-run", code=1).split())
+        assert "'max-running' has no effect for any stream that takes the shared 'batch'" in output
+    for chunks in ({}, {"enabled": False}, {"enabled": False, "parallel": False}):
+        next(iter(sources.values()))["batch"] = {"chunks": chunks}
+        _write(config)
+        _run("--dry-run")
 
 
 def test_a_limit_can_be_kept_for_later(challenge):
