@@ -90,6 +90,8 @@ CHALLENGE: dict[str, Any] = {
     },
 }
 _PARTS = 2
+#: Most that a merge may change a sample of the sum, relative to its rms.
+_OFFSET = 1e-13
 _LISTED = "one name for each detector"
 
 
@@ -143,9 +145,102 @@ def test_the_strain_is_the_sum_of_the_streams(run):
                 parts = list(Path("output/pair/burst/parts").rglob(file.format("BURST")))
                 assert parts
                 total = total + sum(_read(part, channel) for part in parts)
-            np.testing.assert_allclose(strain, total, rtol=1e-12, atol=1e-33)
+            changed = np.abs(strain - total)[np.isfinite(strain)]
+            np.testing.assert_array_equal(np.isnan(strain), np.isnan(total))
+            assert 0 < changed.max() < _OFFSET * np.sqrt(np.nanmean(total**2))
             observed += np.isfinite(strain).sum()
     assert observed
+
+
+def _coloured_noise(samples: int, sampling_frequency: int) -> np.ndarray:
+    from gwmock_noise.simulators.colored import ColoredNoiseSimulator
+
+    duration = samples / sampling_frequency
+    simulator = ColoredNoiseSimulator(
+        psd_file="ET_10_full_cryo_psd",
+        detectors=["V1"],
+        duration=duration,
+        sampling_frequency=sampling_frequency,
+        seed=3,
+    )
+    data = simulator.generate(duration, sampling_frequency, ["V1"], seed=3)
+    return np.asarray(data["V1"])
+
+
+def test_the_last_bits_do_not_show_where_a_signal_is_zero(tmp_path, monkeypatch):
+    """A sum has evenly spread last bits and the noise alone has not, so they must be hidden where nothing is added."""
+    from gwpy.timeseries import TimeSeries
+
+    from gwmock.cli.merge import _merge_files
+
+    monkeypatch.chdir(tmp_path)
+    samples = 2**20
+    noise = _coloured_noise(samples, 8192)
+    signal = 1e-3 * noise.std() * np.sin(0.1 * np.arange(samples))
+    signal[samples // 2 :] = 0.0
+    for name, values in {"noise": noise, "signal": signal}.items():
+        TimeSeries(values, t0=_START, sample_rate=8192, name="V1:RAW", channel="V1:RAW").write(f"{name}.gwf")
+    _merge_files(
+        file_names=[Path("noise.gwf"), Path("signal.gwf")],
+        channels=["V1:RAW"],
+        output="strain.gwf",
+        metadata=None,
+        author=None,
+        email=None,
+        include_injection_parameters=False,
+        split_metadata=False,
+        embed_metadata=False,
+        force=True,
+        offset_seed=11,
+    )
+    strain = _read(Path("strain.gwf"), "V1:RAW")
+    zeros = (strain.view(np.uint64) & 0b1111) == 0
+    with_signal, without = zeros[: samples // 2].mean(), zeros[samples // 2 :].mean()
+    sigma = np.sqrt(2 * (1 / 16) * (15 / 16) / (samples // 2))
+    assert abs(with_signal - without) < 5 * sigma
+
+
+def test_merging_again_gives_the_same_strain_and_another_seed_another(generated, tmp_path, monkeypatch):
+    offsets = {}
+    for seed in (CHALLENGE["seed"], CHALLENGE["seed"] + 1):
+        folder = tmp_path / str(seed)
+        shutil.copytree(generated, folder)
+        monkeypatch.chdir(folder)
+        run = Path("mdc.yaml")
+        if seed != CHALLENGE["seed"]:
+            shutil.rmtree("output")
+            shutil.rmtree("metadata")
+            run.write_text(yaml.safe_dump({**CHALLENGE, "seed": seed}, sort_keys=False))
+            _simulate_impl("mdc.yaml", streams=["single-noise", "single-burst"])
+        strains = []
+        for _ in range(2):
+            merge_command(config=run, network=["single"], overwrite=True)
+            strains.append(_strain("single"))
+        assert all(np.array_equal(strains[0][name], strains[1][name]) for name in strains[0])
+        offsets[seed] = []
+        for name, strain in strains[0].items():
+            file = name.replace("STRAIN-", "STRAIN_{}-")
+            streams = [_read(Path("output/single", c, file.format(c.upper())), "V1:RAW") for c in ("noise", "burst")]
+            total = sum(streams)
+            offsets[seed].append((strain - total) / np.sqrt(np.mean(total**2)))
+    first, second = offsets.values()
+    drawn = [*first, *second]
+    correlations = np.corrcoef(drawn)[np.triu_indices(len(drawn), 1)]
+    assert np.abs(correlations).max() < 5 / np.sqrt(_DURATION * 256)  # every frame and seed has offsets of its own
+
+
+def test_a_network_without_noise_is_the_exact_sum(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    challenge = copy.deepcopy(CHALLENGE)
+    challenge["networks"] = {"single": {"detectors": ["V1"], "sources": ["burst", "more"]}}
+    challenge["sources"]["more"] = copy.deepcopy(challenge["sources"]["burst"])
+    Path("mdc.yaml").write_text(yaml.safe_dump(challenge, sort_keys=False))
+    _simulate_impl("mdc.yaml")
+    merge_command(config=Path("mdc.yaml"))
+    for name, strain in _strain("single").items():
+        file = name.replace("STRAIN-", "STRAIN_{}-")
+        parts = [_read(Path("output/single", c, file.format(c.upper())), "V1:RAW") for c in ("burst", "more")]
+        np.testing.assert_array_equal(strain, sum(parts))
 
 
 def test_the_signals_reach_the_merged_strain(run):
@@ -216,6 +311,7 @@ def test_each_file_has_a_record_of_its_sources(run):
     kinds = {Path(source).parent.name for source in record["source_files"]}
     assert kinds == {"noise", "glitch", "burst", "duty-cycle"}
     assert list(record["file_hashes"]) == [name]
+    assert record["relative_offset"] == 5e-14
 
 
 def _remove(pattern: str):
