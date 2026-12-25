@@ -130,6 +130,8 @@ def _merge_network(
     """Merge the *chosen* segments of a network, once every stream is found to have all of *segments*."""
     from gwmock.cli.merge import _check_hashes, _merge_files, temporary_output, temporary_record, write_split_frames
     from gwmock.cli.utils.metadata import private_metadata_path
+    from gwmock.cli.utils.networks import NOISE
+    from gwmock.simulator.seeds import derive_seed
 
     targets, splits = _targets(name, strain, streams, segments, events)
     # Those of the other shares too, whose jobs would find a missing file only after this one has written.
@@ -167,6 +169,9 @@ def _merge_network(
         if frames_to_add:
             write_split_frames({whole: whole for whole in frames_to_add}, frames_to_add, options=options, checked=True)
         typer.echo(f"{stream}: the parts are added up.")
+    # The noise's own seed: it is withheld in a blind release, and merging again gives the same strain.
+    noise = streams.get(f"{name}-{NOISE}")
+    seed = None if noise is None else noise.orchestration.noise.arguments["seed"]
     for target, frame in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         channel = _rendered(strain, frame)[1]
@@ -178,6 +183,7 @@ def _merge_network(
             metadata=[str(record) for _, record in frame.sources],
             copy_channel=list(frame.state_vectors),
             checked=True,
+            offset_seed=None if seed is None else derive_seed(seed, "offset", frame.detector, repr(float(frame.t0))),
             **options,
         )
     typer.echo(f"Network {name}: merged {len(strain.streams)} streams into {len(targets)} files.")

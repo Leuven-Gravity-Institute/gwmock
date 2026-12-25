@@ -6,9 +6,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
+
+if TYPE_CHECKING:
+    import numpy as np
+
+#: Largest random offset of a sample of a network's merged strain, relative to the strain's rms: hundreds of times the
+#: rounding of a float64 sample near the rms, and far below anything a search could notice.
+RELATIVE_OFFSET = 5e-14
 
 
 def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
@@ -270,11 +277,13 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
     force: bool = False,
     copy_channel: list[str] | None = None,
     checked: bool = False,
+    offset_seed: int | None = None,
 ) -> None:
     """Sum each of *channels* over the named files into one file, with a record of the sources.
 
     The other arguments are those of :func:`merge_command`. *output_channel* and *copy_channel* go with one channel.
-    With *checked* the caller has compared the files with their records.
+    With *checked* the caller has compared the files with their records. *offset_seed* adds the offsets of
+    :func:`_add_offsets` to the first channel, the merged one.
     """
     import datetime
 
@@ -328,6 +337,8 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
         raise ValueError(f"--output-channel {output_channel!r} is also a --copy-channel.")
 
     frame_data = _sum_channel(merge_files, channels[0])
+    if offset_seed is not None:
+        _add_offsets(frame_data.value, offset_seed)
     start_time, duration = frame_data.epoch, frame_data.duration
 
     # Write the merged data to a new file
@@ -377,6 +388,8 @@ def _merge_files(  # noqa: PLR0912, PLR0913, PLR0915
 
         timestamp = datetime.datetime.now(datetime.timezone.utc)
 
+        if offset_seed is not None:
+            merged_metadata["relative_offset"] = RELATIVE_OFFSET
         merged_metadata["output_files"] = [output]
         merged_metadata["author"] = author
         merged_metadata["email"] = email
@@ -474,6 +487,22 @@ def _sum_channel(file_names: list[Path], channel: str) -> Any:
         # has no dataset path to write under. The channel the series was read from is that name.
         total.name = channel
     return total
+
+
+def _add_offsets(strain: np.ndarray, seed: int) -> None:
+    """Add to every sample a random offset of at most ``RELATIVE_OFFSET`` times the strain's rms, in place.
+
+    Where nothing was added to the noise, a sample still has the rounding of the noise generator: its last bits are
+    zero more often than those of a sum. Without the offsets, the merged data alone would show where every signal
+    and glitch is exactly zero. Samples without data stay NaN.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    observed = np.isfinite(strain)
+    if not observed.any():
+        return
+    largest = RELATIVE_OFFSET * np.sqrt(np.mean(np.square(strain[observed])))
+    strain += np.random.default_rng(seed).uniform(-largest, largest, strain.shape)
 
 
 def _channels_in(path: Path) -> set[str]:

@@ -1391,8 +1391,10 @@ working directory, a record
 [without its private details](metadata.md#shareable-and-private-metadata) holds
 the file name only, so another directory is not noticed there. NaN outside a
 duty cycle's science segments stays NaN, and with a duty cycle the merged file
-also holds the state-vector channel. Each merged file has a record that names
-its sources.
+also holds the state-vector channel. A network with noise gets a random offset
+of at most $5 \times 10^{-14}$ of the strain's rms on every sample, which
+[hides where nothing was added](blind-release.md#random-offsets-hide-where-nothing-was-added).
+Each merged file has a record that names its sources.
 
 A large run can be merged by a job array: `--part 3/20` merges the third of
 twenty shares of the frames, for which it reads its own share's files and looks

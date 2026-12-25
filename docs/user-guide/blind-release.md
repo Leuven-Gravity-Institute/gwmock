@@ -207,6 +207,23 @@ gwmock validate release/*.hdf5 --metadata-paths revealed/metadata
 
 See [Validating Output Files](validate.md).
 
+## Random offsets hide where nothing was added
+
+Adding a signal to the noise changes the last bits of a sample even where the
+signal is far too weak to see. Where every signal and glitch is exactly zero,
+the noise keeps the pattern of last bits that its generator gave it, and the
+published strain alone would show when the last signal ends.
+
+A merge of a configuration's networks, by `gwmock run` or
+`gwmock merge --config`, therefore adds a random offset to every sample of a
+network with noise. The offset is at most $5 \times 10^{-14}$ of the strain's
+rms in that frame. It is drawn from the noise's seed, so merging again gives the
+same strain; without the seed it cannot be removed. The record of the merge
+gives its size as `relative_offset`.
+
+A merge of files named on the command line adds the files and nothing else. Do
+not publish its result as blind data.
+
 ## What sealing cannot hide
 
 Sealing keeps the answers out of the published files. The data themselves can

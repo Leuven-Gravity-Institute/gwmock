@@ -107,7 +107,7 @@ class Component:
 
 @dataclass(frozen=True)
 class NetworkStrain:
-    """The strain of one network's detectors: the sum of its streams.
+    """The strain of one network's detectors: the sum of its streams, with random offsets if it has noise.
 
     Attributes:
         streams: The streams that add up to it.
