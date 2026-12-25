@@ -53,7 +53,8 @@ It applies to each stream, and to the merge of each network, on its own. A
 running part keeps the signals that reach beyond its last frame in
 `.gwmock_checkpoints/`. With long signals this takes tens of gigabytes for each
 part, so the limit also bounds the disk space. The number can change between two
-submissions.
+submissions. It is refused where nothing is split, and beside a limit of the
+scheduler's own (`array` or `max_materialize`).
 
 ### Settings for the other stages
 

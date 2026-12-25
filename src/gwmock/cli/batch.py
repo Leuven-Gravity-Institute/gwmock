@@ -271,7 +271,9 @@ def _batch_command_impl(
         logger.error("Configuration file not found: %s", config)
         raise typer.Exit(1)
 
-    from gwmock.cli.utils.streams import load_streams
+    import yaml
+
+    from gwmock.cli.utils.streams import load_streams, refuse_running_limits_without_effect
 
     streams = load_streams(config)
     configs: dict[str | None, Config] = {None: load_config(config)} if streams is None else dict(streams)
@@ -287,6 +289,7 @@ def _batch_command_impl(
             )
         raise typer.Exit(1)
 
+    refuse_running_limits_without_effect(yaml.safe_load(config.read_text(encoding="utf-8")), configs)
     jobs = [_plan_job(config, stream, stream_config) for stream, stream_config in configs.items()]
     # Every file is checked before any is written, so a refusal leaves no half-written set behind.
     planned: dict[Path, _Job] = {}
@@ -460,8 +463,6 @@ def _plan_job(config_path: Path, stream: str | None, config: Config) -> _Job:
             "%s is written as one job: only a stream of signals from a population of events can be split.", name
         )
         parts = None
-    elif chunks is not None and orchestration.noise is None and orchestration.population is not None:
-        chunks.refuse_limit_without_effect(name)
     if parts is not None:
         config_for_part(config, PopulationPart(index=1, count=parts))  # refuses what cannot be split, before queueing
     elif chunks is not None and chunks.enabled:

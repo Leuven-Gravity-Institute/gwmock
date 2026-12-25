@@ -762,6 +762,20 @@ def test_a_limit_without_effect_is_refused(challenge, batch, message):
     assert message in " ".join(_run("--dry-run", code=1).split())
 
 
+@pytest.mark.parametrize("chunks", [{"max-running": 2}, {"enabled": True, "n-chunks": 3, "max-running": 2}])
+def test_a_limit_for_a_file_without_sources_is_refused(challenge, chunks):
+    config = _with_batch(challenge, "slurm")
+    del config["sources"], config["seal"]
+    for network in config["networks"].values():
+        del network["sources"]
+    config["batch"]["chunks"] = chunks
+    _write(config)
+    assert "'max-running' has no effect for stream 'one-noise'" in " ".join(_run("--dry-run", code=1).split())
+    config["batch"]["chunks"] = {**chunks, "enabled": False}
+    _write(config)
+    _run("--dry-run")
+
+
 def test_a_limit_can_be_kept_for_later(challenge):
     config = _with_batch(challenge, "slurm")
     config["sources"]["burst"]["batch"] = {"chunks": {"enabled": False, "n-chunks": 3, "max-running": 2}}

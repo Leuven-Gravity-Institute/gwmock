@@ -1092,6 +1092,7 @@ def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, schedule
         ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3, "parallel": False}, {}, "makes it one job"),
         ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"array": "1-9%3"}, "both 'array'"),
         ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"max_materialize": 3}, "'max_materialize'"),
+        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"MAX_Materialize": 3}, "'MAX_Materialize'"),
     ],
 )
 def test_batch_refuses_a_limit_without_effect(tmp_path, monkeypatch, scheduler, chunks, submit, message):
@@ -1143,6 +1144,42 @@ def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monke
     script = Path("slurm/submit/mdc-noise.submit").read_text()
     assert "--array" not in script
     assert "#SBATCH --time=1:00" in script.splitlines()
+
+
+_LIMITS = [{"max-running": 2}, {"enabled": True, "n-chunks": 9, "max-running": 2}]
+
+
+@pytest.mark.parametrize("chunks", [*_LIMITS, {**_LIMITS[1], "parallel": False}])
+@pytest.mark.parametrize("orchestration", [_noise_orchestration, _background_orchestration])
+def test_batch_refuses_a_limit_where_nothing_can_be_split(tmp_path, monkeypatch, orchestration, chunks):
+    monkeypatch.chdir(tmp_path)
+    config = {**_config(), "orchestration": orchestration(), "batch": {"chunks": chunks}}
+    with pytest.raises(ValueError, match="no effect for the job, which cannot be split"):
+        _batch(Path(_write("config.yaml", config)))
+    assert not Path("slurm").exists()
+
+    config["batch"]["chunks"] = {**chunks, "enabled": False}
+    _batch(Path(_write("config.yaml", config)))
+
+
+def test_a_limit_for_all_streams_is_for_those_that_can_be_split(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    batch = {"job-name": "mdc", "chunks": _LIMITS[1]}
+    signals = {"orchestration": config["orchestration"]}
+    noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
+    shared = {"globals": config["globals"], "batch": batch}
+    _batch(Path(_write("jobs.yaml", {**shared, "streams": {"bbh": signals, "noise": noise}})))
+    assert "#SBATCH --array=1-9%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+    assert "--array" not in Path("slurm/submit/mdc-noise.submit").read_text()
+
+    # The noise has a limit of its own, or is the only one to take the shared settings.
+    for streams in (
+        {"bbh": signals, "noise": {**noise, "batch": batch}},
+        {"bbh": {**signals, "batch": batch}, "noise": noise},
+    ):
+        with pytest.raises(ValueError, match="no effect for stream 'noise'"):
+            _batch(Path(_write("refused.yaml", {**shared, "streams": streams})), overwrite=True)
 
 
 def _batch_two_streams(jobs: dict[str, str], scheduler: str = "slurm", n_chunks: int = 0) -> None:

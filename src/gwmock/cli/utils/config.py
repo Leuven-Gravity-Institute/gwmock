@@ -848,7 +848,7 @@ class ChunkConfig(BaseModel):
         return v
 
     def refuse_limit_without_effect(self, what: str) -> None:
-        """Refuse 'max-running' where *what* is not split, unless ``enabled: false`` keeps it for later.
+        """Refuse 'max-running' where *what* could be split and is not, unless ``enabled: false`` keeps it for later.
 
         Raises:
             ValueError: If the limit would have no effect.
@@ -894,8 +894,8 @@ class BatchConfig(BaseModel):
     def refuse_two_limits(self) -> BatchConfig:
         """Refuse a scheduler's own way to limit the running parts beside 'max-running'."""
         if self.chunks is not None and self.chunks.max_running is not None:
-            for key in ("array", "max_materialize"):
-                if key in {**self.resources, **(self.submit or {})}:
+            for key in {**self.resources, **(self.submit or {})}:
+                if str(key).lower() in ("array", "max_materialize"):  # HTCondor takes either case
                     raise ValueError(f"The batch settings have both '{key}' and 'max-running' of 'chunks'. Remove one.")
         return self
 
