@@ -836,6 +836,9 @@ class ChunkConfig(BaseModel):
     parallel: bool = Field(
         default=True, description="Submit the parts as a job array; false submits the stream as one job"
     )
+    max_running: int | None = Field(
+        default=None, ge=1, alias="max-running", description="Number of parts that may run at once"
+    )
 
     @field_validator("n_chunks")
     @classmethod
@@ -843,6 +846,22 @@ class ChunkConfig(BaseModel):
         if v < 1:
             raise ValueError("n-chunks must be at least 1")
         return v
+
+    def refuse_limit_without_effect(self, what: str) -> None:
+        """Refuse 'max-running' where *what* is not split, unless ``enabled: false`` keeps it for later.
+
+        Raises:
+            ValueError: If the limit would have no effect.
+        """
+        if self.max_running is None:
+            return
+        if "enabled" not in self.model_fields_set:
+            raise ValueError(
+                f"'chunks' of {what} has 'max-running' but not 'enabled'. Add 'enabled: true' and 'n-chunks' to split "
+                "it, or 'enabled: false' to keep the number for later."
+            )
+        if self.enabled and not self.parallel:
+            raise ValueError(f"'max-running' of {what} has no effect with 'parallel: false', which makes it one job.")
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
@@ -870,6 +889,15 @@ class BatchConfig(BaseModel):
         description="Custom lines to insert into the submit script before the simulation command (e.g., module loads, conda activate)",  # pylint: disable=line-too-long
     )
     chunks: ChunkConfig | None = Field(default=None, description="Chunking configuration for parallel execution")
+
+    @model_validator(mode="after")
+    def refuse_two_limits(self) -> BatchConfig:
+        """Refuse a scheduler's own way to limit the running parts beside 'max-running'."""
+        if self.chunks is not None and self.chunks.max_running is not None:
+            for key in ("array", "max_materialize"):
+                if key in {**self.resources, **(self.submit or {})}:
+                    raise ValueError(f"The batch settings have both '{key}' and 'max-running' of 'chunks'. Remove one.")
+        return self
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 

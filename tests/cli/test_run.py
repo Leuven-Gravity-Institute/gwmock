@@ -697,6 +697,79 @@ def test_a_limit_on_running_tasks_is_kept(challenge, programs):
     assert re.findall("--array=.*", script) == ["--array=1-3%2"]
 
 
+def _limited(challenge: dict[str, Any], scheduler: str) -> dict[str, Any]:
+    config = _with_batch(challenge, scheduler)
+    config["sources"]["burst"]["batch"]["chunks"]["max-running"] = 2
+    config["batch"]["stages"]["merge"]["chunks"]["max-running"] = 1
+    return config
+
+
+def test_no_more_parts_run_at_once_than_max_running_on_slurm(challenge, programs):
+    path = _write(_limited(challenge, "slurm"))
+    _run()
+    jobs = Path("pipeline/jobs/0001")
+    arrays = {file.stem: re.findall("--array=(.*)", file.read_text()) for file in jobs.glob("*.submit")}
+    assert {name: found for name, found in arrays.items() if found} == {
+        **{f"generate-{network}-burst": ["1-3%2"] for network in ("one", "two")},
+        **{f"merge-{network}": ["1-2%1"] for network in ("one", "two")},
+    }
+
+    # The limit can change between two submissions.
+    _done(Pipeline(path), "sample", "generate:one-burst:2/3")
+    challenge["sources"]["burst"]["batch"]["chunks"]["max-running"] = 5
+    _write(challenge)
+    _run()
+    assert "--array=1,3%5\n" in Path("pipeline/jobs/0002/generate-one-burst.submit").read_text()
+
+
+def test_no_more_parts_run_at_once_than_max_running_on_htcondor(challenge, programs):
+    _write(_limited(challenge, "htcondor"))
+    _run()
+    text = Path("pipeline/jobs/0001/pipeline.dag").read_text()
+    limits = dict(re.findall(r"^MAXJOBS (\S+) (\d+)$", text, re.M))
+    parts: dict[str, set[str]] = {}
+    for node, category in re.findall(r"^CATEGORY (\S+) (\S+)$", text, re.M):
+        parts.setdefault(category, set()).add(re.sub(r"^job\d+-", "", node))
+    assert set(limits) == set(parts)
+    assert sorted((sorted(nodes), limits[category]) for category, nodes in parts.items()) == [
+        *((sorted(f"generate-{network}-burst-{part}" for part in (1, 2, 3)), "2") for network in ("one", "two")),
+        *((sorted(f"merge-{network}-{part}" for part in (1, 2)), "1") for network in ("one", "two")),
+    ]
+
+
+def test_the_graph_has_no_categories_without_a_limit(challenge, programs):
+    _write(_with_batch(challenge, "htcondor"))
+    _run("--dry-run")
+    assert not re.findall("CATEGORY|MAXJOBS", Path("pipeline/dry-run/pipeline.dag").read_text())
+
+
+@pytest.mark.parametrize(
+    ("batch", "message"),
+    [
+        ({"chunks": {"enabled": True, "n-chunks": 3, "max-running": 0}}, "greater than or equal to 1"),
+        ({"chunks": {"max-running": 2}}, "has 'max-running' but not 'enabled'"),
+        ({"chunks": {"enabled": True, "n-chunks": 3, "max-running": 2, "parallel": False}}, "makes it one job"),
+        (
+            {"chunks": {"enabled": True, "n-chunks": 3, "max-running": 2}, "submit": {"array": "1-3%2"}},
+            "both 'array' and 'max-running'",
+        ),
+    ],
+)
+def test_a_limit_without_effect_is_refused(challenge, batch, message):
+    config = _with_batch(challenge, "slurm")
+    config["sources"]["burst"]["batch"] = batch
+    _write(config)
+    assert message in " ".join(_run("--dry-run", code=1).split())
+
+
+def test_a_limit_can_be_kept_for_later(challenge):
+    config = _with_batch(challenge, "slurm")
+    config["sources"]["burst"]["batch"] = {"chunks": {"enabled": False, "n-chunks": 3, "max-running": 2}}
+    _write(config)
+    _run("--dry-run")
+    assert "--array" not in Path("pipeline/dry-run/generate-one-burst.submit").read_text()
+
+
 def test_jobs_submitted_before_a_refused_one_are_cancelled(challenge, programs):
     (programs / "refuse").write_text("generate-two-burst")
     _write(_with_batch(challenge, "slurm"))
