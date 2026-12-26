@@ -551,6 +551,27 @@ def _config_command_impl(  # pylint: disable=too-many-locals,too-many-branches,t
         load_config,
         save_config,
     )
+    from gwmock.cli.utils.streams import load_streams
+
+    def copy_multi_stream_file(src_path: Path, dst_path: Path, overwrite: bool) -> None:
+        """Copy a multi-stream example byte for byte, so its comments and shared values survive.
+
+        Args:
+            src_path: Source file path.
+            dst_path: Destination file path.
+            overwrite: Whether to overwrite existing files.
+        """
+        dst_path.resolve().parent.mkdir(parents=True, exist_ok=True)
+        if dst_path.exists() and not overwrite:
+            raise FileExistsError(f"File already exists: {dst_path}. Use --overwrite to overwrite.")
+        staged = _create_temporary_file(dst_path, ".part")
+        try:
+            staged.write_bytes(src_path.read_bytes())
+            staged.chmod(src_path.stat().st_mode & 0o666 | 0o200)
+            staged.replace(dst_path)
+        except BaseException:
+            _remove_quietly(staged)
+            raise
 
     def copy_config_file(src_path: Path, dst_path: Path, overwrite: bool) -> None:
         """Copy a configuration file from src_path to dst_path.
@@ -560,6 +581,9 @@ def _config_command_impl(  # pylint: disable=too-many-locals,too-many-branches,t
             dst_path: Destination file path.
             overwrite: Whether to overwrite existing files.
         """
+        if load_streams(src_path) is not None:
+            copy_multi_stream_file(src_path, dst_path, overwrite)
+            return
         # Load the configuration file
         config = load_config(src_path)
 
