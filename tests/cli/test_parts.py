@@ -299,8 +299,10 @@ def test_a_part_of_the_old_split_is_not_continued(workspace, monkeypatch, caplog
 
     before = {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
     message = _fails(caplog, "simulate", config, "--part", "1/3", "--allow-version-change")
+    assert "--ignore-checkpoint" in message
     assert "divided the events among the parts differently" in " ".join(message.replace("\\n", " ").split())
     assert before == {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
+    _run("simulate", config, "--part", "1/3", "--overwrite", "--ignore-checkpoint")  # what the message advises
 
 
 class _Stopped(BaseException):

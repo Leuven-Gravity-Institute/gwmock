@@ -785,7 +785,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 raise ValueError(
                     "This part was saved by a version of gwmock or gwmock-signal that divided the events among the "
                     "parts differently, so its events are not the ones this version would continue with. Use the "
-                    "version that wrote it, or run every part of the stream again with this one."
+                    "version that wrote it, or run every part of the stream again with this one, passing "
+                    "--ignore-checkpoint and --overwrite."
                 )
         Simulator.state.__set__(self, state)
 
@@ -1584,7 +1585,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 if self._placement_key(position) < epochs[-1] + layout.duration
                 and not self._event_ended_before(self._population_events[position], layout.start_time)
             )
-        bounds = self._part_bounds(reaching)
+        bounds = self._part_bounds(reaching, (layout.start_time, epochs[-1] + layout.duration))
 
         def first_segment(part_index: int) -> int:
             if part_index == 1 or self._source_type == "cw":
@@ -1604,13 +1605,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         )
         return self._part_plan_cache
 
-    def _part_bounds(self, reaching: Sequence[int]) -> list[int]:
-        """Where the parts begin and end in *reaching*, the events in placement order.
+    def _part_bounds(self, reaching: Sequence[int], run: tuple[float, float]) -> list[int]:
+        """Where the parts begin and end in *reaching*, the events in placement order, for a *run* of that GPS span.
 
         The time a signal takes to generate grows with its length, and lengths differ a thousandfold: from 2.5 Hz a
         heavy binary black hole lasts minutes and a light one days. Blocks of equal event counts would give one part
         every long signal that was under way when the run began. The bounds are therefore placed on the running
-        total of the signals' lengths (:meth:`_generated_seconds`), each after the event that brings it nearest to
+        total of the signals' lengths (:meth:`_generated_milliseconds`), each after the event that brings it nearest to
         its share. A part whose share falls inside one long signal can be left without events.
 
         Where a length is unknown, or the source has none, the blocks have equal event counts.
@@ -1622,21 +1623,21 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         equal = [index * len(reaching) // count for index in range(count + 1)]
         if self._source_type == "cw":
             return equal
-        lengths = [self._generated_seconds(position) for position in reaching]
+        lengths = [self._generated_milliseconds(position, run) for position in reaching]
         if not lengths or None in lengths or not any(lengths):
             return equal
-        # Whole numbers throughout, so that parts on processors that round differently agree on every tie.
+        # Whole milliseconds throughout, so that parts on processors that round differently agree on every tie.
         total = list(accumulate(cast(list[int], lengths), initial=0))
         bounds = [0]
         for index in range(1, count):
             share = index * total[-1]  # both sides times the number of parts
-            after = bisect_left(total, share, key=lambda seconds: seconds * count)
+            after = bisect_left(total, share, key=lambda length: length * count)
             nearer_before = share - total[after - 1] * count < total[after] * count - share
             bounds.append(after - 1 if nearer_before else after)
         return [*bounds, len(reaching)]
 
-    def _generated_seconds(self, position: int) -> int | None:
-        """The seconds of signal this run generates for the event at *position*, or ``None`` when that is unknown.
+    def _generated_milliseconds(self, position: int, run: tuple[float, float]) -> int | None:
+        """The length of signal a *run* of that GPS span generates for the event at *position*, ``None`` if unknown.
 
         An event generated whole counts in full, also what lies outside the run. One generated a segment at a time
         (:meth:`_needs_window`) counts inside the run only.
@@ -1647,11 +1648,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if parameters.get("coa_time") is None or lead is None or tail is None:
             return None
         start, end = float(parameters["coa_time"]) - float(lead), float(parameters["coa_time"]) + float(tail)
-        first, last = self.segment_layout.start_time, self._written_epochs()[-1] + self.segment_layout.duration
+        first, last = run
         # Without Earth rotation every event is generated whole, and the query would warn of the long ones.
         if (start < first or end > last) and self.effects.earth_rotation and self._needs_window(position, parameters):
             start, end = max(start, first), min(end, last)
-        return round(max(end - start, 0.0))
+        return round(1000.0 * max(end - start, 0.0))
 
     def _written_epochs(self) -> list[float]:
         """The start time of every segment, added up as ``update_state`` does.

@@ -36,8 +36,8 @@ The configuration cannot change once the first task has finished, except for its
 `batch` settings: a longer time limit, for example. `n-chunks` of a stream can
 change until the stream has begun.
 
-`n-chunks` is the largest number of parts. If a source has fewer events, its
-events are split into one part each, and the other tasks end at once without
+`n-chunks` is the largest number of parts. A source with fewer events is split
+into as many parts as it has events, and the other tasks end at once without
 writing anything. They still wait in the queue, so choose a number that suits
 the span. `chunks` is refused where it would have no effect: without `n-chunks`
 or `enabled`, with an unknown setting, or for noise, glitches, the sampling or
@@ -429,9 +429,10 @@ How the split works:
   generates its own block of consecutive events. The blocks have about the same
   total signal length, so the parts take similar times even when some signals
   last minutes and others days. The longest part exceeds the mean by at most the
-  longest single signal. Each event is generated once, also when its signal
-  crosses several frames. Splitting the run by time, with one `start-time` per
-  job, generates such a signal again in every job it reaches.
+  longest single signal. Continuous waves, and events whose length is unknown,
+  are divided by number instead. Each event is generated once, also when its
+  signal crosses several frames. Splitting the run by time, with one
+  `start-time` per job, generates such a signal again in every job it reaches.
 - **Frames.** A part writes the frames its events reach and no others. The space
   the parts need before they are merged is therefore the whole run once, plus
   about one signal length per part. Choose fewer parts for very long signals: a
