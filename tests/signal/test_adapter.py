@@ -770,6 +770,13 @@ class TestStrainStartDurationThroughTheAdapter:
         backend.strain_start_duration = None
         assert self._query(backend) == 100.0
 
+    def test_an_unknown_start_of_the_strain_is_answered_with_the_start_of_the_buffer(self):
+        """Unknown, the event would be placed by its coalescence and lose what comes before."""
+        backend = StrainStartQueryingBackend()
+        backend.strain_start_duration = MagicMock(return_value=None)
+        assert self._query(backend) == 100.0
+        backend.strain_start_duration.assert_called_once()
+
 
 class TestProjectionEffectsReachTheBackend:
     """The projection effects the adapter is given are the ones gwmock-signal is told to use."""

@@ -849,8 +849,8 @@ class SignalAdapter:
         """Return how long before ``coa_time`` the strain :meth:`simulate` returns starts, in seconds.
 
         For a signal long enough to be projected in blocks this is where its content begins, later than the buffer
-        that :meth:`pre_coalescence_duration` describes, which is rounded up to a power of two. A backend without
-        the query answers with the latter.
+        that :meth:`pre_coalescence_duration` describes, which is rounded up to a power of two. Where the
+        backend has no such query, or cannot say, the answer is the latter: no content lies before the buffer.
 
         Args:
             parameters: Per-event source parameters, as :meth:`simulate` takes them.
@@ -864,24 +864,27 @@ class SignalAdapter:
             Seconds between the strain's first sample and coalescence, or ``None`` when that is unknown.
         """
         query = getattr(self._backend, "strain_start_duration", None)
-        if query is None:
-            return self.pre_coalescence_duration(
-                parameters,
-                sampling_frequency=sampling_frequency,
-                minimum_frequency=minimum_frequency,
-                waveform_arguments=waveform_arguments,
-                waveform_options=waveform_options,
+        lead = None
+        if query is not None:
+            backend_parameters = self._backend_parameters(
+                parameters, waveform_arguments, waveform_options, minimum_frequency
             )
-        backend_parameters = self._backend_parameters(
-            parameters, waveform_arguments, waveform_options, minimum_frequency
+            try:
+                lead = query(backend_parameters, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
+            except ValueError as exc:
+                filtered = self._without_unsupported(exc, backend_parameters, waveform_arguments, minimum_frequency)
+                if filtered is None:
+                    raise
+                lead = query(filtered, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
+        if lead is not None:
+            return lead
+        return self.pre_coalescence_duration(
+            parameters,
+            sampling_frequency=sampling_frequency,
+            minimum_frequency=minimum_frequency,
+            waveform_arguments=waveform_arguments,
+            waveform_options=waveform_options,
         )
-        try:
-            return query(backend_parameters, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
-        except ValueError as exc:
-            filtered = self._without_unsupported(exc, backend_parameters, waveform_arguments, minimum_frequency)
-            if filtered is None:
-                raise
-            return query(filtered, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
 
     def needs_window(
         self,
