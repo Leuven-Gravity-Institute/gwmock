@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from itertools import pairwise
 from pathlib import Path
+from unittest.mock import DEFAULT, Mock
 
 import numpy as np
 import pytest
@@ -31,7 +32,7 @@ except ModuleNotFoundError as exc:  # Python 3.15: GWpy does not install yet; it
 
 from gwmock.cli.simulate import _simulate_impl
 
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
+pytestmark = pytest.mark.slow
 
 _START = 1000000000.0
 _DURATION = 8.0
@@ -145,6 +146,7 @@ class TestTheWrittenFramesAreDiscontiguous:
         assert sum(end - start for start, end in spans) == _N_SEGMENTS * _DURATION
         assert spans[-1][1] - spans[0][0] == _SPAN
 
+    @pytest.mark.requires_gwpy
     def test_the_signal_frames_carry_the_same_epochs(self, tmp_path):
         """Both writers take their epoch from the same advancing ``start_time``; assert it."""
         work = _run(tmp_path / "run")
@@ -152,6 +154,7 @@ class TestTheWrittenFramesAreDiscontiguous:
 
         assert [float(path.stem.split("-")[1]) for path in names] == EXPECTED_EPOCHS
 
+    @pytest.mark.requires_gwpy
     def test_the_metadata_epoch_is_the_frame_epoch(self, tmp_path):
         """Provenance that disagreed with the data would be worse than no provenance."""
         work = _run(tmp_path / "run")
@@ -223,12 +226,14 @@ class TestResumingAcrossAGapBoundary:
         monkeypatch.chdir(checkpoint_cwd)
         real_process_batch = simulate_utils.process_batch
 
-        def fail_from_batch_two(simulator, batch_data, batch, output_directory, overwrite):
+        def fail_from_batch_two(*, batch, **_):
             if batch.batch_index >= 2:
                 raise RuntimeError("interrupted")
-            return real_process_batch(simulator, batch_data, batch, output_directory, overwrite)
+            return DEFAULT  # go on to the real function, with whatever arguments it was given
 
-        monkeypatch.setattr(simulate_utils, "process_batch", fail_from_batch_two)
+        monkeypatch.setattr(
+            simulate_utils, "process_batch", Mock(wraps=real_process_batch, side_effect=fail_from_batch_two)
+        )
         with pytest.raises(typer.Exit):
             _run(interrupted)
 
