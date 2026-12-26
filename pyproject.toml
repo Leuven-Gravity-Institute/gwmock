@@ -170,6 +170,8 @@ dev = [
   "pytest>=9.2.0",
   "pytest-asyncio>=1.5.0",
   "pytest-github-actions-annotate-failures>=0.4.3",
+  # suiteguard runs the suite in parallel with it; see [tool.suiteguard.base-tests].
+  "pytest-xdist>=3.8.0",
   "mutmut>=3.10.0",
   # Pinned to the `ruff-pre-commit` rev in `.pre-commit-config.yaml`; bump the two together.
   "ruff==0.17.8",
@@ -223,9 +225,54 @@ branch = true
 
 [tool.coverage.report]
 fail_under = 0
+# Without this, a file that no test imports is left out of the report when its directory has no __init__.py.
+include_namespace_packages = true
 
 [tool.coverage.xml]
 output = "coverage.xml"
+
+[tool.suiteguard.spec]
+# suiteguard (.github/workflows/suiteguard.yml): a pull request that weakens a check (removes a test
+# or an assertion, adds a skip, loosens a tolerance, relaxes a checker setting, ...) must declare it
+# in the record and must not change code under these source directories, except as `with-code` says.
+src = ["src"]
+tests = ["tests"]
+record = "tests/spec_changes.toml"
+settings = ["tool.pytest", "tool.coverage", "tool.ruff"]
+# The first three are the defaults of suiteguard; then the settings of the other linters, and the outputs
+# that the end-to-end runs must reproduce.
+files = [
+  ".pre-commit-config.yaml",
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  ".markdownlint.yaml",
+  ".typos.toml",
+  "tests/e2e/references/*.json",
+]
+# The end-to-end suite: which examples run, and how their outputs are compared with the references. Neither
+# base-tests nor coverage runs the tests marked e2e, so any change to the code of these files is declared, in
+# a pull request that changes no code under src.
+checkers = ["tests/e2e/*.py"]
+# May come with code once declared, since it cannot be split from the code: a suppression comment on a
+# new line, a new test that skips where an optional package is missing, and references that move with the
+# code (the e2e job fails on either half alone). An existing test of the default run that gains a skip still
+# runs in base-tests, which uses main's copy of it; for a reference only its entry in the record says why it
+# moved.
+with-code = ["suppression-added", "skip-added", "tests/e2e/references/*.json"]
+
+[tool.suiteguard.base-tests]
+# A pull request's code is judged with the base branch's copy of these directories, and pytest loads
+# only these plugins (autoloading is off). The suite is long, so it runs in four processes.
+protected = ["tests"]
+plugins = ["pytest_cov", "pytest_mock", "pytest_asyncio.plugin", "xdist.plugin"]
+sync-args = ["--group", "dev"]
+pytest-args = ["-n", "4", "--dist", "worksteal"]
+
+[tool.suiteguard.coverage]
+# Each source file's line and branch coverage must equal its entry in the baseline; lowering an entry
+# is a weakening that has to be declared. A new file needs at least `floor` per cent of each.
+baseline = "tests/coverage_baseline.json"
+floor = 95.0
 
 [tool.pytest.ini_options]
 addopts = [
