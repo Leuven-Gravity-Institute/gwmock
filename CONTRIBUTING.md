@@ -126,6 +126,75 @@ submitting a merge request—this guide will help you get started.
     `GWMOCK_MUTMUT_FORK_SAFE_WORKERS=0` to go back to mutmut's own in-process workers -- useful
     for measuring the difference, not for a run whose numbers you intend to quote.
 
+    A pull request is also judged by [suiteguard](https://github.com/isaac-cf-wong/suiteguard),
+    with the rules and the tests as they are on `main` (`.github/workflows/suiteguard.yml`; settings
+    under `[tool.suiteguard]` in `pyproject.toml`). It has three checks:
+
+    - **suiteguard (base-tests)** runs `main`'s copy of `tests/` against the pull request's code,
+      plus any test files the pull request adds. Every test that passes on `main` must also pass
+      against the pull request; being skipped or not running at all counts as a failure. Editing or
+      deleting a test in the pull request therefore does not change the tests that judge it, and a
+      `conftest.py` added by the pull request is not used.
+    - **suiteguard (coverage)** runs the pull request's own tests and compares each source file's
+      line and branch coverage with its entry in `tests/coverage_baseline.json`. The coverage must
+      equal the entry: a file whose coverage fell fails, and a file whose coverage rose needs its
+      entry raised in the same pull request, so that the gain is kept. A new source file needs at
+      least 95% line and branch coverage. A run in which any test fails fails the check. When it
+      fails, its log shows the baseline it measured.
+    - **suiteguard (spec)** compares the pull request with `main` and lists the ways it finds in which
+      it weakens the checks: a removed test or assertion, an added skip, a loosened tolerance, a
+      changed checker setting, and so on. Any change to the code of a Python file that is already in
+      `tests/e2e/` counts too, since the other two checks do not run the end-to-end tests. Each must
+      be declared in the spec-change record (`tests/spec_changes.toml`), in a pull request that
+      changes no code. Three kinds of change may come with code once they are
+      declared, since they often cannot be split from it: an added suppression comment (such as
+      `# noqa`), an added skip, and a changed end-to-end reference
+      (`tests/e2e/references/*.json`; `examples/README.md` says how to write them).
+
+    To change behaviour that existing tests pin down, use two pull requests:
+
+    1. A pull request that changes no code under `src/` (comments aside): it loosens or removes the
+       assertions or tests that pin the old behaviour, and adds one entry per change, with its
+       reason, to the spec-change record. If that lowers the coverage of a source file, lower its
+       entry in `tests/coverage_baseline.json` too, and declare that as well.
+    2. A pull request that changes the code and adds tests for the new behaviour.
+
+    An entry names the item exactly as the check prints it, and entries already on `main` are never
+    edited or removed:
+
+    ```toml
+    [[change]]
+    item = "assert-removed: tests/test_strain_schema.py::test_name"
+    reason = "Why the assertion no longer holds, and which test pins the new rule."
+    ```
+
+    The reference of the [spec check](https://isaac-cf-wong.com/suiteguard/api/spec_check/) describes
+    every kind of item, how changed calls and their tolerances are compared, and what the check
+    cannot see.
+
+    Marking an existing test `integration`, `e2e` or `pipelines` takes it out of the default run, so
+    it has to be declared too. The checks do not run the tests with those marks.
+
+    You can run the checks locally, with `main` merged into your branch. These commands put a copy of
+    `main` and their results in a new temporary directory:
+
+    ```shell
+    work=$(mktemp -d)
+    git clone --quiet --branch main https://github.com/Leuven-Gravity-Institute/gwmock.git "$work/main"
+    uvx suiteguard@0.5.0 spec --base "$work/main" --head .
+    UV_PYTHON=3.13 uvx suiteguard@0.5.0 base-tests --base "$work/main" --head . --work "$work/base-tests"
+    UV_PYTHON=3.13 uvx suiteguard@0.5.0 coverage check --base "$work/main" --head . --work "$work/coverage"
+    ```
+
+    To write the coverage baseline for your branch, which also adds the entries of new source files:
+
+    ```shell
+    UV_PYTHON=3.13 uvx suiteguard@0.5.0 coverage update
+    ```
+
+    This measures with the pytest and coverage settings of your branch, while the check uses those of
+    `main`. If your branch changes them, take the baseline that the check prints when it fails.
+
 8. Open a Pull Request
 
     Clearly describe the motivation and scope of your change, especially how it impacts GW data simulation.
