@@ -16,6 +16,7 @@ import sys
 import tarfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -23,6 +24,7 @@ import typer
 import yaml
 from typer.testing import CliRunner
 
+from gwmock.cli import simulate_utils
 from gwmock.cli.main import app
 from gwmock.cli.pipeline import Pipeline, PipelineError, _ranges
 from gwmock.cli.utils.checkpoint import CheckpointManager
@@ -1257,14 +1259,14 @@ def test_files_that_were_there_before_a_stream_began_are_kept(challenge, monkeyp
     target.write_text("of another run")
     if link:
         foreign.symlink_to(target.absolute())
-    waits = []
-    monkeypatch.setattr("gwmock.cli.simulate_utils.time.sleep", waits.append)
-    for _ in range(3):  # also once the frames before it are written, and the stream goes on from them
+    failures = Mock(wraps=simulate_utils._is_not_worth_retrying)  # sees the error of each attempt
+    monkeypatch.setattr(simulate_utils, "_is_not_worth_retrying", failures)
+    for runs in range(1, 4):  # also once the frames before it are written, and the stream goes on from them
         with pytest.raises(typer.Exit) as stopped:
             Pipeline(path).run_task(f"generate:one-{stream}")
         assert isinstance(stopped.value.__cause__, DeterministicRefusalError)
         assert re.search(rf"{re.escape(str(foreign))} exists already.*Move it away", str(stopped.value.__cause__))
-        assert not waits  # refused at once, not tried again
+        assert len({call.args[0] for call in failures.call_args_list}) == runs  # refused at once, not tried again
         assert target.read_text() == "of another run"
     foreign.unlink()
     _run()
