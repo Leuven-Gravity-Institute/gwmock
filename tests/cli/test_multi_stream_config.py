@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import copy
 import inspect
+import itertools
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ import yaml
 from gwmock.cli.simulate import _simulate_impl
 from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.cli.utils.config import Config, load_config
-from gwmock.cli.utils.streams import expand_streams, load_streams, merge_globals, select_streams
+from gwmock.cli.utils.streams import _Variable, expand_streams, load_streams, merge_globals, select_streams
 
 _START = 1_000_000_000
 _DURATION = 8
@@ -628,25 +628,40 @@ def test_a_variable_used_twice_takes_one_value(template, fixed, meet, template_f
 
 
 @pytest.mark.parametrize(
-    ("template", "fixed", "loads"),
+    ("template", "fixed", "loads", "most_steps"),
     [
-        ("{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}-{{ counter }}.gwf", "1" * 240 + "-2.gwf", True),
-        # Too many ways to split the digits to try them all, so the pair is refused without an answer.
-        ("{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}" * 2 + ".gwf", "1" * 201 + ".gwf", False),
+        # 4.0 million steps; more than 60 million if every split is tried again from each place.
+        (
+            "{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}-{{ counter }}.gwf",
+            "1" * 240 + "-2.gwf",
+            True,
+            5_000_000,
+        ),
+        # Too many ways to split the digits to try them all, so the pair is refused without an answer,
+        # after 32 thousand steps.
+        ("{{ counter }}{{ start_time }}{{ duration }}{{ end_time }}" * 2 + ".gwf", "1" * 201 + ".gwf", False, 50_000),
     ],
 )
-def test_comparing_repeated_variables_with_a_long_name_stays_fast(template, fixed, loads):
+def test_comparing_repeated_variables_with_a_long_name_stays_fast(monkeypatch, template, fixed, loads, most_steps):
+    """The work is counted, not timed, so that a busy machine does not fail the test."""
+    steps = itertools.count(1)
+    step = _Variable.step
+
+    def counted(variable, state, character):
+        if next(steps) > most_steps:
+            pytest.fail(f"comparing the two names takes more than {most_steps} steps")
+        return step(variable, state, character)
+
+    monkeypatch.setattr(_Variable, "step", counted)
     streams = copy.deepcopy({"noise": STREAMS["noise"], "glitch": STREAMS["glitch"]})
     for stream, name in zip(streams.values(), [template, fixed], strict=True):
         stream["orchestration"]["noise"]["output"].update(output_directory="shared", file_name=name)
-    started = time.monotonic()
     if loads:
         assert set(expand_streams(_multi_stream(streams))) == {"noise", "glitch"}
     else:
         with pytest.raises(ValueError, match="can both write the same file"):
             expand_streams(_multi_stream(streams))
-    # Under a second each; trying every split takes minutes.
-    assert time.monotonic() - started < 10
+    assert next(steps) > 1, "the comparison no longer goes through _Variable.step, so nothing was counted"
 
 
 def test_stream_names_that_differ_by_a_dash_and_an_underscore_are_two_streams(tmp_path):
