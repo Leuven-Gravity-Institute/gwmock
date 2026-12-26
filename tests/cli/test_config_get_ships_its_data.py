@@ -102,6 +102,20 @@ def test_a_multi_stream_example_replaces_a_file_only_with_overwrite(tmp_path: Pa
     assert Path("config.yaml").read_bytes() == _MULTI_STREAM_EXAMPLE.read_bytes()
 
 
+def test_a_multi_stream_copy_that_fails_leaves_the_file_that_was_there(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").write_text("my own configuration\n", encoding="utf-8")
+
+    def fail(self: Path, target: Path) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(Path, "replace", fail)
+
+    assert _get("mdc/et_triangle_and_2l", "config.yaml", "--overwrite").exit_code != 0
+    assert Path("config.yaml").read_text(encoding="utf-8") == "my own configuration\n"
+    assert [path.name for path in Path().iterdir()] == ["config.yaml"]
+
+
 def test_no_multi_stream_example_needs_a_data_file_beside_it():
     """``--get`` copies only the configuration of a multi-stream example, so it must need nothing else."""
     for config_file in _EXAMPLES.rglob("config.yaml"):
