@@ -171,7 +171,7 @@ dev = [
   "pytest-asyncio>=1.5.0",
   "pytest-github-actions-annotate-failures>=0.4.3",
   # suiteguard runs the suite in parallel with it; see [tool.suiteguard.base-tests].
-  "pytest-xdist>=3.8.0",
+  "pytest-xdist>=3.9.0",
   "mutmut>=3.10.0",
   # Pinned to the `ruff-pre-commit` rev in `.pre-commit-config.yaml`; bump the two together.
   "ruff==0.17.8",
