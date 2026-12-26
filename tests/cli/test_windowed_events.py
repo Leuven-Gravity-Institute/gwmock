@@ -465,22 +465,24 @@ def test_parts_hold_blocks_of_equal_signal_length(tmp_path, count):
 @pytest.mark.requires_lalsuite
 def test_a_long_event_counts_for_the_segments_generated_of_it(tmp_path):
     """Generated a segment at a time, an event costs nothing outside the run; generated whole, it does."""
-    for windowed, expected in ((True, 42_000), (False, 1_002_000)):
+    for windowed, expected in ((True, 42), (False, 1002)):
         event = {**_LONG, "lead": 1000.0, "windowed": windowed}
         part = _parts(tmp_path / str(windowed), _AnalyticAdapter, [event], 1)[0]
         run = (_START, _START + _N_SEGMENTS * _SEGMENT_DURATION)
-        assert part._generated_milliseconds(0, run) == expected
+        assert part._generated_length(0, run) == expected
 
 
 @pytest.mark.requires_lalsuite
-def test_signals_shorter_than_a_second_are_balanced_too(tmp_path):
-    lengths = [0.49, 0.49, 0.49, 1.0]
+@pytest.mark.parametrize("lengths", [[0.49] * 3 + [1.0], [0.00149] * 100 + [0.00151] * 50])
+def test_very_short_signals_are_balanced_too(tmp_path, lengths):
+    """Rounded to a second, or to a millisecond, each would count for too much or too little."""
     events = [
-        {**_SHORT, "coa_time": _START + 4.0 * k, "lead": length / 2, "tail": length / 2}
+        {**_SHORT, "coa_time": _START + 0.25 * k, "lead": length / 2, "tail": length / 2}
         for k, length in enumerate(lengths, start=1)
     ]
     plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, 2)]
-    assert [plan.events for plan in plans] == [(0, 1, 2), (3,)]
+    work = [sum(lengths[event] for event in plan.events) for plan in plans]
+    assert max(work) <= sum(work) / 2 + max(lengths)
 
 
 @pytest.mark.requires_lalsuite

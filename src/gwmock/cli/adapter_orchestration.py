@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from functools import cached_property
 from itertools import accumulate, repeat
 from pathlib import Path
@@ -1611,7 +1612,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         The time a signal takes to generate grows with its length, and lengths differ a thousandfold: from 2.5 Hz a
         heavy binary black hole lasts minutes and a light one days. Blocks of equal event counts would give one part
         every long signal that was under way when the run began. The bounds are therefore placed on the running
-        total of the signals' lengths (:meth:`_generated_milliseconds`), each after the event that brings it nearest to
+        total of the signals' lengths (:meth:`_generated_length`), each after the event that brings it nearest to
         its share. A part whose share falls inside one long signal can be left without events.
 
         Where a length is unknown, or the source has none, the blocks have equal event counts.
@@ -1623,11 +1624,11 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         equal = [index * len(reaching) // count for index in range(count + 1)]
         if self._source_type == "cw":
             return equal
-        lengths = [self._generated_milliseconds(position, run) for position in reaching]
+        lengths = [self._generated_length(position, run) for position in reaching]
         if not lengths or None in lengths or not any(lengths):
             return equal
-        # Whole milliseconds throughout, so that parts on processors that round differently agree on every tie.
-        total = list(accumulate(cast(list[int], lengths), initial=0))
+        # Exact sums: rounding would add up over many short signals, and could settle a tie differently in each part.
+        total = list(accumulate(cast(list[Fraction], lengths), initial=Fraction(0)))
         bounds = [0]
         for index in range(1, count):
             share = index * total[-1]  # both sides times the number of parts
@@ -1636,8 +1637,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             bounds.append(after - 1 if nearer_before else after)
         return [*bounds, len(reaching)]
 
-    def _generated_milliseconds(self, position: int, run: tuple[float, float]) -> int | None:
-        """The length of signal a *run* of that GPS span generates for the event at *position*, ``None`` if unknown.
+    def _generated_length(self, position: int, run: tuple[float, float]) -> Fraction | None:
+        """The seconds of signal a *run* of that GPS span generates for the event at *position*, ``None`` if unknown.
 
         An event generated whole counts in full, also what lies outside the run. One generated a segment at a time
         (:meth:`_needs_window`) counts inside the run only.
@@ -1647,12 +1648,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         tail = self._post_coalescence_duration(parameters)
         if parameters.get("coa_time") is None or lead is None or tail is None:
             return None
-        start, end = float(parameters["coa_time"]) - float(lead), float(parameters["coa_time"]) + float(tail)
-        first, last = run
+        coalescence = Fraction(float(parameters["coa_time"]))
+        start, end = coalescence - Fraction(float(lead)), coalescence + Fraction(float(tail))
+        first, last = map(Fraction, run)
         # Without Earth rotation every event is generated whole, and the query would warn of the long ones.
         if (start < first or end > last) and self.effects.earth_rotation and self._needs_window(position, parameters):
             start, end = max(start, first), min(end, last)
-        return round(1000.0 * max(end - start, 0.0))
+        return max(end - start, Fraction(0))
 
     def _written_epochs(self) -> list[float]:
         """The start time of every segment, added up as ``update_state`` does.
