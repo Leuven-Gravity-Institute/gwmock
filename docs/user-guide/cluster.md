@@ -37,11 +37,11 @@ The configuration cannot change once the first task has finished, except for its
 change until the stream has begun.
 
 `n-chunks` is the largest number of parts. A source with fewer events is split
-into as many parts as it has events, and the other tasks end at once without
-writing anything. They still wait in the queue, so choose a number that suits
-the span. `chunks` is refused where it would have no effect: without `n-chunks`
-or `enabled`, with an unknown setting, or for noise, glitches, the sampling or
-the seal.
+into as many parts as it has events, and the tasks beyond that number end at
+once without writing anything. They still wait in the queue, so choose a number
+that suits the span. `chunks` is refused where it would have no effect: without
+`n-chunks` or `enabled`, with an unknown setting, or for noise, glitches, the
+sampling or the seal.
 
 To limit how many parts run at once, add `max-running` to `chunks`:
 
@@ -429,15 +429,17 @@ How the split works:
   generates its own block of consecutive events. The blocks have about the same
   total signal length, so the parts take similar times even when some signals
   last minutes and others days. The longest part exceeds the mean by at most the
-  longest single signal. Continuous waves, and events whose length is unknown,
-  are divided by number instead. Each event is generated once, also when its
-  signal crosses several frames. Splitting the run by time, with one
-  `start-time` per job, generates such a signal again in every job it reaches.
-- **Frames.** A part writes the frames its events reach and no others. The space
-  the parts need before they are merged is therefore the whole run once, plus
-  about one signal length per part. Choose fewer parts for very long signals: a
-  1.4+1.3 solar mass binary from 2.5 Hz lasts about 18 hours, which is 32 frames
-  of 2048 s.
+  longest single signal. For continuous waves, and where any length is unknown
+  or all are zero, the blocks have the same number of events instead. Each event
+  is generated once, also when its signal crosses several frames. Splitting the
+  run by time, with one `start-time` per job, generates such a signal again in
+  every job it reaches.
+- **Frames.** A part writes the frames its events reach and no others. One very
+  long signal can fill the share of several parts; those left without events
+  write a single frame of zeros. The space the parts need before they are merged
+  is therefore the whole run once, plus about one signal length per part. Choose
+  fewer parts for very long signals: a 1.4+1.3 solar mass binary from 2.5 Hz
+  lasts about 18 hours, which is 32 frames of 2048 s.
 - **Files.** Part 3 of 400 writes in `parts/0003-of-0400` inside the stream's
   signal and metadata directories, and keeps its checkpoint in a directory of
   its own. Run a stopped task again and it resumes. Files of a first frame that
