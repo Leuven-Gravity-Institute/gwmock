@@ -21,7 +21,7 @@ import copy
 import dataclasses
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from astropy.units import Quantity
@@ -128,7 +128,8 @@ class SpilledTimeSeries(TimeSeries):
 
     def _view(self, offset: int, stop: int) -> SpilledTimeSeries:
         """Samples ``offset:stop`` of the same file, with this chunk's metadata and channels."""
-        start = self.start_time + Quantity((offset - self._spill_offset) / self.sampling_frequency.value, unit="s")
+        elapsed = Quantity((offset - self._spill_offset) / self.sampling_frequency.value, unit="s")
+        start = cast(Quantity, self.start_time + elapsed)
         return self._open(
             self._spill_path,
             offset,
@@ -146,7 +147,8 @@ class SpilledTimeSeries(TimeSeries):
         are segment boundaries, which a spilled tail -- already placed on the run's grid -- meets on a
         sample.
         """
-        position = (time - self.start_time).to_value("s") * self.sampling_frequency.to_value("Hz")
+        elapsed = cast(float, cast(Quantity, time - self.start_time).to_value("s"))
+        position = elapsed * cast(float, self.sampling_frequency.to_value("Hz"))
         return min(max(round(position), 0), self._spill_stop - self._spill_offset)
 
     def until(self, time: Quantity) -> SpilledTimeSeries:

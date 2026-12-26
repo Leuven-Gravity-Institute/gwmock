@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from gwmock.cli.utils.config import Config
     from gwmock.cli.utils.networks import Component
 

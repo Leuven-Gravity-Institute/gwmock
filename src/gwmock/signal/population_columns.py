@@ -21,8 +21,8 @@ and catalogue writers actually produce.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping
-from typing import Any
+from collections.abc import Callable, Collection, Mapping
+from typing import Any, cast
 
 import numpy as np
 
@@ -197,6 +197,9 @@ def require_redundant_columns_agree(  # noqa: PLR0912
                     return float(np.asarray(event[alias], dtype=float))
             return None
 
+        # The same, for a column already found in the event.
+        given = cast(Callable[[str], float], value)
+
         # Every value a rule below reads must be finite: a NaN makes each comparison false, which
         # would let an event pass a rule it does not meet.
         non_finite = sorted(
@@ -226,32 +229,32 @@ def require_redundant_columns_agree(  # noqa: PLR0912
                 z = None if "redshift" in ignored else value("redshift")
                 if detector is None:
                     problems.append(f"{source} is given without detector_frame_mass_{k}, the mass the waveform reads")
-                elif detector <= 0.0 or value(source) <= 0.0:
+                elif detector <= 0.0 or given(source) <= 0.0:
                     problems.append(f"{source} and detector_frame_mass_{k} must be positive")
                 elif z is not None and not np.isclose(
-                    detector, value(source) * (1.0 + z), rtol=RELATIVE_TOLERANCE, atol=0.0
+                    detector, given(source) * (1.0 + z), rtol=RELATIVE_TOLERANCE, atol=0.0
                 ):
                     problems.append(
                         f"detector_frame_mass_{k} = {detector!r} is not {source} (1 + redshift) = "
-                        f"{value(source) * (1.0 + z)!r}"
+                        f"{given(source) * (1.0 + z)!r}"
                     )
             spin_columns = [name for name in (f"spin_{k}", f"tilt_{k}") if name in checked and name in event]
             if spin_columns:
-                components = [value(f"spin_{k}{c}") for c in "xyz"]
-                if any(component is None for component in components):
+                names = [f"spin_{k}{c}" for c in "xyz"]
+                if any(value(name) is None for name in names):
                     problems.append(
                         f"{', '.join(spin_columns)} are given without all of spin_{k}x, spin_{k}y, spin_{k}z, "
                         "the components the waveform reads, so the spin would be dropped"
                     )
                 else:
-                    magnitude = float(np.linalg.norm(components))
-                    if f"spin_{k}" in spin_columns and abs(magnitude - value(f"spin_{k}")) > ABSOLUTE_TOLERANCE:
+                    magnitude = float(np.linalg.norm([given(name) for name in names]))
+                    if f"spin_{k}" in spin_columns and abs(magnitude - given(f"spin_{k}")) > ABSOLUTE_TOLERANCE:
                         problems.append(
                             f"spin_{k} = {value(f'spin_{k}')!r} is not the norm of its components, {magnitude!r}"
                         )
                     if f"tilt_{k}" in spin_columns and magnitude > ABSOLUTE_TOLERANCE:
-                        tilt = float(np.arccos(np.clip(components[2] / magnitude, -1.0, 1.0)))
-                        if abs(tilt - value(f"tilt_{k}")) > ABSOLUTE_TOLERANCE:
+                        tilt = float(np.arccos(np.clip(given(f"spin_{k}z") / magnitude, -1.0, 1.0)))
+                        if abs(tilt - given(f"tilt_{k}")) > ABSOLUTE_TOLERANCE:
                             problems.append(
                                 f"tilt_{k} = {value(f'tilt_{k}')!r} is not the tilt of its components, {tilt!r}"
                             )
@@ -263,7 +266,7 @@ def require_redundant_columns_agree(  # noqa: PLR0912
             elif all(component in (None, 0.0) for component in in_plane):
                 problems.extend(
                     _theta_jn_problems(
-                        value("theta_jn"),
+                        given("theta_jn"),
                         inclination,
                         masses=(value("detector_frame_mass_1"), value("detector_frame_mass_2")),
                         aligned_spins=(value("spin_1z"), value("spin_2z")),
@@ -272,7 +275,7 @@ def require_redundant_columns_agree(  # noqa: PLR0912
         if "f_ref" in checked and "f_ref" in event:
             if reference_frequency is None:
                 problems.append("f_ref is given per event, and the waveform backend's reference frequency is unknown")
-            elif not np.isclose(value("f_ref"), reference_frequency, rtol=RELATIVE_TOLERANCE, atol=0.0):
+            elif not np.isclose(given("f_ref"), reference_frequency, rtol=RELATIVE_TOLERANCE, atol=0.0):
                 problems.append(
                     f"f_ref is {value('f_ref')!r} Hz, but the waveform backend references the spins to "
                     f"{reference_frequency!r} Hz; set f_ref under signal.waveform-backend-arguments to the "

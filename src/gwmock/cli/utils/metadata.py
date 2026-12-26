@@ -1038,7 +1038,8 @@ def split_metadata_record(
     """
     splitter = _Splitter(base_directory)
     shareable = splitter.record(metadata, "", _PathScrubber(base_directory), root=True)
-    host = metadata.get("host") if isinstance(metadata.get("host"), dict) else {}
+    recorded_host = metadata.get("host")
+    host = recorded_host if isinstance(recorded_host, dict) else {}
     from gwmock.cli.utils.environment import hostname  # noqa: PLC0415
 
     private: dict[str, Any] = {
@@ -1180,8 +1181,9 @@ def load_private_metadata(metadata_file: Path | str, shareable: dict[str, Any]) 
     Returns:
         The private document, or ``None``.
     """
-    reference = shareable.get(PRIVATE_REFERENCE_KEY) if isinstance(shareable, dict) else None
-    name = reference.get("file") if isinstance(reference, dict) else None
+    recorded = shareable.get(PRIVATE_REFERENCE_KEY) if isinstance(shareable, dict) else None
+    reference = recorded if isinstance(recorded, dict) else {}
+    name = reference.get("file")
     # A bare name only: a record is shared data, and must not be able to point a reader elsewhere.
     if not isinstance(name, str) or not name or Path(name).name != name:
         return None

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from gwmock_pop import GWPopSimulator
 
+if TYPE_CHECKING:
+    from gwmock_pop.protocols.simulator import PopulationArray
 
-def _materialise_on_host(values: Sequence[Any]) -> tuple[Any, ...]:
+
+def _materialise_on_host(values: Sequence[Any] | PopulationArray) -> Sequence[Any]:
     """Return *values* as a tuple of plain Python scalars, transferred in one go.
 
     ``gwmock-pop`` hands back **JAX device arrays**, and iterating one -- which a bare
@@ -36,7 +39,7 @@ def _materialise_on_host(values: Sequence[Any]) -> tuple[Any, ...]:
         values: One parameter's values, as the backend produced them.
 
     Returns:
-        The values as a tuple.
+        The values as a tuple, or as an array where they are not one-dimensional.
     """
     try:
         materialised = np.asarray(values)
@@ -47,7 +50,7 @@ def _materialise_on_host(values: Sequence[Any]) -> tuple[Any, ...]:
         # sees a `.shape` and refuses it. Converting to a tuple here would yield one entry per row
         # and slip past that check, which is what the previous `tuple(values)` did: a 2-D column was
         # silently reinterpreted as a shorter catalogue of array-valued events.
-        return materialised
+        return cast(Sequence[Any], materialised)
     return tuple(materialised.tolist())
 
 
@@ -56,7 +59,7 @@ class PopulationAdapter:
 
     def __init__(
         self,
-        population_mapping: Mapping[str, Sequence[Any]],
+        population_mapping: Mapping[str, Sequence[Any] | PopulationArray],
         *,
         source_type: str,
         parameter_names: Sequence[str] | None = None,

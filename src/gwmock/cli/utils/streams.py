@@ -96,8 +96,10 @@ def merge_globals(shared: Mapping[str, Any], override: Mapping[str, Any]) -> dic
     for key, value in override.items():
         existing = next((name for name in merged if _same_key(name) == _same_key(key)), None)
         base = merged.pop(existing) if existing is not None else None
-        both_mappings = isinstance(base, Mapping) and isinstance(value, Mapping)
-        merged[key] = merge_globals(base, value) if both_mappings else value
+        if isinstance(base, Mapping) and isinstance(value, Mapping):
+            merged[key] = merge_globals(base, value)
+        else:
+            merged[key] = value
     return merged
 
 
@@ -548,7 +550,8 @@ def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
     class Timing(TimeSeriesMixin, Simulator):
         """The timing of a run, without what it generates."""
 
-    segment = Timing(**segment_timing(config))
+    timing: dict[str, Any] = {**segment_timing(config)}
+    segment = Timing(**timing)
     for counter, start in enumerate(segment_starts(config)):
         segment.counter, segment.start_time = counter, Quantity(start, unit="s")
         yield {name: expand_template_variables(f"{{{{ {name} }}}}", segment) for name in _TIMING_VARIABLES}
@@ -872,7 +875,9 @@ def load_streams_and_components(
         raise ValueError(f"Configuration validation failed: {error}") from error
 
 
-def refuse_running_limits_without_effect(raw: Mapping[str, Any], configs: Mapping[str | None, Config]) -> None:
+def refuse_running_limits_without_effect(
+    raw: Mapping[str, Any], configs: Mapping[str | None, Config] | Mapping[str, Config]
+) -> None:
     """Refuse a 'max-running' that limits nothing, unless ``enabled: false`` keeps it for later.
 
     Only a stream of signals from a population of events can be split. A limit in the shared ``batch`` section is for

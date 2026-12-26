@@ -72,7 +72,7 @@ def get_file_name_from_template(  # pylint: disable=too-many-locals,duplicate-co
     instance: object | None = None,
     output_directory: str | Path | None = None,
     exclude: set[str] | None = None,
-) -> Path | NDArray[Path]:
+) -> Path | NDArray[np.object_]:
     """Get the file name(s) from a template string.
 
     The template string uses double curly brackets for placeholders (e.g., '{{ x }}-{{ y }}.txt').
