@@ -16,6 +16,7 @@ import sys
 import tarfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -23,9 +24,11 @@ import typer
 import yaml
 from typer.testing import CliRunner
 
+from gwmock.cli import simulate_utils
 from gwmock.cli.main import app
 from gwmock.cli.pipeline import Pipeline, PipelineError, _ranges
 from gwmock.cli.utils.checkpoint import CheckpointManager
+from gwmock.utils.errors import DeterministicRefusalError
 
 pytestmark = pytest.mark.requires_gwpy
 
@@ -1247,7 +1250,7 @@ def test_a_stream_stopped_at_any_moment_goes_on(challenge, monkeypatch, task, mo
 @pytest.mark.parametrize("stream", ["noise", "burst"])
 @pytest.mark.parametrize("start", [1000000000, 1000000008])
 @pytest.mark.parametrize("link", [False, True])
-def test_files_that_were_there_before_a_stream_began_are_kept(challenge, stream, start, link):
+def test_files_that_were_there_before_a_stream_began_are_kept(challenge, monkeypatch, stream, start, link):
     path = _write(challenge)
     _run("--task", "sample")
     foreign = Path(f"output/one/{stream}/E-H1_STRAIN_{stream.upper()}-{start}-8.hdf5")
@@ -1256,9 +1259,14 @@ def test_files_that_were_there_before_a_stream_began_are_kept(challenge, stream,
     target.write_text("of another run")
     if link:
         foreign.symlink_to(target.absolute())
-    for _ in range(3):  # also once the frames before it are written, and the stream goes on from them
-        with pytest.raises(typer.Exit):
+    failures = Mock(wraps=simulate_utils._is_not_worth_retrying)  # sees the error of each attempt
+    monkeypatch.setattr(simulate_utils, "_is_not_worth_retrying", failures)
+    for runs in range(1, 4):  # also once the frames before it are written, and the stream goes on from them
+        with pytest.raises(typer.Exit) as stopped:
             Pipeline(path).run_task(f"generate:one-{stream}")
+        assert isinstance(stopped.value.__cause__, DeterministicRefusalError)
+        assert re.search(rf"{re.escape(str(foreign))} exists already.*Move it away", str(stopped.value.__cause__))
+        assert len({call.args[0] for call in failures.call_args_list}) == runs  # refused at once, not tried again
         assert target.read_text() == "of another run"
     foreign.unlink()
     _run()
