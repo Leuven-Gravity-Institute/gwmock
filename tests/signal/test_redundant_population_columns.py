@@ -67,6 +67,13 @@ class TestSpinMagnitudeAndTilt:
 #: An equal-mass binary without spin: J is L, so theta_jn must be the inclination.
 _NO_SPIN = {"detector_frame_mass_1": 30.0, "detector_frame_mass_2": 30.0, "spin_1z": 0.0, "spin_2z": 0.0}
 
+
+@pytest.mark.parametrize("column", ["source_frame_mass_1", "spin_1", "tilt_1", "theta_jn", "f_ref"])
+def test_a_column_without_a_value_counts_as_absent(column) -> None:
+    event = {**_NO_SPIN, "spin_1x": 0.0, "spin_1y": 0.0, "spin_1z": 0.4, "redshift": 0.1, "inclination": 0.3}
+    _check({**event, column: None})
+
+
 #: A reviewer's event near J = 0, whose side truncated post-Newtonian series disagree on: S_z < 0.
 _NEAR_ZERO_J = {
     "detector_frame_mass_1": 169.903,

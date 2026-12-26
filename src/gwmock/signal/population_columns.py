@@ -169,9 +169,9 @@ def require_redundant_columns_agree(  # noqa: PLR0912
       backend references the spins to for this run.
 
     Every value a rule reads -- the column and the waveform's own copy -- must be finite, or the
-    event is refused: a NaN makes every comparison false and would let any value through. Masses
-    must be positive. These run for every event but log nothing, so a long catalogue costs no log
-    lines.
+    event is refused: a NaN makes every comparison false and would let any value through. A column
+    whose value is ``None`` counts as absent from that event. Masses must be positive. These run for
+    every event but log nothing, so a long catalogue costs no log lines.
 
     Args:
         columns: Population columns *reader* does not read.
@@ -187,12 +187,13 @@ def require_redundant_columns_agree(  # noqa: PLR0912
     checked = (set(columns) & (set(REDUNDANT_COLUMNS) | ZERO_ONLY_COLUMNS)) - set(ignored)
     if not checked:
         return
-    for event in events:
+    for row in events:
+        event = {name: entry for name, entry in row.items() if entry is not None}
         problems: list[str] = []
 
         def value(name: str, event: Mapping[str, Any] = event) -> float | None:
             for alias in _NAMES.get(name, (name,)):
-                if alias in event and event[alias] is not None:
+                if alias in event:
                     return float(np.asarray(event[alias], dtype=float))
             return None
 
