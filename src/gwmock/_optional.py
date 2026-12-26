@@ -35,5 +35,5 @@ def require(module: str, extra: str, feature: str) -> ModuleType:
         root = parts[0]
         raise MissingExtraError(
             f"{feature} needs {root}, which is not installed. Install it with: pip install 'gwmock[{extra}]'",
-            name=exc.name,
+            name=None,
         ) from exc

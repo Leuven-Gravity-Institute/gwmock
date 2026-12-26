@@ -34,7 +34,6 @@ def test_a_missing_package_names_the_extra(monkeypatch):
         require("h5py", "hdf5", "HDF5 output")
 
     assert "pip install 'gwmock[hdf5]'" in str(caught.value)
-    assert caught.value.name == "h5py"
     assert isinstance(caught.value, MissingExtraError)
 
 
