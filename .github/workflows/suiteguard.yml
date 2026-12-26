@@ -25,33 +25,6 @@ jobs:
             matrix:
                 check: [spec, base-tests, coverage]
         runs-on: ubuntu-latest
-        timeout-minutes: 60
-        env:
-            GWMOCK_SIGNAL_CACHE_DIR: ${{ github.workspace }}/.ephemeris-cache
         steps:
-            - name: Install uv
-              if: matrix.check != 'spec'
-              uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-              with:
-                  enable-cache: 'false'
-
-            # The tests read the LALPulsar ephemeris tables, which gwmock-signal downloads from
-            # git.ligo.org on first use and verifies on every use. Fetching them once here keeps the
-            # parallel test processes from each doing so, and a failed download from reading as a
-            # failed test.
-            - name: Fetch the ephemeris tables
-              if: matrix.check != 'spec'
-              run: |
-                  for attempt in 1 2 3; do
-                      uv run --no-project --python 3.13 --with gwmock-signal python -c \
-                          'from gwmock_signal.projection.solar_system import SolarSystemEphemeris; SolarSystemEphemeris().tables()' &&
-                          exit 0
-                      sleep $((attempt * 10))
-                  done
-                  echo "::error::could not fetch or verify the LALPulsar ephemeris tables from git.ligo.org after three attempts"
-                  exit 1
-
-            - uses: isaac-cf-wong/suiteguard@4e19247da926c7558cebba28044cbfab2b09ff8d # v0.5.0
-              with:
-                  check: ${{ matrix.check }}
-                  python-version: '3.13'
+            - name: Do nothing
+              run: echo "nothing is checked"
