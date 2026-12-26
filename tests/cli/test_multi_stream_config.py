@@ -755,7 +755,6 @@ def _frames_by_channel(root: Path) -> dict[str, np.ndarray]:
 
 
 @pytest.mark.requires_gwpy
-@pytest.mark.integration
 @pytest.mark.slow
 def test_every_stream_equals_the_same_stream_run_from_its_own_file(tmp_path, monkeypatch):
     """Run the multi-stream file (one stream alone, then the rest) and each stream's own file; compare.
@@ -821,7 +820,6 @@ def test_a_single_stream_configuration_runs_unchanged_through_simulate(tmp_path,
 
 
 @pytest.mark.requires_gwpy
-@pytest.mark.integration
 @pytest.mark.slow
 def test_an_interrupted_stream_resumes_on_its_own_and_every_stream_validates(tmp_path, monkeypatch):
     """One stream fails part-way while the other completes; the failed one then resumes from its own checkpoint.
