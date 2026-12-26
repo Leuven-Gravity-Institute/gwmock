@@ -758,6 +758,13 @@ class TestStrainStartDurationThroughTheAdapter:
                 waveform_arguments={"redshift": 0.1},
             )
 
+    def test_an_error_about_anything_else_is_not_swallowed(self):
+        backend = StrainStartQueryingBackend()
+        backend.strain_start_duration = MagicMock(side_effect=ValueError("mass_1 must be positive"))
+        with pytest.raises(ValueError, match="mass_1 must be positive"):
+            self._query(backend)
+        backend.strain_start_duration.assert_called_once()
+
     def test_a_backend_without_the_query_answers_with_the_start_of_the_buffer(self):
         backend = StrainStartQueryingBackend()
         backend.strain_start_duration = None

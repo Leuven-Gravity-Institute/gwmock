@@ -16,8 +16,8 @@
         "lines": 100.0
     },
     "src/gwmock/cli/adapter_orchestration.py": {
-        "branches": 90.04,
-        "lines": 94.39
+        "branches": 90.19,
+        "lines": 94.51
     },
     "src/gwmock/cli/batch.py": {
         "branches": 90.56,
@@ -129,7 +129,7 @@
     },
     "src/gwmock/cli/simulate_utils.py": {
         "branches": 88.57,
-        "lines": 92.71
+        "lines": 93.07
     },
     "src/gwmock/cli/utils/__init__.py": {
         "branches": 100.0,
@@ -173,15 +173,15 @@
     },
     "src/gwmock/cli/utils/metadata.py": {
         "branches": 93.82,
-        "lines": 95.82
+        "lines": 95.83
     },
     "src/gwmock/cli/utils/networks.py": {
         "branches": 99.07,
         "lines": 99.64
     },
     "src/gwmock/cli/utils/parts.py": {
-        "branches": 88.7,
-        "lines": 95.37
+        "branches": 89.06,
+        "lines": 95.42
     },
     "src/gwmock/cli/utils/retry.py": {
         "branches": 0.0,
@@ -308,8 +308,8 @@
         "lines": 100.0
     },
     "src/gwmock/signal/adapter.py": {
-        "branches": 88.88,
-        "lines": 95.48
+        "branches": 89.36,
+        "lines": 95.65
     },
     "src/gwmock/signal/device_chunks.py": {
         "branches": 100.0,
