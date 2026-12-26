@@ -225,6 +225,8 @@ branch = true
 
 [tool.coverage.report]
 fail_under = 0
+# Without this, a file that no test imports is left out of the report when its directory has no __init__.py.
+include_namespace_packages = true
 
 [tool.coverage.xml]
 output = "coverage.xml"

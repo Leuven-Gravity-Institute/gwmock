@@ -154,8 +154,9 @@ submitting a merge request—this guide will help you get started.
     To change behaviour that existing tests pin down, use two pull requests:
 
     1. A pull request that changes no code under `src/` (comments aside): it loosens or removes the
-       assertions that pin the old behaviour, and adds one entry per change, with its reason, to
-       the spec-change record.
+       assertions or tests that pin the old behaviour, and adds one entry per change, with its
+       reason, to the spec-change record. If that lowers the coverage of a source file, lower its
+       entry in `tests/coverage_baseline.json` too, and declare that as well.
     2. A pull request that changes the code and adds tests for the new behaviour.
 
     An entry names the item exactly as the check prints it, and entries already on `main` are never
@@ -190,6 +191,9 @@ submitting a merge request—this guide will help you get started.
     ```shell
     UV_PYTHON=3.13 uvx suiteguard@0.5.0 coverage update
     ```
+
+    This measures with the pytest and coverage settings of your branch, while the check uses those of
+    `main`. If your branch changes them, take the baseline that the check prints when it fails.
 
 8. Open a Pull Request
 
