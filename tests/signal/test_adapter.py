@@ -749,6 +749,15 @@ class TestStrainStartDurationThroughTheAdapter:
         assert ["redshift" in call for call in backend.query_calls] == [True, False]
         assert backend.query_calls[1]["reference_frequency"] == 50.0
 
+    def test_a_configured_argument_the_backend_rejects_is_an_error(self):
+        with pytest.raises(ValueError, match="redshift"):
+            _make_adapter_with_backend(StrainStartQueryingBackend()).strain_start_duration(
+                {"mass_1": 30.0, "coa_time": 0.0},
+                sampling_frequency=1024.0,
+                minimum_frequency=20.0,
+                waveform_arguments={"redshift": 0.1},
+            )
+
     def test_a_backend_without_the_query_answers_with_the_start_of_the_buffer(self):
         backend = StrainStartQueryingBackend()
         backend.strain_start_duration = None
