@@ -42,6 +42,7 @@ from gwmock.cli.utils.streams import (
     refuse_repeated_names,
     refuse_running_limits_without_effect,
 )
+from gwmock.utils.errors import DeterministicRefusalError
 
 if TYPE_CHECKING:
     from gwmock.cli.utils.config import Config

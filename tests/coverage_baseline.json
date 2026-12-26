@@ -321,7 +321,7 @@
     },
     "src/gwmock/signal/population_columns.py": {
         "branches": 98.64,
-        "lines": 99.08
+        "lines": 99.09
     },
     "src/gwmock/signal/projection_backend.py": {
         "branches": 100.0,
