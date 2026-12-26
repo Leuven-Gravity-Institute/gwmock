@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from gwmock_pop.protocols.simulator import PopulationArray
 
 
-def _materialise_on_host(values: Sequence[Any] | PopulationArray) -> Sequence[Any]:
+def _materialise_on_host(values: Sequence[Any] | PopulationArray) -> Sequence[Any] | np.ndarray:
     """Return *values* as a tuple of plain Python scalars, transferred in one go.
 
     ``gwmock-pop`` hands back **JAX device arrays**, and iterating one -- which a bare
@@ -50,7 +50,7 @@ def _materialise_on_host(values: Sequence[Any] | PopulationArray) -> Sequence[An
         # sees a `.shape` and refuses it. Converting to a tuple here would yield one entry per row
         # and slip past that check, which is what the previous `tuple(values)` did: a 2-D column was
         # silently reinterpreted as a shorter catalogue of array-valued events.
-        return cast(Sequence[Any], materialised)
+        return materialised
     return tuple(materialised.tolist())
 
 
@@ -72,14 +72,16 @@ class PopulationAdapter:
             source_type: Non-empty population routing key supplied by ``gwmock-pop``.
             parameter_names: Optional ordered parameter names. If omitted, the mapping order is used.
         """
-        self._population_mapping = {name: _materialise_on_host(values) for name, values in population_mapping.items()}
+        materialised = {name: _materialise_on_host(values) for name, values in population_mapping.items()}
         self._source_type = self._validate_source_type(source_type)
-        self._parameter_names = tuple(parameter_names or self._population_mapping.keys())
+        self._parameter_names = tuple(parameter_names or materialised.keys())
         self._metadata = dict(metadata or {})
         self._sample_count = self._validate_population_mapping(
-            population_mapping=self._population_mapping,
+            population_mapping=materialised,
             parameter_names=self._parameter_names,
         )
+        # The validation refuses every array that `_materialise_on_host` returns as one.
+        self._population_mapping = cast(dict[str, Sequence[Any]], materialised)
 
     @classmethod
     def from_backend(
@@ -241,7 +243,7 @@ class PopulationAdapter:
     def _validate_population_mapping(
         cls,
         *,
-        population_mapping: Mapping[str, Sequence[Any]],
+        population_mapping: Mapping[str, Sequence[Any] | np.ndarray],
         parameter_names: Sequence[str],
     ) -> int:
         """Validate the population mapping.
@@ -272,7 +274,7 @@ class PopulationAdapter:
     def _validate_parameter_values(
         *,
         parameter_name: str,
-        values: Sequence[Any],
+        values: Sequence[Any] | np.ndarray,
         expected_length: int | None,
     ) -> int:
         """Validate the parameter values.

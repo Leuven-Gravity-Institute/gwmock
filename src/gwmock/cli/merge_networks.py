@@ -625,11 +625,11 @@ def _is_merged(whole: Path, sources: list[tuple[Path, Path]]) -> bool:
     record = whole.with_suffix(".metadata.yaml")
     if not (whole.is_file() and record.is_file()):
         return False
-    recorded = [
+    recorded: list[Any] = [
         (source.get("file_hashes") or {}).get(whole.name)
         for source in (yaml.safe_load(record.read_text(encoding="utf-8")).get("source_files") or {}).values()
     ]
     current = [
         (json.loads(file.read_text(encoding="utf-8")).get("file_hashes") or {}).get(path.name) for path, file in sources
     ]
-    return None not in recorded and sorted(map(str, recorded)) == sorted(map(str, current))
+    return None not in recorded and sorted(recorded) == sorted(map(str, current))
