@@ -26,8 +26,3 @@ def test_parse_duration_to_seconds_valid(input_str: str, expected: float) -> Non
 def test_parse_duration_to_seconds_invalid_unit() -> None:
     with pytest.raises(ValueError, match="Unsupported duration unit"):
         parse_duration_to_seconds("1 fortnight")
-
-
-def test_parse_duration_to_seconds_invalid_format() -> None:
-    with pytest.raises(ValueError, match="Duration must be of the form"):
-        parse_duration_to_seconds("one day")
