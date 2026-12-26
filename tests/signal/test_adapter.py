@@ -716,6 +716,45 @@ class TestPostCoalescenceDurationThroughTheAdapter:
         assert "waveform_arguments" in received
 
 
+class StrainStartQueryingBackend(TailQueryingBackend):
+    """Also says where a buffer and the strain in it start, and refuses the ``redshift`` column."""
+
+    def pre_coalescence_duration(self, params, *, sampling_frequency, minimum_frequency):
+        return 100.0
+
+    def strain_start_duration(self, params, sampling_frequency, minimum_frequency, *, earth_rotation=True):
+        self.post_coalescence_duration(
+            params, sampling_frequency=sampling_frequency, minimum_frequency=minimum_frequency
+        )
+        return 60.0 if earth_rotation else 100.0
+
+
+class TestStrainStartDurationThroughTheAdapter:
+    """Where the returned strain starts, from a backend that says so and from one that does not."""
+
+    @staticmethod
+    def _query(backend, **keywords):
+        return _make_adapter_with_backend(backend).strain_start_duration(
+            {"mass_1": 30.0, "coa_time": 0.0, "redshift": 0.1},
+            sampling_frequency=1024.0,
+            minimum_frequency=20.0,
+            waveform_arguments={"reference_frequency": 50.0},
+            **keywords,
+        )
+
+    @pytest.mark.parametrize(("earth_rotation", "expected"), [(True, 60.0), (False, 100.0)])
+    def test_the_backend_s_answer_survives_a_column_it_rejects(self, earth_rotation, expected):
+        backend = StrainStartQueryingBackend()
+        assert self._query(backend, earth_rotation=earth_rotation) == expected
+        assert ["redshift" in call for call in backend.query_calls] == [True, False]
+        assert backend.query_calls[1]["reference_frequency"] == 50.0
+
+    def test_a_backend_without_the_query_answers_with_the_start_of_the_buffer(self):
+        backend = StrainStartQueryingBackend()
+        backend.strain_start_duration = None
+        assert self._query(backend) == 100.0
+
+
 class TestProjectionEffectsReachTheBackend:
     """The projection effects the adapter is given are the ones gwmock-signal is told to use."""
 

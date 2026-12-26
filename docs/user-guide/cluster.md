@@ -426,10 +426,12 @@ splits, configurations or populations are mixed.
 How the split works:
 
 - **By events.** Every part draws the whole population from the same seed and
-  generates its own block of consecutive events, about `1/n` of them. Each event
-  is generated once, also when its signal crosses several frames. Splitting the
-  run by time, with one `start-time` per job, generates such a signal again in
-  every job it reaches.
+  generates its own block of consecutive events. The blocks have about the same
+  total signal length, so the parts take similar times even when some signals
+  last minutes and others days. The longest part exceeds the mean by at most the
+  longest single signal. Each event is generated once, also when its signal
+  crosses several frames. Splitting the run by time, with one `start-time` per
+  job, generates such a signal again in every job it reaches.
 - **Frames.** A part writes the frames its events reach and no others. The space
   the parts need before they are merged is therefore the whole run once, plus
   about one signal length per part. Choose fewer parts for very long signals: a
@@ -451,6 +453,9 @@ How the split works:
   the parts could not be merged.
 - **Seed.** `globals.simulator-arguments.seed` must be set, so that every part
   draws the same population.
+- **Versions.** Run every part of a stream with the same versions of the
+  packages. A version that divides the events differently cannot continue a part
+  of another, and `gwmock merge` refuses to add such parts up.
 
 Noise and glitches cannot be split, by events or by time. Noise continues from
 one frame to the next, and a job that starts at a later frame would draw the

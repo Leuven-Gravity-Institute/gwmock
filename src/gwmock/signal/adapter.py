@@ -836,6 +836,53 @@ class SignalAdapter:
                 minimum_frequency=minimum_frequency,
             )
 
+    def strain_start_duration(
+        self,
+        parameters: Mapping[str, Any],
+        *,
+        sampling_frequency: float,
+        minimum_frequency: float,
+        waveform_arguments: Mapping[str, Any] | None = None,
+        waveform_options: Mapping[str, Any] | None = None,
+        earth_rotation: bool = True,
+    ) -> float | None:
+        """Return how long before ``coa_time`` the strain :meth:`simulate` returns starts, in seconds.
+
+        For a signal long enough to be projected in blocks this is where its content begins, later than the buffer
+        that :meth:`pre_coalescence_duration` describes, which is rounded up to a power of two. A backend without
+        the query answers with the latter.
+
+        Args:
+            parameters: Per-event source parameters, as :meth:`simulate` takes them.
+            sampling_frequency: Sample rate in Hz.
+            minimum_frequency: Low-frequency cutoff in Hz.
+            waveform_arguments: Fixed waveform parameters, as :meth:`simulate` takes them.
+            waveform_options: Extra waveform options, as :meth:`simulate` takes them.
+            earth_rotation: Whether the projection includes Earth rotation; without it no signal is projected in blocks.
+
+        Returns:
+            Seconds between the strain's first sample and coalescence, or ``None`` when that is unknown.
+        """
+        query = getattr(self._backend, "strain_start_duration", None)
+        if query is None:
+            return self.pre_coalescence_duration(
+                parameters,
+                sampling_frequency=sampling_frequency,
+                minimum_frequency=minimum_frequency,
+                waveform_arguments=waveform_arguments,
+                waveform_options=waveform_options,
+            )
+        backend_parameters = self._backend_parameters(
+            parameters, waveform_arguments, waveform_options, minimum_frequency
+        )
+        try:
+            return query(backend_parameters, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
+        except ValueError as exc:
+            filtered = self._without_unsupported(exc, backend_parameters, waveform_arguments, minimum_frequency)
+            if filtered is None:
+                raise
+            return query(filtered, sampling_frequency, minimum_frequency, earth_rotation=earth_rotation)
+
     def needs_window(
         self,
         parameters: Mapping[str, Any],

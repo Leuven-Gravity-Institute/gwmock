@@ -31,6 +31,7 @@ from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
 from gwmock.cli.utils.simulation_plan import _dedupe_metadata_files_prefer_json
+from gwmock.simulator.base import Simulator
 from gwmock.strain_schema import read_run_metadata
 from tests.cli.test_continuous_wave_orchestration import _config as continuous_wave_config
 
@@ -230,6 +231,76 @@ def test_more_parts_than_events_leaves_parts_that_write_one_empty_frame(workspac
     assert sorted(counts) == [0, 0, 1, 1, 1, 1]
     _run("merge", "--parts", "metadata-many")
     _assert_same_frames(Path("output-many/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_long_signals_under_way_at_the_start_are_shared_out(tmp_path, monkeypatch):
+    """Two signals of half a minute that began before the run, and six of a second, in three parts."""
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"), (6.0, 7.0, 10.0, 18.0, 26.0, 30.0, 34.0, 42.0))
+    with Path("population.csv").open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    for row in rows[:2]:
+        row["detector_frame_mass_1"], row["detector_frame_mass_2"] = "4.0", "3.5"
+    with Path("population.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    _run("simulate", _write("whole.yaml", _config("whole")))
+    split = _write("split.yaml", _config("split"))
+    for index in (1, 2, 3):
+        _run("simulate", split, "--part", f"{index}/3")
+
+    parts = _part_records(Path("metadata-split")).values()
+    assert [part[0]["population"]["part"]["n_events"] for part in parts] == [1, 2, 5]
+    assert len({part[0]["population"]["part"]["split_sha256"] for part in parts}) == 1
+    _run("merge", "--parts", "metadata-split")
+    frames, reference = _strain(Path("output-split/signal")), _strain(Path("output-whole/signal"))
+    assert frames.keys() == reference.keys()
+    peak = max(np.abs(strain).max() for strain in reference.values())
+    for name, expected in reference.items():
+        np.testing.assert_allclose(frames[name], expected, rtol=0.0, atol=len(rows) * np.finfo(float).eps * peak)
+
+
+def _as_of_the_old_split(part: Path) -> None:
+    """Rewrite a part's records as a version that gave every part the same number of events wrote them."""
+    for file in part.glob("*.metadata.json"):
+        text, found = re.subn(r'"split_sha256": "[0-9a-f]{64}"', '"split_sha256": null', file.read_text())
+        assert found
+        file.write_text(text)
+
+
+@pytest.mark.requires_lalsuite
+def test_parts_of_the_old_split_are_not_added_to_those_of_the_new(workspace, caplog):
+    _as_of_the_old_split(Path("metadata-split/parts/0002-of-0003"))
+    message = _fails(caplog, "merge", "--parts", "metadata-split")
+    assert "divide the events differently" in message
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_lalsuite
+def test_a_part_of_the_old_split_is_not_continued(workspace, monkeypatch, caplog):
+    """Also when the change of version itself was allowed."""
+    config = _write("old.yaml", _config("old"))
+    save = simulate_utils.save_batch_metadata
+
+    def stop_after_one(simulator, batch, *arguments, **keywords):
+        if list(Path("metadata-old").glob("parts/*/*.metadata.json")):
+            raise _Stopped
+        return save(simulator, batch, *arguments, **keywords)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(simulate_utils, "save_batch_metadata", stop_after_one)
+        patch.setattr(AdapterOrchestrator, "state", Simulator.state)  # as before parts named their split
+        with pytest.raises(_Stopped):
+            CliRunner().invoke(app, ["simulate", config, "--part", "1/3"], catch_exceptions=False)
+
+    before = {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
+    message = _fails(caplog, "simulate", config, "--part", "1/3", "--allow-version-change")
+    assert "divided the events among the parts differently" in " ".join(message.replace("\\n", " ").split())
+    assert before == {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
 
 
 class _Stopped(BaseException):

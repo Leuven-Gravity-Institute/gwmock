@@ -178,6 +178,8 @@ class PartSection(BaseModel):
         first_segment: Index of the first segment the part writes.
         last: Whether this is the last segment the part writes.
         population_sha256: Digest of the whole population as drawn, the same in every part.
+        split_sha256: Digest of which events each part generates, the same in every part. None in a record of a
+            version that gave every part the same number of events.
         file_name: The signal output's ``file_name`` as configured, before it is rendered for the batch.
     """
 
@@ -188,6 +190,7 @@ class PartSection(BaseModel):
     first_segment: int
     last: bool
     population_sha256: str
+    split_sha256: str | None = None
     file_name: str | list[str]
 
 
