@@ -12,4 +12,4 @@
 
 [[change]]
 item = "setting-changed: .github/workflows/ci.yml"
-reason = "Adds a step to the test-jax job that runs the slow end-to-end tests under tests/cli and fails if none is collected or one is skipped. Nothing is removed. The tests themselves join the default run."
+reason = "Adds a step to the test-jax job that runs the slow end-to-end tests under tests/cli and fails if fewer than 17 are collected or one is skipped. Nothing is removed. The tests themselves join the default run."
