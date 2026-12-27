@@ -784,7 +784,7 @@ through a run:
   whole waveform exceeds the projection's span is generated one segment at a
   time instead (below).
 
-**Events longer than a day.** A light binary from a low cutoff lasts days: a
+**Events longer than two hours.** A light binary from a low cutoff lasts days: a
 2.46 + 0.45 $M_\odot$ binary from 2.5 Hz has a $1.05 \times 10^6$ s waveform.
 When the signal backend reports that an event needs windows (gwmock-signal's
 `needs_window`), the per-event loop does not generate it whole and carry its
@@ -792,17 +792,22 @@ tail. It generates each segment's window of it, on the segment's lattice, in
 every segment the waveform reaches. The checkpoint keeps the list of such events
 (`windowed_event_ids`), so a resumed run continues them. Each frame's injection
 records name the event, as they do for a tail. In a run with `segment-gap`, the
-part of such an event inside a gap is not generated. Every other event is
-generated whole, as before.
+part of such an event inside a gap is not generated.
+
+A compact binary whose waveform buffer lasts between two hours and a day is
+generated in the same way if a segment (`duration`) lasts at least 256 s and the
+model can be generated in windows, for instance IMRPhenomXPHM with multibanding
+off. That is faster and needs less memory than the whole waveform. Every other
+event is generated whole.
 
 A window is projected with Earth rotation only. With `effects: earth-rotation`
-off, an event that needs windows is generated whole, in one projection, and the
-run warns, naming the event and its buffer's length and sample count: a buffer
-lasting days may not fit in memory. Turn `earth-rotation` back on to generate it
-one segment at a time. The run also warns when the backend refuses to window an
-event, for instance IMRPhenomXPHM with multibanding on, and quotes the backend's
-reason: such an event needs `earth-rotation` and the change the reason names
-before it can be windowed.
+off, every event is generated whole, in one projection. For one longer than a
+day the run warns, naming the event and its buffer's length and sample count: a
+buffer lasting days may not fit in memory. Turn `earth-rotation` back on to
+generate it one segment at a time. The run also warns when the backend refuses
+to window an event, for instance IMRPhenomXPHM with multibanding on, and quotes
+the backend's reason: such an event needs `earth-rotation` and the change the
+reason names before it can be windowed.
 
 One more is refused a moment later, when the signal backend is built: a backend
 whose constructor does not **name** a `projection_backend` parameter. That

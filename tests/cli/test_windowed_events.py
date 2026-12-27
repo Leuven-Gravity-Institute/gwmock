@@ -49,6 +49,7 @@ class _AnalyticAdapter:
     def __init__(self, refuse: bool = False, extra_sample: bool = False, error: type[Exception] = ValueError) -> None:
         self.windows: list[tuple[float, float, float]] = []
         self.whole: list[float] = []
+        self.told: list[float | None] = []
         self._refuse = refuse
         self._error = error
         self._extra_sample = extra_sample
@@ -59,7 +60,8 @@ class _AnalyticAdapter:
     def post_coalescence_duration(self, parameters: Mapping[str, Any], **_: Any) -> float:
         return parameters["tail"]
 
-    def needs_window(self, parameters: Mapping[str, Any], **_: Any) -> bool:
+    def needs_window(self, parameters: Mapping[str, Any], *, window_duration: float | None = None, **_: Any) -> bool:
+        self.told.append(window_duration)
         if self._refuse and parameters["windowed"]:
             raise self._error("cannot be generated in time windows")
         return bool(parameters["windowed"])
@@ -194,6 +196,16 @@ def _without_earth_rotation(orchestrator):
 
     orchestrator.effects = ProjectionEffects(earth_rotation=False)
     return orchestrator
+
+
+@pytest.mark.requires_lalsuite
+def test_the_adapter_is_told_the_segment_duration_only_with_earth_rotation(tmp_path):
+    adapter = _AnalyticAdapter()
+    _run(_orchestrator(tmp_path / "on", adapter, [_LONG]), 1)
+    assert set(adapter.told) == {_SEGMENT_DURATION}
+    adapter = _AnalyticAdapter()
+    _run(_without_earth_rotation(_orchestrator(tmp_path / "off", adapter, [_LONG])), 1)
+    assert set(adapter.told) == {None}
 
 
 @pytest.mark.requires_lalsuite

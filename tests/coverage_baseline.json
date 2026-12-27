@@ -308,8 +308,8 @@
         "lines": 100.0
     },
     "src/gwmock/signal/adapter.py": {
-        "branches": 89.58,
-        "lines": 95.69
+        "branches": 89.79,
+        "lines": 95.73
     },
     "src/gwmock/signal/device_chunks.py": {
         "branches": 100.0,
