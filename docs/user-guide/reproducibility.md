@@ -184,7 +184,10 @@ part, and `file_name`, the output name as configured.
 
 Schema 1.12.0 added `population.events_sha256`, a digest of the run's event
 list. It is equal for two streams that inject the same events, such as one
-source in two networks. An older record has no such key.
+source in two networks. It also added `population.part.split_sha256`, a digest
+of which events each part generates. That one is the same in every part, and
+`gwmock merge` refuses parts whose digests differ. An older record has neither
+key.
 
 `private_metadata` names the private details file written beside the record and
 the SHA-256 of its bytes. It is absent from a record written with the split
