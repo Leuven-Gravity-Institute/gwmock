@@ -356,8 +356,8 @@ layers = [
   "utils | _optional",
   "version",
 ]
-# Each new part of the package has to be given a layer. import-linter skips a folder without __init__.py;
-# tests/test_source_tree.py fails on one.
+# Each new part of the package has to be given a layer. import-linter skips a folder without __init__.py
+# and compiled modules; tests/test_source_tree.py fails on them.
 exhaustive = true
 exhaustive_ignores = ["__main__"]
 broken_contract_guidance = """

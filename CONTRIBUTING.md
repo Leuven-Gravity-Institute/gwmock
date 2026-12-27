@@ -101,7 +101,7 @@ submitting a merge request—this guide will help you get started.
     the lower one rather than adding an exception; a changed layer has to be declared (see
     `suiteguard (spec)` below). The check reads import statements, so it does not see a module that is
     loaded by its name, and it says nothing about the modules inside `gwmock.cli`. It skips a folder
-    without an `__init__.py`; `tests/test_source_tree.py` fails on one.
+    without an `__init__.py` and compiled modules; `tests/test_source_tree.py` fails on them.
 
     Mutation testing checks that the tests actually fail when the code is wrong. It mutates a copy of
     the source under `mutants/` and is much slower than the unit suite, so run it on the code you

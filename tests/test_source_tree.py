@@ -1,57 +1,77 @@
-"""import-linter sees each module of gwmock, and nothing under src takes its place."""
+"""import-linter reads each module that Python can import from under src."""
 
 from __future__ import annotations
 
+import inspect
 import os
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 SRC = Path(__file__).parents[1] / "src"
 
 
-def _unseen(src: Path) -> list[str]:
-    """Return what keeps modules from import-linter: folders without ``__init__.py``, and anything beside gwmock.
+def _unread(src: Path) -> list[str]:
+    """Return the modules under ``src`` that import-linter does not read, though Python imports them.
 
-    import-linter skips a folder without ``__init__.py`` and all below it, though Python imports from there. The
-    commit hook puts ``src`` first on the import path, so a module beside gwmock could replace import-linter itself.
+    It reads the ``.py`` files of gwmock, but neither a compiled module nor anything in or below a folder without
+    ``__init__.py``. Of a package and a module of the same name it reads the module, and Python imports the package.
+    A module beside gwmock could replace import-linter itself, since the commit hook puts ``src`` first on the import
+    path.
     """
-    beside = [path.name for path in src.iterdir() if path.name != "gwmock"]
-    folders = [
-        Path(folder)
-        for folder, _, _ in os.walk(src / "gwmock", followlinks=True)
-        if "__pycache__" not in Path(folder).parts
-    ]
-    hidden = [
-        folder.relative_to(src).as_posix()
-        for folder in folders
-        if any(folder.rglob("*.py")) and not (folder / "__init__.py").is_file()
-    ]
-    return sorted(beside + hidden)
+    unread = []
+    for folder, _, names in os.walk(src, followlinks=True):
+        parts = Path(folder).relative_to(src).parts
+        packages = [src.joinpath(*parts[: end + 1]) for end in range(len(parts))]
+        is_read = parts[:1] == ("gwmock",) and all((package / "__init__.py").is_file() for package in packages)
+        for name in names:
+            # None for a data file. The files that Python caches in __pycache__, such as a.cpython-313.pyc, have a dot
+            # left in the name, so no import statement reaches them.
+            module = inspect.getmodulename(name)
+            if not module or not module.isidentifier():
+                continue
+            has_twin = Path(folder, module, "__init__.py").is_file()
+            if not is_read or not name.endswith(".py") or has_twin:
+                unread.append("/".join((*parts, name)))
+    return sorted(unread)
 
 
-def test_import_linter_sees_each_module_of_the_package():
-    """Each folder of gwmock with Python files has an ``__init__.py``, and src holds nothing else."""
-    assert _unseen(SRC) == []
+def test_import_linter_reads_each_module_under_src():
+    """No module is in a folder without ``__init__.py``, compiled, named as a package next to it, or beside gwmock."""
+    assert _unread(SRC) == []
 
 
-def test_what_import_linter_would_miss_is_found(tmp_path):
-    """A folder without ``__init__.py`` is found, also one that only holds packages, and so is a module beside gwmock."""
-    for name in (
-        "gwmock/__init__.py",
-        "gwmock/seen/__init__.py",
+def test_modules_that_import_linter_does_not_read_are_found(tmp_path):
+    """Whatever Python can import and import-linter does not read is found, and nothing else is."""
+    src = tmp_path / "src"
+    compiled = f"gwmock/compiled{EXTENSION_SUFFIXES[0]}"
+    unread = [
+        "gwmock/__pycache__/source.py",
+        "gwmock/bytecode.pyc",
+        compiled,
+        "gwmock/linked/module.py",
+        "gwmock/outer/inner/__init__.py",
+        "gwmock/part/bytecode.pyc",
         "gwmock/part/module.py",
         "gwmock/seen/nested/module.py",
-        "gwmock/outer/inner/__init__.py",
-        "gwmock/data_files/table.txt",
+        "gwmock/twin.py",
         "importlinter/__init__.py",
         "sitecustomize.py",
-    ):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).touch()
-
-    assert _unseen(tmp_path) == [
-        "gwmock/outer",
-        "gwmock/part",
-        "gwmock/seen/nested",
-        "importlinter",
-        "sitecustomize.py",
     ]
+    read_or_no_module = [
+        "gwmock/__init__.py",
+        "gwmock/__pycache__/module.cpython-313.pyc",
+        "gwmock/data_files/table.txt",
+        "gwmock/module.py",
+        "gwmock/seen/__init__.py",
+        "gwmock/seen/module.py",
+        "gwmock/twin/__init__.py",
+        "gwmock.egg-info/PKG-INFO",
+    ]
+    (tmp_path / "elsewhere").mkdir()
+    (src / "gwmock").mkdir(parents=True)
+    (src / "gwmock/linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    for name in unread + read_or_no_module:
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).touch()
+
+    assert _unread(src) == sorted(unread)
