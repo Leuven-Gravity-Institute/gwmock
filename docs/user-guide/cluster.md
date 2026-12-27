@@ -434,10 +434,11 @@ How the split works:
   is generated once, also when its signal crosses several frames. Splitting the
   run by time, with one `start-time` per job, generates such a signal again in
   every job it reaches.
-- **Frames.** A part writes the frames its events reach and no others. One very
-  long signal can fill the share of several parts; those left without events
-  write a single frame of zeros. The space the parts need before they are merged
-  is therefore the whole run once, plus about one signal length per part. Choose
+- **Frames.** A part writes the frames its events reach. One very long signal
+  can fill the share of several parts. Those left without events write one frame
+  of zeros, or, before the first part with events, one for each segment up to
+  where that part starts. The space the parts need before they are merged is
+  therefore the whole run once, plus about one signal length per part. Choose
   fewer parts for very long signals: a 1.4+1.3 solar mass binary from 2.5 Hz
   lasts about 18 hours, which is 32 frames of 2048 s.
 - **Files.** Part 3 of 400 writes in `parts/0003-of-0400` inside the stream's

@@ -1615,7 +1615,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         total of the signals' lengths (:meth:`_generated_length`), each after the event that brings it nearest to
         its share. A part whose share falls inside one long signal can be left without events.
 
-        Where a length is unknown, or the source has none, the blocks have equal event counts.
+        Where a length is unknown, all are zero, or the source has none, the blocks have equal event counts.
 
         Returns:
             One more bound than there are parts, from 0 to the number of events, never falling.
