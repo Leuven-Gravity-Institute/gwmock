@@ -205,7 +205,7 @@
     },
     "src/gwmock/cli/utils/template.py": {
         "branches": 100.0,
-        "lines": 81.25
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/truth_index.py": {
         "branches": 100.0,
@@ -386,6 +386,14 @@
     "src/gwmock/utils/retry.py": {
         "branches": 75.0,
         "lines": 96.29
+    },
+    "src/gwmock/utils/segment_layout.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/template.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/utils/triangular_et_geometry.py": {
         "branches": 100.0,
