@@ -14,7 +14,7 @@ def _unread(src: Path) -> list[str]:
     """Return the modules under ``src`` that import-linter does not read, though Python imports them.
 
     It reads the ``.py`` files of gwmock, but neither a compiled module nor anything in or below a folder without
-    ``__init__.py``. Of a package and a module of the same name it reads the module, and Python imports the package.
+    ``__init__.py``. Of a module and a package of the same name it reads the module, and Python imports the package.
     A module beside gwmock could replace import-linter itself, since the commit hook puts ``src`` first on the import
     path.
     """
@@ -29,14 +29,14 @@ def _unread(src: Path) -> list[str]:
             module = inspect.getmodulename(name)
             if not module or not module.isidentifier():
                 continue
-            has_twin = Path(folder, module, "__init__.py").is_file()
-            if not is_read or not name.endswith(".py") or has_twin:
+            is_hidden_by_module = name == "__init__.py" and Path(f"{folder}.py").is_file()
+            if not is_read or not name.endswith(".py") or is_hidden_by_module:
                 unread.append("/".join((*parts, name)))
     return sorted(unread)
 
 
 def test_import_linter_reads_each_module_under_src():
-    """No module is in a folder without ``__init__.py``, compiled, named as a package next to it, or beside gwmock."""
+    """No module is in a folder without ``__init__.py``, compiled, a package named as a module next to it, or beside gwmock."""
     assert _unread(SRC) == []
 
 
@@ -53,7 +53,7 @@ def test_modules_that_import_linter_does_not_read_are_found(tmp_path):
         "gwmock/part/bytecode.pyc",
         "gwmock/part/module.py",
         "gwmock/seen/nested/module.py",
-        "gwmock/twin.py",
+        "gwmock/twin/__init__.py",
         "importlinter/__init__.py",
         "sitecustomize.py",
     ]
@@ -64,7 +64,7 @@ def test_modules_that_import_linter_does_not_read_are_found(tmp_path):
         "gwmock/module.py",
         "gwmock/seen/__init__.py",
         "gwmock/seen/module.py",
-        "gwmock/twin/__init__.py",
+        "gwmock/twin.py",
         "gwmock.egg-info/PKG-INFO",
     ]
     (tmp_path / "elsewhere").mkdir()
