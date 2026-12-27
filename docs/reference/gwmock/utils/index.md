@@ -23,3 +23,4 @@
 - [`gwmock.utils.segment_layout`](segment_layout.md)
 - [`gwmock.utils.template`](template.md)
 - [`gwmock.utils.triangular_et_geometry`](triangular_et_geometry.md)
+- [`gwmock.utils.yaml_types`](yaml_types.md)
