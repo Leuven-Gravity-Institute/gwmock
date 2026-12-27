@@ -3,38 +3,12 @@
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any
 
-from gwmock.cli.utils.segment_layout import resolve_segment_count
-from gwmock.utils.datetime_parser import parse_duration_to_seconds
+from gwmock.utils.datetime_parser import parse_seconds
+from gwmock.utils.segment_layout import resolve_segment_count
 
 logger = logging.getLogger("gwmock")
-
-
-def parse_seconds(value: float | int | str, name: str) -> float:
-    """Return *value* in seconds, accepting the same spellings ``total-duration`` accepts.
-
-    Args:
-        value: A number of seconds, or a string such as ``"1 day"`` or ``"30 min"``.
-        name: The setting's name, used in the error message.
-
-    Returns:
-        The value in seconds.
-
-    Raises:
-        ValueError: If the value is neither a number nor a parsable duration string.
-    """
-    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
-        raise ValueError(f"{name} must be a float, int, or str representing a duration; got {value!r}.")
-    seconds = float(parse_duration_to_seconds(value)) if isinstance(value, str) else float(value)
-    # NaN and infinity are rejected here rather than left to fail later. Every comparison against a
-    # NaN is False, so one slips past a `< 0` guard, through the layout, and surfaces seconds or
-    # minutes downstream as "cannot convert float NaN to integer" from inside a sample-count
-    # rounding -- a message that names neither the setting nor the value that was wrong.
-    if not math.isfinite(seconds):
-        raise ValueError(f"{name} must be a finite number of seconds; got {value!r}.")
-    return seconds
 
 
 def resolve_segment_gap(
@@ -76,7 +50,7 @@ def resolve_max_samples(
 
     ``total_duration`` is the run's GPS **span**, so with a non-zero ``segment_gap`` the batch
     count is no longer ``total_duration / duration``: the gaps take up part of the span. See
-    :func:`~gwmock.cli.utils.segment_layout.resolve_segment_count`, which owns that arithmetic and
+    :func:`~gwmock.utils.segment_layout.resolve_segment_count`, which owns that arithmetic and
     is where a span that does not divide is refused.
 
     Priority order:

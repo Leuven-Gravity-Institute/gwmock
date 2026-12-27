@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 SECOND_UNITS = {
@@ -42,3 +43,28 @@ def parse_duration_to_seconds(duration: str) -> float:
         raise ValueError(f"Unsupported duration unit '{unit}'. Supported units: {', '.join(SECOND_UNITS)}.")
 
     return value * seconds
+
+
+def parse_seconds(value: object, name: str) -> float:
+    """Return *value* in seconds, accepting the same spellings ``total-duration`` accepts.
+
+    Args:
+        value: A number of seconds, or a string such as ``"1 day"`` or ``"30 min"``.
+        name: The setting's name, used in the error message.
+
+    Returns:
+        The value in seconds.
+
+    Raises:
+        ValueError: If the value is neither a number nor a parsable duration string.
+    """
+    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
+        raise ValueError(f"{name} must be a float, int, or str representing a duration; got {value!r}.")
+    seconds = float(parse_duration_to_seconds(value)) if isinstance(value, str) else float(value)
+    # NaN and infinity are rejected here rather than left to fail later. Every comparison against a
+    # NaN is False, so one slips past a `< 0` guard, through the layout, and surfaces seconds or
+    # minutes downstream as "cannot convert float NaN to integer" from inside a sample-count
+    # rounding -- a message that names neither the setting nor the value that was wrong.
+    if not math.isfinite(seconds):
+        raise ValueError(f"{name} must be a finite number of seconds; got {value!r}.")
+    return seconds

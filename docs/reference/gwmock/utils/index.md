@@ -20,4 +20,6 @@
 - [`gwmock.utils.population`](population.md)
 - [`gwmock.utils.random`](random.md)
 - [`gwmock.utils.retry`](retry.md)
+- [`gwmock.utils.segment_layout`](segment_layout.md)
+- [`gwmock.utils.template`](template.md)
 - [`gwmock.utils.triangular_et_geometry`](triangular_et_geometry.md)

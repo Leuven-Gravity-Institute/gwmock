@@ -65,12 +65,12 @@ from gwmock.cli.utils.simulation_plan import (
     SimulationPlan,
     create_batch_metadata,
 )
-from gwmock.cli.utils.template import expand_template_variables
 from gwmock.cli.utils.truth_index import GLITCH_INDEX, SIGNAL_INDEX, TRUTH_INDEXES, IndexSpec
 from gwmock.cli.utils.utils import handle_signal
 from gwmock.mixin.time_series import TimeSeriesMixin
 from gwmock.simulator.base import Simulator
 from gwmock.utils.errors import DeterministicRefusalError
+from gwmock.utils.template import expand_template_variables
 
 logger = logging.getLogger("gwmock")
 

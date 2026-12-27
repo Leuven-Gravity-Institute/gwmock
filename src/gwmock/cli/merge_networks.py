@@ -285,7 +285,8 @@ def _channel_detectors(config: Config) -> list[str]:
             another template variable. Those can differ between the streams, parts or files that are merged.
     """
     from gwmock.cli.utils.streams import section_detectors
-    from gwmock.cli.utils.template import UnknownTemplateVariableError, expand_template_variables
+    from gwmock.utils.errors import UnknownTemplateVariableError
+    from gwmock.utils.template import expand_template_variables
 
     found: set[str] = set()
     for section, detectors in section_detectors(config).items():
@@ -317,7 +318,7 @@ def _channel_detectors(config: Config) -> list[str]:
 
 def _rendered(strain: NetworkStrain, frame: _Frame | SimpleNamespace) -> tuple[str, str]:
     """The name and channel of a frame's merged file."""
-    from gwmock.cli.utils.template import expand_template_variables
+    from gwmock.utils.template import expand_template_variables
 
     values = SimpleNamespace(detectors=frame.detector, start_time=frame.t0, duration=frame.duration)
     return tuple(expand_template_variables(text, values) for text in (strain.file_name, strain.channel))

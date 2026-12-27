@@ -10,8 +10,9 @@ import logging
 
 import pytest
 
-from gwmock.cli.utils.config_resolution import parse_seconds, resolve_max_samples, resolve_segment_gap
-from gwmock.cli.utils.segment_layout import SegmentLayout, resolve_segment_count
+from gwmock.cli.utils.config_resolution import resolve_max_samples, resolve_segment_gap
+from gwmock.utils.datetime_parser import parse_seconds
+from gwmock.utils.segment_layout import SegmentLayout, resolve_segment_count
 
 #: The motivating layout, stated once: four 1024 s analysed segments separated by 256 s gaps per
 #: block, eight blocks. It is a plain regular layout -- the block structure is how a user thinks

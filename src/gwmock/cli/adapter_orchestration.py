@@ -34,7 +34,6 @@ from gwmock.cli.utils.config import (
     check_default_noise_arguments,
 )
 from gwmock.cli.utils.config_resolution import resolve_timing
-from gwmock.cli.utils.template import expand_template_variables
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.data.time_series.time_series_list import TimeSeriesList
 from gwmock.mixin.time_series import TimeSeriesMixin
@@ -48,6 +47,7 @@ from gwmock.simulator.seeds import derive_seed
 from gwmock.simulator.state import StateAttribute
 from gwmock.strain_schema import declare_strain_schema
 from gwmock.utils.errors import DeterministicRefusalError, wraps_transient_failure
+from gwmock.utils.template import expand_template_variables
 
 
 def _default_waveform_backend_name() -> str:
