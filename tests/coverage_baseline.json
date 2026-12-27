@@ -129,7 +129,7 @@
     },
     "src/gwmock/cli/simulate_utils.py": {
         "branches": 88.57,
-        "lines": 93.07
+        "lines": 93.1
     },
     "src/gwmock/cli/utils/__init__.py": {
         "branches": 100.0,
@@ -173,7 +173,7 @@
     },
     "src/gwmock/cli/utils/metadata.py": {
         "branches": 93.82,
-        "lines": 95.83
+        "lines": 95.84
     },
     "src/gwmock/cli/utils/networks.py": {
         "branches": 99.07,
