@@ -13,7 +13,7 @@ from gwmock_data import hdf5
 from gwmock.cli.simulate import _simulate_impl
 from gwmock.simulator.seeds import derive_seed
 
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
+pytestmark = pytest.mark.slow
 
 
 def _write_config(path: Path) -> None:

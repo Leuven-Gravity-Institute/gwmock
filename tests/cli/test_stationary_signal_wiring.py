@@ -1,8 +1,7 @@
 """The stationary-signal branch of the orchestrator, exercised without a background model.
 
-``test_sgwb_end_to_end.py`` drives the same branch through the real backend, but it is an
-integration test: it is excluded from the default run, so nothing fast covered *what the
-orchestrator hands the backend*. That is all wiring -- the canvas the background is accumulated
+``test_sgwb_end_to_end.py`` drives the same branch through the real backend and reads the files it
+writes; it does not see *what the orchestrator hands the backend*. That is all wiring -- the canvas the background is accumulated
 into, its epoch, its sample rate, its unit, and the seed for this segment -- and a fake backend
 that records its arguments shows it exactly.
 

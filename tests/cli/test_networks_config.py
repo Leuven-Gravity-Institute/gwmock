@@ -531,7 +531,6 @@ def _population_record(root: Path, stream: str, index: int = 0) -> dict[str, Any
 
 
 @pytest.mark.requires_gwpy
-@pytest.mark.integration
 @pytest.mark.slow
 def test_a_run_equals_the_streams_written_by_hand_and_both_networks_see_the_same_events(tmp_path, monkeypatch):
     challenge = _write(tmp_path, "challenge", CHALLENGE)
@@ -558,7 +557,6 @@ def test_a_run_equals_the_streams_written_by_hand_and_both_networks_see_the_same
 
 
 @pytest.mark.requires_gwpy
-@pytest.mark.integration
 @pytest.mark.slow
 def test_merged_parts_equal_those_of_the_streams_file_and_add_up_to_the_unsplit_stream(tmp_path, monkeypatch):
     whole = _write(tmp_path, "whole", CHALLENGE)

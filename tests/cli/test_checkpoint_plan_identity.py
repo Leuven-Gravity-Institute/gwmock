@@ -192,7 +192,7 @@ class TestTheFingerprintSurvivesTheCheckpoint:
         assert (manager.load_checkpoint() or {}).get("config_sha256") is None
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_a_second_configuration_in_the_same_directory_is_refused_end_to_end(tmp_path):
     """The whole failure, through the CLI, because the unit tests above cannot reach the wiring.
 
@@ -245,7 +245,7 @@ def test_a_second_configuration_in_the_same_directory_is_refused_end_to_end(tmp_
     assert not written, f"the refused run still wrote {[p.name for p in written]}"
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_a_checkpoint_from_before_the_fingerprint_is_refused_end_to_end(tmp_path):
     """The residual case, through the CLI: a checkpoint on disk from before the field existed.
 
@@ -302,7 +302,7 @@ def test_a_checkpoint_from_before_the_fingerprint_is_refused_end_to_end(tmp_path
     assert "--ignore-checkpoint" in output, "the refusal has to say how to get past it"
 
 
-@pytest.mark.integration
+@pytest.mark.slow
 def test_ignore_checkpoint_gets_past_the_refusal(tmp_path):
     """The refusal must have a way out that is not "delete the file by hand".
 

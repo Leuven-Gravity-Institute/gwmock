@@ -248,6 +248,32 @@ jobs:
                       sys.exit(1)
                   CHECK
 
+            # The runs of whole configurations through the CLI, interrupted and resumed ones among them.
+            # They belong to the default run, but some need ripple and skip in every other job, so this is
+            # the one job where all of them run. Fewer than `EXPECTED` (one that lost its mark, say) or any
+            # skipped fails; raise it when a slow test is added.
+            - name:
+                  Confirm the slow end-to-end tests under tests/cli actually ran
+              run: |
+                  uv run --no-sync pytest --no-cov -v -n 4 -m slow \
+                      --junitxml=slow-report.xml tests/cli
+                  uv run --no-sync python - <<'CHECK'
+                  import sys
+                  import xml.etree.ElementTree as ET
+
+                  EXPECTED = 17
+                  suite = ET.parse("slow-report.xml").getroot().find("testsuite")
+                  total = int(suite.get("tests", 0))
+                  skipped = int(suite.get("skipped", 0))
+                  print(f"slow tests under tests/cli: {total} collected, {skipped} skipped")
+                  if total < EXPECTED:
+                      print(f"::error::{total} slow tests were collected under tests/cli, fewer than {EXPECTED}")
+                      sys.exit(1)
+                  if skipped:
+                      print(f"::error::{skipped} slow test(s) skipped; no other job runs them all")
+                      sys.exit(1)
+                  CHECK
+
             - name: Run tests with pytest (JAX backend)
               run: uv run --no-sync pytest
 

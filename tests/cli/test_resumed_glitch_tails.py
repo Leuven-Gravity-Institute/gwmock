@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import DEFAULT, Mock
 
 import numpy as np
 import pytest
@@ -27,7 +28,7 @@ except ModuleNotFoundError as exc:  # Python 3.15: GWpy does not install yet; it
 
 from gwmock.cli.simulate import _simulate_impl
 
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
+pytestmark = pytest.mark.slow
 
 _START = 1000000000.0
 _DURATION = 8.0
@@ -134,12 +135,14 @@ def test_a_resumed_run_equals_an_uninterrupted_one_glitch_tails_included(tmp_pat
     monkeypatch.chdir(checkpoint_cwd)
     real_process_batch = simulate_utils.process_batch
 
-    def fail_from_the_resume_point(simulator, batch_data, batch, output_directory, overwrite):
+    def fail_from_the_resume_point(*, batch, **_):
         if batch.batch_index >= _RESUME_AT:
             raise RuntimeError("interrupted")
-        return real_process_batch(simulator, batch_data, batch, output_directory, overwrite)
+        return DEFAULT  # go on to the real function, with whatever arguments it was given
 
-    monkeypatch.setattr(simulate_utils, "process_batch", fail_from_the_resume_point)
+    monkeypatch.setattr(
+        simulate_utils, "process_batch", Mock(wraps=real_process_batch, side_effect=fail_from_the_resume_point)
+    )
     with pytest.raises(typer.Exit):
         _run(interrupted, gap)
     checkpoint = json.loads((checkpoint_cwd / ".gwmock_checkpoints" / "simulation.checkpoint.json").read_text())

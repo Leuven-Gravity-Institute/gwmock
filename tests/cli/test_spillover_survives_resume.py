@@ -320,7 +320,7 @@ def _peaks(directory) -> list[float]:
 
 
 @pytest.mark.requires_gwpy
-@pytest.mark.integration
+@pytest.mark.slow
 def test_a_resumed_run_places_the_tail_end_to_end(tmp_path):
     """Interrupt a real run at a real checkpoint, resume it, and require the merger back.
 
