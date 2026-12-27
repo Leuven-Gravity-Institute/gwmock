@@ -175,6 +175,8 @@ dev = [
   "mutmut>=3.10.0",
   # Pinned to the `ruff-pre-commit` rev in `.pre-commit-config.yaml`; bump the two together.
   "ruff==0.17.8",
+  # Exact: a new release can report errors in unchanged code.
+  "pyright==1.1.414",
 ]
 docs = ["zensical>=0.1.7", "mkdocstrings-python>=2.0.12"]
 build = ["hatch>=1.18.2"]
@@ -238,7 +240,7 @@ output = "coverage.xml"
 src = ["src"]
 tests = ["tests"]
 record = "tests/spec_changes.toml"
-settings = ["tool.pytest", "tool.coverage", "tool.ruff"]
+settings = ["tool.pytest", "tool.coverage", "tool.ruff", "tool.pyright"]
 # The first three are the defaults of suiteguard; then the settings of the other linters, and the outputs
 # that the end-to-end runs must reproduce.
 files = [
@@ -273,6 +275,56 @@ pytest-args = ["-n", "4", "--dist", "worksteal"]
 # is a weakening that has to be declared. A new file needs at least `floor` per cent of each.
 baseline = "tests/coverage_baseline.json"
 floor = 95.0
+
+[tool.pyright]
+# Needs the pycbc extra installed: a type from a missing package is unknown, which hides errors.
+include = ["src/gwmock"]
+pythonVersion = "3.13"   # the oldest supported Python
+# Every file passes the default mode. These pass strict mode too; add new files here where they can pass
+# it. Most of the others use packages without type stubs, or check their callers' input at run time, which
+# strict mode reports as unnecessary.
+strict = [
+  "src/gwmock/__init__.py",
+  "src/gwmock/__main__.py",
+  "src/gwmock/_optional.py",
+  "src/gwmock/cli/__init__.py",
+  "src/gwmock/cli/find_glitch.py",
+  "src/gwmock/cli/find_signal.py",
+  "src/gwmock/cli/main.py",
+  "src/gwmock/cli/reindex.py",
+  "src/gwmock/cli/repository/__init__.py",
+  "src/gwmock/cli/repository/create.py",
+  "src/gwmock/cli/repository/delete.py",
+  "src/gwmock/cli/repository/download.py",
+  "src/gwmock/cli/repository/list_depositions.py",
+  "src/gwmock/cli/repository/main.py",
+  "src/gwmock/cli/repository/metadata/__init__.py",
+  "src/gwmock/cli/repository/metadata/main.py",
+  "src/gwmock/cli/repository/metadata/update.py",
+  "src/gwmock/cli/repository/publish.py",
+  "src/gwmock/cli/repository/upload.py",
+  "src/gwmock/cli/repository/utils.py",
+  "src/gwmock/cli/repository/verify.py",
+  "src/gwmock/cli/run.py",
+  "src/gwmock/cli/utils/segment_layout.py",
+  "src/gwmock/data/__init__.py",
+  "src/gwmock/data/serialize/__init__.py",
+  "src/gwmock/data/serialize/serializable.py",
+  "src/gwmock/data/time_series/__init__.py",
+  "src/gwmock/mixin/__init__.py",
+  "src/gwmock/monitor/__init__.py",
+  "src/gwmock/noise/__init__.py",
+  "src/gwmock/population/__init__.py",
+  "src/gwmock/repository/__init__.py",
+  "src/gwmock/signal/__init__.py",
+  "src/gwmock/signal/population_columns.py",
+  "src/gwmock/simulator/__init__.py",
+  "src/gwmock/utils/datetime_parser.py",
+  "src/gwmock/utils/download.py",
+  "src/gwmock/utils/errors.py",
+  "src/gwmock/utils/retry.py",
+  "src/gwmock/version.py",
+]
 
 [tool.pytest.ini_options]
 addopts = [
