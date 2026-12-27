@@ -1,11 +1,12 @@
-"""Events too long to generate whole are generated one segment at a time.
+"""Long events are generated one segment at a time.
 
-A light binary from a low cutoff lasts days, longer than the signal backend projects in one piece. The
-signal adapter says so (``needs_window``), and the per-event loop then generates each segment's window of
-the event instead of the whole waveform and its tail. These tests stand a stub adapter in for the
-backend: its strain is an analytic function of GPS time over each event's span, so the segments the run
-builds can be compared with the function sample by sample. ``test_windowed_events_real_backend.py`` compares
-the real backend's windows with its whole generation.
+A light binary from a low cutoff lasts days, longer than the signal backend projects in one piece, and an event
+of hours costs less in windows. The signal adapter says when an event is generated in windows
+(``needs_window``), and the per-event loop then generates each segment's window of the event instead of the
+whole waveform and its tail. These tests stand a stub adapter in for the backend: its strain is an analytic
+function of GPS time over each event's span, so the segments the run builds can be compared with the
+function sample by sample. ``test_windowed_events_real_backend.py`` compares the real backend's windows with
+its whole generation.
 """
 
 from __future__ import annotations
