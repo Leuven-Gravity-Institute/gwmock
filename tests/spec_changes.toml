@@ -13,3 +13,15 @@
 [[change]]
 item = "setting-changed: .github/workflows/ci.yml"
 reason = "Adds a step to the test-jax job that runs the slow end-to-end tests under tests/cli and fails if fewer than 17 are collected or one is skipped. Nothing is removed. The tests themselves join the default run."
+
+[[change]]
+item = "setting-changed: .github/workflows/ci.yml"
+reason = "Adds a job that runs pyright. Nothing is removed and no existing job changes."
+
+[[change]]
+item = "setting-changed: .pre-commit-config.yaml"
+reason = "Adds a commit hook that runs pyright. pre-commit.ci skips it, because it cannot run uv; the pyright job in CI runs instead. No other hook changes."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.suiteguard.spec]"
+reason = "Adds tool.pyright to the watched settings, so that a later change to them, such as taking a file off the strict list, has to be declared. Nothing is removed."
