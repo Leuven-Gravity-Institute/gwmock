@@ -6,10 +6,12 @@ import hashlib
 import json
 import logging
 import math
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from functools import cached_property
 from itertools import accumulate, repeat
 from pathlib import Path
@@ -157,11 +159,13 @@ class PartPlan:
         first_segment: Index of the first segment the part writes.
         next_first_segment: Index of the first segment the next part writes, or the run's number of
             segments for the last part. The part writes every segment up to it.
+        split_sha256: Digest of the events of every part, in order: equal for parts of one split only.
     """
 
     events: tuple[int, ...]
     first_segment: int
     next_first_segment: int
+    split_sha256: str
 
 
 def plain_value(value: Any) -> Any:
@@ -772,6 +776,25 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             init_kwargs=dict(noise_config.arguments),
         )
         return NoiseAdapter.from_backend(backend_instance)
+
+    @property
+    def state(self) -> dict[str, Any]:
+        """The state to continue from; for a part it names the split its count of events belongs to."""
+        state = Simulator.state.__get__(self)
+        return state if self.part is None else {**state, "split_sha256": self._part_plan().split_sha256}
+
+    @state.setter
+    def state(self, state: dict[str, Any]) -> None:
+        if self.part is not None:
+            state = dict(state)
+            if state.pop("split_sha256", None) != self._part_plan().split_sha256:
+                raise ValueError(
+                    "This part was saved by a version of gwmock or gwmock-signal that divided the events among the "
+                    "parts differently, so its events are not the ones this version would continue with. Use the "
+                    "version that wrote it, or run every part of the stream again with this one, passing "
+                    "--ignore-checkpoint and --overwrite."
+                )
+        Simulator.state.__set__(self, state)
 
     @property
     def metadata(self) -> dict[str, Any]:
@@ -1541,9 +1564,10 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     def _part_plan(self) -> PartPlan:
         """The events and the first segment of this part, and the segment where the next part starts.
 
-        The events that reach the run are taken in placement order and cut into ``count`` blocks of equal
-        size, give or take one. A part therefore reaches only the segments around its own events and writes
-        no others: a part per hour of a month does not write the month's other frames full of zeros.
+        The events that reach the run are taken in placement order and cut into ``count`` blocks of equal total
+        signal length, to within the length of one signal (:meth:`_part_bounds`). A part therefore reaches only the
+        segments around its own events and writes no others: a part per hour of a month does not write the month's
+        other frames full of zeros.
 
         Part 1 starts at the run's first segment and every other part at the segment its first event
         starts in. A part ends once its events are placed and the next part has started
@@ -1567,7 +1591,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 if self._placement_key(position) < epochs[-1] + layout.duration
                 and not self._event_ended_before(self._population_events[position], layout.start_time)
             )
-        bounds = [index * len(reaching) // self.part.count for index in range(self.part.count + 1)]
+        bounds = self._part_bounds(reaching, (layout.start_time, epochs[-1] + layout.duration))
 
         def first_segment(part_index: int) -> int:
             if part_index == 1 or self._source_type == "cw":
@@ -1583,8 +1607,59 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             events=reaching[bounds[index - 1] : bounds[index]],
             first_segment=first_segment(index),
             next_first_segment=layout.count if index == self.part.count else first_segment(index + 1),
+            split_sha256=hashlib.sha256(json.dumps([bounds, reaching]).encode()).hexdigest(),
         )
         return self._part_plan_cache
+
+    def _part_bounds(self, reaching: Sequence[int], run: tuple[float, float]) -> list[int]:
+        """Where the parts begin and end in *reaching*, the events in placement order, for a *run* of that GPS span.
+
+        The time a signal takes to generate grows with its length, and lengths differ a thousandfold: from 2.5 Hz a
+        heavy binary black hole lasts minutes and a light one days. Blocks of equal event counts would give one part
+        every long signal that was under way when the run began. The bounds are therefore placed on the running
+        total of the signals' lengths (:meth:`_generated_length`), each after the event that brings it nearest to
+        its share. A part whose share falls inside one long signal can be left without events.
+
+        Where a length is unknown, or the source has none, the blocks have equal event counts.
+
+        Returns:
+            One more bound than there are parts, from 0 to the number of events, never falling.
+        """
+        count = cast(Any, self.part).count
+        equal = [index * len(reaching) // count for index in range(count + 1)]
+        if self._source_type == "cw":
+            return equal
+        lengths = [self._generated_length(position, run) for position in reaching]
+        if not lengths or None in lengths or not any(lengths):
+            return equal
+        # Exact sums: rounding would add up over many short signals, and could settle a tie differently in each part.
+        total = list(accumulate(cast(list[Fraction], lengths), initial=Fraction(0)))
+        bounds = [0]
+        for index in range(1, count):
+            share = index * total[-1]  # both sides times the number of parts
+            after = bisect_left(total, share, key=lambda length: length * count)
+            nearer_before = share - total[after - 1] * count < total[after] * count - share
+            bounds.append(after - 1 if nearer_before else after)
+        return [*bounds, len(reaching)]
+
+    def _generated_length(self, position: int, run: tuple[float, float]) -> Fraction | None:
+        """The seconds of signal a *run* of that GPS span generates for the event at *position*, ``None`` if unknown.
+
+        An event generated whole counts in full, also what lies outside the run. One generated a segment at a time
+        (:meth:`_needs_window`) counts inside the run only.
+        """
+        parameters = self._population_events[position]
+        lead = self._pre_coalescence_duration(parameters)
+        tail = self._post_coalescence_duration(parameters)
+        if parameters.get("coa_time") is None or lead is None or tail is None:
+            return None
+        coalescence = Fraction(float(parameters["coa_time"]))
+        start, end = coalescence - Fraction(float(lead)), coalescence + Fraction(float(tail))
+        first, last = map(Fraction, run)
+        # Without Earth rotation every event is generated whole, and the query would warn of the long ones.
+        if (start < first or end > last) and self.effects.earth_rotation and self._needs_window(position, parameters):
+            start, end = max(start, first), min(end, last)
+        return max(end - start, Fraction(0))
 
     def _written_epochs(self) -> list[float]:
         """The start time of every segment, added up as ``update_state`` does.
@@ -1640,6 +1715,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             "first_segment": plan.first_segment,
             "last": self.part_ends_with(segment),
             "population_sha256": self.events_digest,
+            "split_sha256": plan.split_sha256,
             "file_name": cast(SignalConfig, self.orchestration_config.signal).output.file_name,
         }
 
@@ -1862,8 +1938,15 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         """
         if self.signal_adapter is None:
             return None
+        extra: dict[str, Any] = {}
+        if self._execution_mode() == "per-event" and hasattr(self.signal_adapter, "strain_start_duration"):
+            # Where the strain starts, which for a long signal is hours after its buffer does. Claimed by the buffer,
+            # the event would cost every segment in between a frame that holds nothing of it.
+            name, extra = "strain_start_duration", {"earth_rotation": self.effects.earth_rotation}
+        else:
+            name = "pre_coalescence_duration"
         query = self._placement_query(
-            "pre_coalescence_duration", "before coalescence a waveform starts", self._pre_coalescence_query_failures
+            name, "before coalescence a waveform starts", self._pre_coalescence_query_failures
         )
         if query is None:
             return None
@@ -1874,6 +1957,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 minimum_frequency=self.minimum_frequency,
                 waveform_arguments=self._placement_waveform_arguments(),
                 waveform_options=self.waveform_options,
+                **extra,
             )
         except Exception as exc:
             _raise_placement_failure("starts", parameters, exc)
@@ -1888,7 +1972,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         ``None`` in silence is how the lower bound once shipped as a no-op.
 
         Args:
-            name: ``"pre_coalescence_duration"`` or ``"post_coalescence_duration"``.
+            name: ``"strain_start_duration"``, ``"pre_coalescence_duration"`` or ``"post_coalescence_duration"``.
             question: What the query answers, for the warning.
             reported: The reasons already warned about for this query, updated in place.
 

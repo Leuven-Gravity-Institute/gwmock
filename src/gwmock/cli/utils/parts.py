@@ -231,6 +231,12 @@ def _check_same_run(label: str, record: Mapping[str, Any], reference: tuple[str,
             f"Parts {other_label} and {label} drew different populations, so together they do not hold every event "
             "once. Run every part with the same population, seed and package versions."
         )
+    if record["population"]["part"].get("split_sha256") != other["population"]["part"].get("split_sha256"):
+        raise ValueError(
+            f"Parts {other_label} and {label} divide the events differently, so together they would hold some twice "
+            "and miss others. They were made with different versions of gwmock or gwmock-signal: run every part "
+            "with the same ones. Nothing was merged."
+        )
     if _configuration_key(record) != _configuration_key(other):
         raise ValueError(
             f"Parts {other_label} and {label} were run with different simulator arguments, orchestration settings or "

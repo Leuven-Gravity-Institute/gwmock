@@ -2452,7 +2452,7 @@ def restore_batch_state(
             raise
         except Exception as e:
             logger.error("Failed to restore batch state: %s", e)
-            raise ValueError(f"Failed to restore state for batch {batch.batch_index}") from e
+            raise ValueError(f"Failed to restore state for batch {batch.batch_index}: {e}") from e
     elif last_simulator_state is not None and _checkpoint_state_belongs_to(
         batch, last_simulator_state, last_state_batch_index
     ):
@@ -2485,7 +2485,7 @@ def restore_batch_state(
             raise
         except Exception as e:
             logger.error("Failed to restore batch state: %s", e)
-            raise ValueError(f"Failed to restore state for batch {batch.batch_index}") from e
+            raise ValueError(f"Failed to restore state for batch {batch.batch_index}: {e}") from e
     else:
         logger.debug(
             "[RESTORE] Batch %d: No pre-batch state snapshot available (fresh generation)",
