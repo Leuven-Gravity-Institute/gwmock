@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 from urllib.parse import urlparse
 
 import numpy as np
@@ -146,7 +146,7 @@ def _coerce_path(value: str | Path | None) -> Path | None:
     return Path(value)
 
 
-def _coerce_path_mapping(values: dict[str, str | Path] | None) -> dict[str, Path] | None:
+def _coerce_path_mapping(values: dict[str, str | Path] | None) -> dict[str, str | Path] | None:
     """Normalize mapping values to ``Path`` objects.
 
     Args:
@@ -160,7 +160,7 @@ def _coerce_path_mapping(values: dict[str, str | Path] | None) -> dict[str, Path
     return {key: Path(value) for key, value in values.items()}
 
 
-def _coerce_path_schedule(values: list[tuple[float, str | Path]] | None) -> list[tuple[float, Path]] | None:
+def _coerce_path_schedule(values: list[tuple[float, str | Path]] | None) -> list[tuple[float, str | Path]] | None:
     """Normalize scheduled path values to ``Path`` objects.
 
     Args:
@@ -174,7 +174,7 @@ def _coerce_path_schedule(values: list[tuple[float, str | Path]] | None) -> list
     return [(offset, Path(path)) for offset, path in values]
 
 
-def _parse_csd_file_map(csd_files: dict[str, Path] | None) -> dict[tuple[str, str], Path]:
+def _parse_csd_file_map(csd_files: dict[str, str | Path] | None) -> dict[tuple[str, str], str | Path]:
     """Convert ``DET1-DET2`` mapping keys into detector-pair tuples.
 
     Args:
@@ -186,7 +186,7 @@ def _parse_csd_file_map(csd_files: dict[str, Path] | None) -> dict[tuple[str, st
     if not csd_files:
         return {}
 
-    parsed: dict[tuple[str, str], Path] = {}
+    parsed: dict[tuple[str, str], str | Path] = {}
     for pair_key, file_path in csd_files.items():
         detectors = pair_key.split("-")
         if len(detectors) != _DETECTOR_PAIR_SIZE or not all(detectors):
@@ -206,7 +206,7 @@ def _parse_csd_file_map(csd_files: dict[str, Path] | None) -> dict[tuple[str, st
 _REMOTE_GLITCH_FILE_KEYS = ("population_file", "psd_file")
 
 
-def _is_remote_url(value: Any) -> bool:
+def _is_remote_url(value: Any) -> TypeGuard[str]:
     """Return True if ``value`` is an ``http``/``https`` URL string.
 
     Args:
@@ -303,9 +303,9 @@ def check_fill_below_cutoff(fill: Any, *, coloured: bool, correlated: bool) -> N
 def _build_components(
     *,
     psd_file: Path | None,
-    psd_schedule: list[tuple[float, Path]] | None,
-    psd_files: dict[str, Path] | None,
-    csd_files: dict[str, Path] | None,
+    psd_schedule: list[tuple[float, str | Path]] | None,
+    psd_files: dict[str, str | Path] | None,
+    csd_files: dict[str, str | Path] | None,
     low_frequency_cutoff: float,
     high_frequency_cutoff: float | None,
     fill_below_cutoff: bool,
@@ -367,7 +367,7 @@ class NoiseAdapter:
         # The injector wrapping the active stream, retained so each batch can read
         # the truth catalogue of the chunk it is about to write and stamp it with
         # that chunk's GPS epoch. None until a stream with glitches is opened.
-        self._glitch_injector: Any | None = None
+        self._glitch_injector: Any = None
         # Memoized resolved_config() payload for the active stream, so per-batch
         # metadata writes across one open_stream() reuse a single resolution
         # (and one pinned revision) instead of re-resolving every batch. Reset

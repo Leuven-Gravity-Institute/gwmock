@@ -27,7 +27,12 @@ from gwmock_signal.projection import ProjectionEffects
 
 from gwmock.cli.duty_cycle import LIGOLW_MAX_GPS, DutyCycle
 from gwmock.cli.utils.backend_resolver import instantiate_backend, resolve_backend_class, validate_backend
-from gwmock.cli.utils.config import OrchestrationConfig, check_default_noise_arguments
+from gwmock.cli.utils.config import (
+    NoiseAdapterConfig,
+    OrchestrationConfig,
+    SignalConfig,
+    check_default_noise_arguments,
+)
 from gwmock.cli.utils.config_resolution import resolve_timing
 from gwmock.cli.utils.template import expand_template_variables
 from gwmock.data.time_series.time_series import TimeSeries
@@ -998,7 +1003,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if self.duty_cycle is not None:
             # Before anything is written, so a refused batch leaves no strain behind.
             self._check_duty_cycle_outputs()
-        signal_segment = TimeSeriesMixin.simulate(self) if self.signal_adapter is not None else None
+        signal_segment: TimeSeries | None = TimeSeriesMixin.simulate(self) if self.signal_adapter is not None else None
         noise_result = self._run_noise_batch() if self.noise_adapter is not None else None
         result = AdapterOrchestrationResult(signal_segment=signal_segment, noise_result=noise_result)
         if self.duty_cycle is not None:
@@ -1711,7 +1716,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             "last": self.part_ends_with(segment),
             "population_sha256": self.events_digest,
             "split_sha256": plan.split_sha256,
-            "file_name": self.orchestration_config.signal.output.file_name,
+            "file_name": cast(SignalConfig, self.orchestration_config.signal).output.file_name,
         }
 
     @cached_property
@@ -2557,7 +2562,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         file_name = (
             self._active_noise_file_name
             if self._active_noise_file_name is not None
-            else self.orchestration_config.noise.output.file_name
+            else cast(NoiseAdapterConfig, self.orchestration_config.noise).output.file_name
         )
         output_format = self._infer_noise_output_format(file_name)
         output_paths = self._expand_noise_output_paths(file_name)
@@ -2644,7 +2649,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         self.noise_stream_committed_count = max(
             int(self.noise_stream_committed_count), int(self._noise_stream_position)
         )
-        config = self.noise_adapter.build_config(
+        config = cast(NoiseAdapter, self.noise_adapter).build_config(
             detectors=noise_detectors,
             duration=float(self.duration.value),
             sampling_frequency=float(self.sampling_frequency.value),
@@ -2841,7 +2846,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                 ) from error
             self._noise_stream_position += 1
 
-    def _open_noise_stream(self) -> Any:
+    def _open_noise_stream(self) -> Iterator[dict[str, Any]]:
         """Open the noise adapter's stream for this run's noise arguments."""
         # A noise backend counts a chunk's samples as round(duration * sampling_frequency), while the segment holds
         # `segment_sample_count` (truncated). For a duration that is not a whole number of samples (16.9 s at 64 Hz)
@@ -2851,7 +2856,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         sampling_frequency = float(self.sampling_frequency.value)
         if duration * sampling_frequency != self.segment_sample_count:
             duration = self.segment_sample_count / sampling_frequency
-        return self.noise_adapter.open_stream(
+        return cast(NoiseAdapter, self.noise_adapter).open_stream(
             chunk_duration=duration,
             # The stream advances through the gaps as well, drawing their samples and discarding
             # them, so the PSD schedule's time axis stays locked to GPS and the noise after a gap
@@ -2926,7 +2931,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if isinstance(channel_value, str):
             return [channel_value] * count
 
-        channel_names = [str(channel) for channel in list(channel_value)]
+        channel_names: list[str | None] = [str(channel) for channel in list(channel_value)]
         if len(channel_names) != count:
             raise DeterministicRefusalError("Length of channel list must match number of channels in data.")
         return channel_names

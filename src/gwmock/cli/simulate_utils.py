@@ -368,10 +368,11 @@ def _build_population_section(simulator: Simulator, batch: SimulationBatch) -> d
     """Build the population section for the metadata schema."""
     simulator_metadata = simulator.metadata
     if isinstance(simulator, AdapterOrchestrator):
-        if batch.simulator_config.population is None:
+        population_config = cast(OrchestrationConfig, batch.simulator_config).population
+        if population_config is None:
             return None
         return {
-            "backend": batch.simulator_config.population.backend,
+            "backend": population_config.backend,
             "source_type": simulator_metadata["orchestration"]["source_type"],
             "n_events": len(simulator._population_events),
             "events_sha256": simulator.events_digest,
@@ -383,7 +384,7 @@ def _build_population_section(simulator: Simulator, batch: SimulationBatch) -> d
     signal_metadata = simulator_metadata.get("signal", {}).get("arguments", {})
     source_type = signal_metadata.get("source_type")
     return {
-        "backend": resolve_class_path(batch.simulator_config.class_, batch.simulator_name),
+        "backend": resolve_class_path(cast(SimulatorConfig, batch.simulator_config).class_, batch.simulator_name),
         "source_type": source_type,
         "n_events": None,
         "parameter_names": [],
@@ -395,7 +396,7 @@ def _build_signal_section(simulator: Simulator, batch: SimulationBatch) -> dict[
     """Build the signal section for the metadata schema."""
     simulator_metadata = simulator.metadata
     if isinstance(simulator, AdapterOrchestrator):
-        if batch.simulator_config.signal is None or simulator.signal_adapter is None:
+        if cast(OrchestrationConfig, batch.simulator_config).signal is None or simulator.signal_adapter is None:
             return None
         return {
             "backend": _backend_path_from_object(simulator.signal_adapter._backend),
@@ -420,7 +421,7 @@ def _build_signal_section(simulator: Simulator, batch: SimulationBatch) -> dict[
     signal_metadata = simulator_metadata.get("signal", {}).get("arguments", {})
     detectors = signal_metadata.get("detectors", getattr(simulator, "detectors", []))
     return {
-        "backend": resolve_class_path(batch.simulator_config.class_, batch.simulator_name),
+        "backend": resolve_class_path(cast(SimulatorConfig, batch.simulator_config).class_, batch.simulator_name),
         "waveform_model": signal_metadata.get("waveform_model"),
         "detector_network": [str(detector) for detector in detectors],
         "metadata": simulator_metadata,
@@ -431,7 +432,7 @@ def _build_noise_section(simulator: Simulator, batch: SimulationBatch) -> dict[s
     """Build the noise section for the metadata schema."""
     simulator_metadata = simulator.metadata
     if isinstance(simulator, AdapterOrchestrator):
-        if batch.simulator_config.noise is None or simulator.noise_adapter is None:
+        if cast(OrchestrationConfig, batch.simulator_config).noise is None or simulator.noise_adapter is None:
             return None
         psd_value = simulator.noise_arguments.get("psd_file")
         if psd_value is None and simulator.noise_arguments.get("psd_files"):
@@ -448,7 +449,7 @@ def _build_noise_section(simulator: Simulator, batch: SimulationBatch) -> dict[s
 
     noise_metadata = simulator_metadata.get("colored_noise", {}).get("arguments", {})
     return {
-        "backend": resolve_class_path(batch.simulator_config.class_, batch.simulator_name),
+        "backend": resolve_class_path(cast(SimulatorConfig, batch.simulator_config).class_, batch.simulator_name),
         "psd": noise_metadata.get("psd_file"),
         "metadata": simulator_metadata,
     }
@@ -472,8 +473,9 @@ def _duty_cycle_output_records(
 ) -> list[_OutputArtifact]:
     """Descriptors of a batch's state-vector files and, in the batch that wrote them, the run's segment files."""
     output_records: list[_OutputArtifact] = []
+    orchestrator = cast(AdapterOrchestrator, simulator)
     if batch_data.duty_cycle_paths:
-        channels = cast(AdapterOrchestrator, simulator).duty_cycle_channels()
+        channels = orchestrator.duty_cycle_channels()
         for detector, output_path in batch_data.duty_cycle_paths.items():
             output_records.append(
                 _OutputArtifact(
@@ -482,8 +484,8 @@ def _duty_cycle_output_records(
                         "kind": "duty-cycle",
                         "path": _to_path_string(output_path, working_directory),
                         "channels": [channels[detector]],
-                        "t0": _to_plain_number(simulator.start_time),
-                        "duration": _to_plain_number(simulator.duration),
+                        "t0": _to_plain_number(orchestrator.start_time),
+                        "duration": _to_plain_number(orchestrator.duration),
                     },
                 )
             )
@@ -515,14 +517,16 @@ def _build_output_records(
     output_records: list[_OutputArtifact] = []
 
     if isinstance(batch_data, AdapterOrchestrationResult):
-        if batch.simulator_config.signal is not None and batch_data.signal_segment is not None:
+        orchestrator = cast(AdapterOrchestrator, simulator)
+        signal_config = cast(OrchestrationConfig, batch.simulator_config).signal
+        if signal_config is not None and batch_data.signal_segment is not None:
             signal_files = _resolve_output_paths(
-                file_name_template=batch.simulator_config.signal.output.file_name,
+                file_name_template=signal_config.output.file_name,
                 simulator=simulator,
-                output_directory=cast(AdapterOrchestrator, simulator).signal_output_directory(),
+                output_directory=orchestrator.signal_output_directory(),
             )
-            file_channels = cast(AdapterOrchestrator, simulator).signal_file_channels(
-                batch.simulator_config.signal.output.arguments.get("channel"), len(signal_files)
+            file_channels = orchestrator.signal_file_channels(
+                signal_config.output.arguments.get("channel"), len(signal_files)
             )
             for output_file, channels_in_file in zip(signal_files, file_channels, strict=True):
                 output_records.append(
@@ -552,8 +556,8 @@ def _build_output_records(
                             "kind": "noise",
                             "path": _to_path_string(output_path, working_directory),
                             "channels": [channel_id],
-                            "t0": _to_plain_number(simulator.start_time),
-                            "duration": _to_plain_number(simulator.duration),
+                            "t0": _to_plain_number(orchestrator.start_time),
+                            "duration": _to_plain_number(orchestrator.duration),
                         },
                     )
                 )
@@ -578,7 +582,9 @@ def _build_output_records(
             )
         return output_records
 
-    expanded_arguments = expand_template_variables(batch.simulator_config.output.arguments or {}, simulator)
+    expanded_arguments = expand_template_variables(
+        cast(SimulatorConfig, batch.simulator_config).output.arguments or {}, simulator
+    )
     channels = _flatten_to_strings(expanded_arguments.get("channel"))
     for index, output_file in enumerate(output_files):
         output_records.append(
@@ -2467,7 +2473,7 @@ def restore_batch_state(
             # not carry samples, so there is no spillover to restore there and a run resumed that
             # way still loses the tail. Stated rather than silently half-handled.
             if last_simulator_spillover is not None:
-                simulator.cached_data_chunks = last_simulator_spillover
+                cast(TimeSeriesMixin, simulator).cached_data_chunks = last_simulator_spillover
             logger.debug(
                 "[RESTORE] Batch %d: State restored successfully - new_counter=%s",
                 batch.batch_index,
@@ -2721,7 +2727,7 @@ def process_batch(
         return output_files_list
 
     # Build output configuration
-    output_config = batch.simulator_config.output
+    output_config = cast(SimulatorConfig, batch.simulator_config).output
     logger.debug(
         "[PROCESS] Batch %s: Saving data - counter=%s, file_template=%s",
         batch.batch_index,
@@ -2765,7 +2771,9 @@ def process_batch(
     return output_files_list
 
 
-def _resolve_output_paths(file_name_template: str, simulator: Simulator, output_directory: Path) -> list[Path]:
+def _resolve_output_paths(
+    file_name_template: str | list[str], simulator: Simulator, output_directory: Path
+) -> list[Path]:
     """Resolve one or more concrete output paths for a template."""
     output_files = expand_template_variables(value=file_name_template, simulator_instance=simulator)
     if isinstance(output_files, str):
@@ -3398,7 +3406,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                         """Restore simulator state to pre-batch state before retry."""
                         _simulator.state = copy.deepcopy(_pre_batch_state)
                         if _pre_batch_spillover is not None:
-                            _simulator.cached_data_chunks = copy.deepcopy(_pre_batch_spillover)
+                            cast(TimeSeriesMixin, _simulator).cached_data_chunks = copy.deepcopy(_pre_batch_spillover)
 
                     # Execute batch with retry mechanism that restores state on failure
                     retry_with_backoff(
@@ -3406,6 +3414,8 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                         max_retries=max_retries,
                         state_restore_func=restore_state_for_retry,
                     )
+                    # Bound into both are the simulator and this batch's snapshots, which hold spilled tails.
+                    del execute_batch, restore_state_for_retry
 
                     # After successful completion, save checkpoint with updated state
                     # At this point, state has been incremented by next() -> update_state()
@@ -3462,10 +3472,9 @@ def execute_plan(  # noqa: PLR0912, PLR0915
     # All batches completed successfully - clean up checkpoint files.
     # First let go of every spilled tail, so its file can be removed: on Windows a file cannot be deleted
     # while it is mapped. The last simulator, the checkpoint's copy of each tail and the last batch's
-    # retry snapshot (bound into its closures) are what still hold them.
+    # snapshots are what still hold them.
     simulator_tails.clear()
     simulator = spillover_for_batch = pre_batch_spillover = spillover_snapshot = None
-    execute_batch = restore_state_for_retry = None
     gc.collect()
     checkpoint_manager.cleanup()
     logger.info("All batches completed successfully. Checkpoint files cleaned up.")

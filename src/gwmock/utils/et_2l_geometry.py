@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pymap3d as pm
 
@@ -85,7 +87,10 @@ def add_et_2l_detectors_at_location(
 
     # === Detector E1 ===
 
-    e1_ellipsoid = [e1_latitude, e1_longitude, e1_height]
+    # PyCBC annotates neither length, and its defaults are whole numbers
+    arm_lengths: dict[str, Any] = {"xlength": et_arm_l, "ylength": et_arm_l}
+
+    e1_ellipsoid = np.array([e1_latitude, e1_longitude, e1_height])
 
     # E1 vertex location in geocentric (ECEF) coordinates
     e1 = np.array(pm.geodetic2ecef(*e1_ellipsoid, deg=False))
@@ -122,13 +127,12 @@ def add_et_2l_detectors_at_location(
         yangle=e1_arm2_angles[0],
         xaltitude=e1_arm1_angles[1],
         yaltitude=e1_arm2_angles[1],
-        xlength=et_arm_l,
-        ylength=et_arm_l,
+        **arm_lengths,
     )
 
     # === Detector E2 ===
 
-    e2_ellipsoid = [e2_latitude, e2_longitude, e2_height]
+    e2_ellipsoid = np.array([e2_latitude, e2_longitude, e2_height])
 
     # E2 vertex location in geocentric (ECEF) coordinates
     e2 = np.array(pm.geodetic2ecef(*e2_ellipsoid, deg=False))
@@ -162,8 +166,7 @@ def add_et_2l_detectors_at_location(
         yangle=e2_arm2_angles[0],
         xaltitude=e2_arm1_angles[1],
         yaltitude=e2_arm2_angles[1],
-        xlength=et_arm_l,
-        ylength=et_arm_l,
+        **arm_lengths,
     )
 
     return Detector(f"E1_{config}_" + e1_location_name), Detector(f"E2_{config}_" + e2_location_name)

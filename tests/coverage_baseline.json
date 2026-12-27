@@ -129,7 +129,7 @@
     },
     "src/gwmock/cli/simulate_utils.py": {
         "branches": 88.57,
-        "lines": 93.07
+        "lines": 93.1
     },
     "src/gwmock/cli/utils/__init__.py": {
         "branches": 100.0,
@@ -173,7 +173,7 @@
     },
     "src/gwmock/cli/utils/metadata.py": {
         "branches": 93.82,
-        "lines": 95.83
+        "lines": 95.84
     },
     "src/gwmock/cli/utils/networks.py": {
         "branches": 99.07,
@@ -200,8 +200,8 @@
         "lines": 99.59
     },
     "src/gwmock/cli/utils/streams.py": {
-        "branches": 96.46,
-        "lines": 97.75
+        "branches": 96.5,
+        "lines": 97.76
     },
     "src/gwmock/cli/utils/template.py": {
         "branches": 100.0,
@@ -249,7 +249,7 @@
     },
     "src/gwmock/data/time_series/spilled.py": {
         "branches": 83.33,
-        "lines": 92.77
+        "lines": 92.94
     },
     "src/gwmock/data/time_series/time_series.py": {
         "branches": 100.0,
@@ -277,7 +277,7 @@
     },
     "src/gwmock/monitor/resource.py": {
         "branches": 95.0,
-        "lines": 93.45
+        "lines": 93.51
     },
     "src/gwmock/noise/__init__.py": {
         "branches": 100.0,
@@ -365,7 +365,7 @@
     },
     "src/gwmock/utils/et_2l_geometry.py": {
         "branches": 33.33,
-        "lines": 20.93
+        "lines": 22.22
     },
     "src/gwmock/utils/io.py": {
         "branches": 69.44,
@@ -389,7 +389,7 @@
     },
     "src/gwmock/utils/triangular_et_geometry.py": {
         "branches": 100.0,
-        "lines": 18.75
+        "lines": 20.0
     },
     "src/gwmock/version.py": {
         "branches": 100.0,

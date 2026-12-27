@@ -584,7 +584,7 @@ def _config_command_impl(  # pylint: disable=too-many-locals,too-many-branches,t
             if isinstance(e, FileExistsError):
                 raise FileExistsError(f"File already exists: {dst_path}. Use --overwrite to overwrite.") from e
             raise
-        if installed is not None:
+        if installed is not None and data_file is not None:
             installed.commit()
             logger.info("Copied the example's data file %s to %s", data_file[0].name, data_file[1])
 

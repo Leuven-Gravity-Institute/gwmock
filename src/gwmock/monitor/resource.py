@@ -10,6 +10,7 @@ from contextlib import contextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from threading import Event, Thread
+from typing import Any
 
 import psutil
 
@@ -105,7 +106,7 @@ class ResourceMonitor:
     def _calculate_io_operations(
         self,
         parent: psutil.Process,
-        parent_start_io: psutil._common.pio | None,
+        parent_start_io: Any | None,
     ) -> dict[str, int]:
         """Calculate physical disk IO delta for the parent process only.
 

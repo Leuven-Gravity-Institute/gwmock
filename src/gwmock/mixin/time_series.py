@@ -217,7 +217,7 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
 
     def __init__(
         self,
-        start_time: int = 0,
+        start_time: float = 0,
         duration: float = 4,
         total_duration: float | str | None = None,
         sampling_frequency: float = 4096,
@@ -533,7 +533,7 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
         """
         raise NotImplementedError("Subclasses must implement the _simulate method.")
 
-    def simulate(self, *args: Any, **kwargs: Any) -> TimeSeries:
+    def simulate(self, *args: Any, **kwargs: Any) -> Any:
         """
         Simulate a segment of time series data.
 
@@ -542,7 +542,8 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
             **kwargs: Keyword arguments for the _simulate method.
 
         Returns:
-            TimeSeries: Simulated time series segment.
+            TimeSeries: Simulated time series segment. The annotation is wider, for a subclass that
+            returns more than the segment.
         """
         # First create a new segment
         segment = TimeSeries(

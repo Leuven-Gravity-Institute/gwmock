@@ -276,7 +276,7 @@ def _batch_command_impl(
     from gwmock.cli.utils.streams import load_streams, refuse_running_limits_without_effect
 
     streams = load_streams(config)
-    configs: dict[str | None, Config] = {None: load_config(config)} if streams is None else dict(streams)
+    configs: dict[str | None, Config] = {None: load_config(config)} if streams is None else {**streams}
     without_batch = [stream for stream, stream_config in configs.items() if not stream_config.batch]
     if without_batch:
         logger.error("Configuration file is missing a 'batch' section required for batch submission.")

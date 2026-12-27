@@ -48,7 +48,7 @@ class RandomManager:
         Returns:
             dict: The state of the RNG's bit generator.
         """
-        return cls._rng.bit_generator.state
+        return dict(cls._rng.bit_generator.state)
 
     @classmethod
     def set_state(cls, state: dict):
