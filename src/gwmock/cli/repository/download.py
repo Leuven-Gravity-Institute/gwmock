@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 
@@ -35,7 +35,7 @@ def download_command(
     if not deposition_id:
         deposition_id = typer.prompt("Deposition ID (e.g., 123456)")
     if not filename:
-        filename = typer.prompt("Filename to download")
+        filename = cast(str, typer.prompt("Filename to download"))
     # An explicit --output is the whole point of the option, so it cannot be the error case: the
     # branches were the wrong way round, and `--output ./data.gwf` -- the form the docstring shows
     # -- refused with "Output path must be specified" while omitting it was the only way through.

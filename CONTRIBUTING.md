@@ -72,6 +72,22 @@ submitting a merge request—this guide will help you get started.
     uv run pytest
     ```
 
+    Types are checked with [pyright](https://microsoft.github.io/pyright/), in CI for every pull
+    request and by a commit hook:
+
+    ```shell
+    uv run --isolated --frozen --python 3.13 --extra pycbc pyright
+    ```
+
+    The check needs PyCBC installed, or the types that come from it go unchecked, so this command
+    gives it an environment of its own with Python 3.13, whichever Python you use. If PyCBC does not
+    install on your machine, skip the hook with `SKIP=pyright git commit ...` and leave the check to
+    CI.
+
+    Every file must pass pyright's default mode. The files listed under `strict` in `[tool.pyright]`
+    (`pyproject.toml`) must also pass its strict mode. Add new files to that list where they can pass
+    it; taking a file off the list has to be declared (see `suiteguard (spec)` below).
+
     Mutation testing checks that the tests actually fail when the code is wrong. It mutates a copy of
     the source under `mutants/` and is much slower than the unit suite, so run it on the code you
     touched rather than the whole package:

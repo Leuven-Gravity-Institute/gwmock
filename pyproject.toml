@@ -68,7 +68,9 @@ dependencies = [
   # event longer than the projection span is generated segment by segment; below it such an event fails.
   # 0.25.1 projects tapered signals with finite arms about four times faster on a CPU, in less than half
   # the memory. The strain is the same to rounding.
-  "gwmock-signal>=0.25.1",
+  # 0.25.3 generates signals of hours in windows too when it is told the segment length. 0.25.2 projects
+  # the stretches of a signal without high-frequency content at a reduced rate.
+  "gwmock-signal>=0.25.3",
   # 0.11.0 refuses a fractional `gps_start` when the output format is `gwf`, and is the first release
   # whose noise output config admits `hdf5`. The frame filename carries the time as an integer, so
   # below this floor two runs whose start times round to the same second compose one filename and the
@@ -113,7 +115,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-sgwb = ["gwmock-signal[sgwb]>=0.25.1"]
+sgwb = ["gwmock-signal[sgwb]>=0.25.3"]
 # The batched signal path. Without this extra `SignalAdapter.simulate_segments` and
 # `execution: batched` raise, because gwmock-signal's batched entry points need JAX and ripple,
 # which the base install omits.
@@ -129,10 +131,10 @@ sgwb = ["gwmock-signal[sgwb]>=0.25.1"]
 # floor is deliberately *not* restated here as a `ripplegw` declaration: it belongs beside the
 # guard that raises on those NaNs, which lives in gwmock-signal, and stating a version in two
 # repositories is how the two drift.
-jax = ["gwmock-signal[jax]>=0.25.1"]
+jax = ["gwmock-signal[jax]>=0.25.3"]
 # The same path with an actual GPU backend. Linux x86_64 with a CUDA 12 driver only; there is no
 # macOS or Windows wheel, which is why this is separate from `jax` rather than folded into it.
-cuda = ["gwmock-signal[jax]>=0.25.1", "jax[cuda12]>=0.11.0"]
+cuda = ["gwmock-signal[jax]>=0.25.3", "jax[cuda12]>=0.11.0"]
 # The DeepExtractor glitch backend, `kind: deepextractor` under
 # `orchestration.noise.arguments.glitches`. Its waveforms are reconstructions fetched from a
 # HuggingFace dataset rather than generated, so it needs `huggingface_hub`, which the base install
@@ -156,7 +158,7 @@ hdf5 = [
   "gwmock-pop[hdf5]>=0.22.0",
 ]
 # Frame (GWF) output, `gwmock merge`, and hashing or validating frame artifacts.
-gwpy = ["gwpy>=4.0.0", "gwmock-signal[gwpy]>=0.25.1"]
+gwpy = ["gwpy>=4.0.0", "gwmock-signal[gwpy]>=0.25.3"]
 
 [dependency-groups]
 dev = [
@@ -175,6 +177,8 @@ dev = [
   "mutmut>=3.10.0",
   # Pinned to the `ruff-pre-commit` rev in `.pre-commit-config.yaml`; bump the two together.
   "ruff==0.17.8",
+  # Exact: a new release can report errors in unchanged code.
+  "pyright==1.1.414",
 ]
 docs = ["zensical>=0.1.7", "mkdocstrings-python>=2.0.12"]
 build = ["hatch>=1.18.2"]
@@ -238,7 +242,7 @@ output = "coverage.xml"
 src = ["src"]
 tests = ["tests"]
 record = "tests/spec_changes.toml"
-settings = ["tool.pytest", "tool.coverage", "tool.ruff"]
+settings = ["tool.pytest", "tool.coverage", "tool.ruff", "tool.pyright"]
 # The first three are the defaults of suiteguard; then the settings of the other linters, and the outputs
 # that the end-to-end runs must reproduce.
 files = [
@@ -273,6 +277,56 @@ pytest-args = ["-n", "4", "--dist", "worksteal"]
 # is a weakening that has to be declared. A new file needs at least `floor` per cent of each.
 baseline = "tests/coverage_baseline.json"
 floor = 95.0
+
+[tool.pyright]
+# Needs the pycbc extra installed: a type from a missing package is unknown, which hides errors.
+include = ["src/gwmock"]
+pythonVersion = "3.13"   # the oldest supported Python
+# Every file passes the default mode. These pass strict mode too; add new files here where they can pass
+# it. Most of the others use packages without type stubs, or check their callers' input at run time, which
+# strict mode reports as unnecessary.
+strict = [
+  "src/gwmock/__init__.py",
+  "src/gwmock/__main__.py",
+  "src/gwmock/_optional.py",
+  "src/gwmock/cli/__init__.py",
+  "src/gwmock/cli/find_glitch.py",
+  "src/gwmock/cli/find_signal.py",
+  "src/gwmock/cli/main.py",
+  "src/gwmock/cli/reindex.py",
+  "src/gwmock/cli/repository/__init__.py",
+  "src/gwmock/cli/repository/create.py",
+  "src/gwmock/cli/repository/delete.py",
+  "src/gwmock/cli/repository/download.py",
+  "src/gwmock/cli/repository/list_depositions.py",
+  "src/gwmock/cli/repository/main.py",
+  "src/gwmock/cli/repository/metadata/__init__.py",
+  "src/gwmock/cli/repository/metadata/main.py",
+  "src/gwmock/cli/repository/metadata/update.py",
+  "src/gwmock/cli/repository/publish.py",
+  "src/gwmock/cli/repository/upload.py",
+  "src/gwmock/cli/repository/utils.py",
+  "src/gwmock/cli/repository/verify.py",
+  "src/gwmock/cli/run.py",
+  "src/gwmock/cli/utils/segment_layout.py",
+  "src/gwmock/data/__init__.py",
+  "src/gwmock/data/serialize/__init__.py",
+  "src/gwmock/data/serialize/serializable.py",
+  "src/gwmock/data/time_series/__init__.py",
+  "src/gwmock/mixin/__init__.py",
+  "src/gwmock/monitor/__init__.py",
+  "src/gwmock/noise/__init__.py",
+  "src/gwmock/population/__init__.py",
+  "src/gwmock/repository/__init__.py",
+  "src/gwmock/signal/__init__.py",
+  "src/gwmock/signal/population_columns.py",
+  "src/gwmock/simulator/__init__.py",
+  "src/gwmock/utils/datetime_parser.py",
+  "src/gwmock/utils/download.py",
+  "src/gwmock/utils/errors.py",
+  "src/gwmock/utils/retry.py",
+  "src/gwmock/version.py",
+]
 
 [tool.pytest.ini_options]
 addopts = [

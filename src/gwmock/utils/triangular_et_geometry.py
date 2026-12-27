@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pymap3d as pm
 
@@ -61,7 +63,10 @@ def add_et_triangular_detector_at_location(  # pylint: disable=too-many-locals,d
         A tuple of three Detector objects for E1, E2 and E3.
     """
 
-    e1_ellipsoid = [e1_latitude, e1_longitude, e1_height]
+    # PyCBC annotates neither length, and its defaults are whole numbers
+    arm_lengths: dict[str, Any] = {"xlength": et_arm_l, "ylength": et_arm_l}
+
+    e1_ellipsoid = np.array([e1_latitude, e1_longitude, e1_height])
 
     # E1 vertex location in geocentric (ECEF) coordinates
     e1 = np.array(pm.geodetic2ecef(*e1_ellipsoid, deg=False))
@@ -135,8 +140,7 @@ def add_et_triangular_detector_at_location(  # pylint: disable=too-many-locals,d
         yangle=e1_arm2_angles[0],
         xaltitude=e1_arm1_angles[1],
         yaltitude=e1_arm2_angles[1],
-        xlength=et_arm_l,
-        ylength=et_arm_l,
+        **arm_lengths,
     )
     add_detector_on_earth(  # pylint: disable=duplicate-code
         name="E2_60deg_" + location_name,
@@ -147,8 +151,7 @@ def add_et_triangular_detector_at_location(  # pylint: disable=too-many-locals,d
         yangle=e2_arm2_angles[0],
         xaltitude=e2_arm1_angles[1],
         yaltitude=e2_arm2_angles[1],
-        xlength=et_arm_l,
-        ylength=et_arm_l,
+        **arm_lengths,
     )
     add_detector_on_earth(
         name="E3_60deg_" + location_name,
@@ -159,8 +162,7 @@ def add_et_triangular_detector_at_location(  # pylint: disable=too-many-locals,d
         yangle=e3_arm2_angles[0],
         xaltitude=e3_arm1_angles[1],
         yaltitude=e3_arm2_angles[1],
-        xlength=et_arm_l,
-        ylength=et_arm_l,
+        **arm_lengths,
     )
 
     return (

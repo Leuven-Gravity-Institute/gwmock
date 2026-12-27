@@ -28,7 +28,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import typer
 import yaml
@@ -45,7 +45,7 @@ from gwmock.cli.utils.streams import (
 from gwmock.utils.errors import DeterministicRefusalError
 
 if TYPE_CHECKING:
-    from gwmock.cli.utils.config import Config
+    from gwmock.cli.utils.config import Config, NoiseAdapterConfig
 
 logger = logging.getLogger("gwmock")
 
@@ -387,7 +387,7 @@ class Pipeline:
 
     def _check_low_band(self, network: str) -> None:
         """Refuse noise that leaves an empty band below its cutoff unless the configuration says that it may."""
-        noise = self.streams[f"{network}-{NOISE}"].orchestration.noise
+        noise = cast("NoiseAdapterConfig", self.streams[f"{network}-{NOISE}"].orchestration.noise)
         arguments = {key.replace("-", "_"): value for key, value in noise.arguments.items()}
         has_psd = any(arguments.get(key) for key in ("psd_file", "psd_schedule", "psd_files", "csd_files"))
         if noise.backend is not None or not has_psd or "fill_below_cutoff" in arguments:

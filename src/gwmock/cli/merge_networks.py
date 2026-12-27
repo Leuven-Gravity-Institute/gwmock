@@ -14,12 +14,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import typer
 
 if TYPE_CHECKING:
-    from gwmock.cli.utils.config import Config
+    from gwmock.cli.utils.config import Config, NoiseAdapterConfig
     from gwmock.cli.utils.networks import NetworkStrain
     from gwmock.cli.utils.parts import SplitStream
 
@@ -171,7 +171,7 @@ def _merge_network(
         typer.echo(f"{stream}: the parts are added up.")
     # The noise's own seed: it is withheld in a blind release, and merging again gives the same strain.
     noise = streams.get(f"{name}-{NOISE}")
-    seed = None if noise is None else noise.orchestration.noise.arguments["seed"]
+    seed = None if noise is None else cast("NoiseAdapterConfig", noise.orchestration.noise).arguments["seed"]
     for target, frame in targets.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         channel = _rendered(strain, frame)[1]
@@ -625,7 +625,7 @@ def _is_merged(whole: Path, sources: list[tuple[Path, Path]]) -> bool:
     record = whole.with_suffix(".metadata.yaml")
     if not (whole.is_file() and record.is_file()):
         return False
-    recorded = [
+    recorded: list[Any] = [
         (source.get("file_hashes") or {}).get(whole.name)
         for source in (yaml.safe_load(record.read_text(encoding="utf-8")).get("source_files") or {}).values()
     ]

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from gwmock_pop import GWPopSimulator
 
+if TYPE_CHECKING:
+    from gwmock_pop.protocols.simulator import PopulationArray
 
-def _materialise_on_host(values: Sequence[Any]) -> tuple[Any, ...]:
+
+def _materialise_on_host(values: Sequence[Any] | PopulationArray) -> Sequence[Any] | np.ndarray:
     """Return *values* as a tuple of plain Python scalars, transferred in one go.
 
     ``gwmock-pop`` hands back **JAX device arrays**, and iterating one -- which a bare
@@ -36,7 +39,7 @@ def _materialise_on_host(values: Sequence[Any]) -> tuple[Any, ...]:
         values: One parameter's values, as the backend produced them.
 
     Returns:
-        The values as a tuple.
+        The values as a tuple, or as an array where they are not one-dimensional.
     """
     try:
         materialised = np.asarray(values)
@@ -56,7 +59,7 @@ class PopulationAdapter:
 
     def __init__(
         self,
-        population_mapping: Mapping[str, Sequence[Any]],
+        population_mapping: Mapping[str, Sequence[Any] | PopulationArray],
         *,
         source_type: str,
         parameter_names: Sequence[str] | None = None,
@@ -69,14 +72,16 @@ class PopulationAdapter:
             source_type: Non-empty population routing key supplied by ``gwmock-pop``.
             parameter_names: Optional ordered parameter names. If omitted, the mapping order is used.
         """
-        self._population_mapping = {name: _materialise_on_host(values) for name, values in population_mapping.items()}
+        materialised = {name: _materialise_on_host(values) for name, values in population_mapping.items()}
         self._source_type = self._validate_source_type(source_type)
-        self._parameter_names = tuple(parameter_names or self._population_mapping.keys())
+        self._parameter_names = tuple(parameter_names or materialised.keys())
         self._metadata = dict(metadata or {})
         self._sample_count = self._validate_population_mapping(
-            population_mapping=self._population_mapping,
+            population_mapping=materialised,
             parameter_names=self._parameter_names,
         )
+        # The validation refuses every array that `_materialise_on_host` returns as one.
+        self._population_mapping = cast(dict[str, Sequence[Any]], materialised)
 
     @classmethod
     def from_backend(
@@ -238,7 +243,7 @@ class PopulationAdapter:
     def _validate_population_mapping(
         cls,
         *,
-        population_mapping: Mapping[str, Sequence[Any]],
+        population_mapping: Mapping[str, Sequence[Any] | np.ndarray],
         parameter_names: Sequence[str],
     ) -> int:
         """Validate the population mapping.
@@ -269,7 +274,7 @@ class PopulationAdapter:
     def _validate_parameter_values(
         *,
         parameter_name: str,
-        values: Sequence[Any],
+        values: Sequence[Any] | np.ndarray,
         expected_length: int | None,
     ) -> int:
         """Validate the parameter values.
