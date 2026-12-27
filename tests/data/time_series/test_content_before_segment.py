@@ -261,7 +261,7 @@ class TestTheWarning:
         def unavailable(*args, earth_rotation=None, **kwargs):
             leads.append(real_query(*args, **kwargs))
 
-        # Placement asks where the strain starts, and the adapter falls back on where the buffer starts.
+        # Placement asks where the strain starts; a backend that cannot say is asked where its buffer starts.
         orchestrator.signal_adapter.strain_start_duration = unavailable
         orchestrator.signal_adapter.pre_coalescence_duration = unavailable
 
