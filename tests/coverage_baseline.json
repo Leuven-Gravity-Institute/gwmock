@@ -333,7 +333,7 @@
     },
     "src/gwmock/simulator/base.py": {
         "branches": 91.66,
-        "lines": 96.49
+        "lines": 96.55
     },
     "src/gwmock/simulator/seeds.py": {
         "branches": 83.33,
@@ -398,6 +398,10 @@
     "src/gwmock/utils/triangular_et_geometry.py": {
         "branches": 100.0,
         "lines": 20.0
+    },
+    "src/gwmock/utils/yaml_types.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/version.py": {
         "branches": 100.0,
