@@ -36,7 +36,7 @@ def _unread(src: Path) -> list[str]:
 
 
 def test_import_linter_reads_each_module_under_src():
-    """No module is in a folder without ``__init__.py``, compiled, a package named as a module next to it, or beside gwmock."""
+    """Neither a folder without ``__init__.py``, nor a compiled module, nor a name used twice hides a module from it."""
     assert _unread(SRC) == []
 
 
@@ -65,6 +65,7 @@ def test_modules_that_import_linter_does_not_read_are_found(tmp_path):
         "gwmock/seen/__init__.py",
         "gwmock/seen/module.py",
         "gwmock/twin.py",
+        "gwmock/twin/module.py",
         "gwmock.egg-info/PKG-INFO",
     ]
     (tmp_path / "elsewhere").mkdir()
