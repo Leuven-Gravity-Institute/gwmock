@@ -894,12 +894,13 @@ class SignalAdapter:
         minimum_frequency: float,
         waveform_arguments: Mapping[str, Any] | None = None,
         waveform_options: Mapping[str, Any] | None = None,
+        window_duration: float | None = None,
     ) -> bool:
-        """Return whether this event is too long to generate whole, so it is generated one segment at a time.
+        """Return whether this event is generated one segment at a time (``window`` on :meth:`simulate`), not whole.
 
-        A light binary from a low cutoff lasts days, longer than the backend projects in one piece; such an
-        event is simulated window by window (``window`` on :meth:`simulate`). False for a backend without
-        the query, which generates every event whole.
+        A light binary from a low cutoff lasts days, longer than the backend projects in one piece. Told how long
+        the windows are, a backend can also choose them for a shorter event, where they cost less. False for a
+        backend without the query, which generates every event whole.
 
         Args:
             parameters: Per-event source parameters, as :meth:`simulate` takes them.
@@ -907,6 +908,8 @@ class SignalAdapter:
             minimum_frequency: Low-frequency cutoff in Hz.
             waveform_arguments: Fixed waveform parameters, as :meth:`simulate` takes them.
             waveform_options: Extra waveform options, as :meth:`simulate` takes them.
+            window_duration: Seconds of each window, passed to a backend whose query names it. ``None`` asks only
+                whether the event is too long to generate whole.
 
         Returns:
             Whether the event is generated in windows.
@@ -917,13 +920,16 @@ class SignalAdapter:
         backend_parameters = self._backend_parameters(
             parameters, waveform_arguments, waveform_options, minimum_frequency
         )
+        told = {}
+        if window_duration is not None and self._backend_names("window_duration", method="needs_window"):
+            told["window_duration"] = window_duration
         try:
-            return bool(query(backend_parameters, sampling_frequency, minimum_frequency))
+            return bool(query(backend_parameters, sampling_frequency, minimum_frequency, **told))
         except ValueError as exc:
             filtered = self._without_unsupported(exc, backend_parameters, waveform_arguments, minimum_frequency)
             if filtered is None:
                 raise
-            return bool(query(filtered, sampling_frequency, minimum_frequency))
+            return bool(query(filtered, sampling_frequency, minimum_frequency, **told))
 
     def post_coalescence_duration(
         self,
@@ -1176,10 +1182,10 @@ class SignalAdapter:
         """
         return self._backend_names("output_grid")
 
-    def _backend_names(self, name: str) -> bool:
-        """Return whether the backend's ``simulate`` names a keyword parameter *name* (see :meth:`places_on_grid`)."""
+    def _backend_names(self, name: str, *, method: str = "simulate") -> bool:
+        """Return whether the backend's *method* names a keyword parameter *name* (see :meth:`places_on_grid`)."""
         try:
-            parameter = inspect.signature(self._backend.simulate).parameters.get(name)
+            parameter = inspect.signature(getattr(self._backend, method)).parameters.get(name)
         except (AttributeError, TypeError, ValueError):
             return False
         return parameter is not None and parameter.kind in (

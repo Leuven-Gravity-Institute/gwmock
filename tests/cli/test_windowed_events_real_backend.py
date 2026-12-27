@@ -38,7 +38,14 @@ _EVENT = {
 }
 
 
-def _orchestrator(working_directory: Path, segment_duration: float, *, windowed: bool):
+def _orchestrator(
+    working_directory: Path,
+    segment_duration: float,
+    *,
+    windowed: bool,
+    minimum_frequency: float = 10,
+    total_duration: float = _TOTAL_DURATION,
+):
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 
     working_directory.mkdir(parents=True)
@@ -50,7 +57,7 @@ def _orchestrator(working_directory: Path, segment_duration: float, *, windowed:
                 "simulator-arguments": {
                     "sampling-frequency": _SAMPLING_FREQUENCY,
                     "duration": segment_duration,
-                    "total-duration": _TOTAL_DURATION,
+                    "total-duration": total_duration,
                     "start-time": _START,
                     "seed": 20261219,
                 },
@@ -68,7 +75,7 @@ def _orchestrator(working_directory: Path, segment_duration: float, *, windowed:
                 "signal": {
                     "source-type": "bbh",
                     "waveform-model": "IMRPhenomXPHM",
-                    "minimum-frequency": 10,
+                    "minimum-frequency": minimum_frequency,
                     # A window is the model the whole buffer is only with multibanding off; the whole run uses
                     # the same arguments, so both generate one model.
                     "waveform-options": {"PhenomXPHMThresholdMband": 0, "PhenomXHMThresholdMband": 0},
@@ -92,7 +99,7 @@ def _orchestrator(working_directory: Path, segment_duration: float, *, windowed:
         assert not adapter.needs_window(
             _EVENT,
             sampling_frequency=_SAMPLING_FREQUENCY,
-            minimum_frequency=10.0,
+            minimum_frequency=minimum_frequency,
             waveform_options=orchestrator.waveform_options,
         ), "the event must be short enough to generate whole"
     return orchestrator
@@ -128,3 +135,18 @@ def test_windowed_generation_matches_whole_generation_with_the_lal_backend(tmp_p
     # Measured 1.3e-6: two segmentations share the window projection and differ only in where the windows
     # fall, so they agree more closely with each other than either does with whole generation.
     assert error(windowed_8, windowed) < _SEGMENTATION_TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize(("segment_duration", "expected"), [(2048.0, True), (16.0, False)])
+def test_a_signal_of_two_hours_is_windowed_only_for_long_segments(tmp_path, segment_duration, expected):
+    # From 2.5 Hz the event's buffer is 8192 s, which the backend can also generate whole: ``windowed=False``
+    # checks that it does not ask for windows when it is not told the segment duration.
+    orchestrator = _orchestrator(
+        tmp_path / "run",
+        segment_duration,
+        windowed=False,
+        minimum_frequency=2.5,
+        total_duration=segment_duration,
+    )
+    assert orchestrator._needs_window(0, _EVENT) is expected

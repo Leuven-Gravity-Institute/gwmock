@@ -1260,7 +1260,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             if not self._event_starts_before_segment_end(parameters):
                 break
             if self._needs_window(event_id, parameters):
-                # Too long to generate whole: this segment's window now, and every later segment it reaches
+                # Generated in windows: this segment's now, and every later segment it reaches
                 # its own, from `windowed_event_ids` above.
                 strain = self._windowed_chunk(event_id, parameters, grid)
                 self._batch_injections.append({"event_id": event_id, "parameters": dict(parameters)})
@@ -1294,10 +1294,13 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
     def _needs_window(self, event_id: int, parameters: Mapping[str, Any]) -> bool:
         """Return whether the signal adapter generates this event one segment at a time (see ``windowed_event_ids``).
 
+        The adapter is told how long a segment is, so it can also choose windows for an event of hours, which it could
+        generate whole at a higher cost.
+
         Without Earth rotation an event is always generated whole: the antenna pattern is fixed, so a buffer of
-        any length is projected in one call, and a window is projected with Earth rotation only. An event the
-        adapter would window, or raises about, is then reported (:meth:`_warn_whole_long_event`), since its whole
-        buffer may be too large to generate.
+        any length is projected in one call, and a window is projected with Earth rotation only. The adapter is then
+        asked only whether the event is too long to generate whole. One it would window, or raises about, is reported
+        (:meth:`_warn_whole_long_event`), since its whole buffer may be too large to generate.
 
         Raises:
             DeterministicRefusalError: If the adapter refuses the event: one too long to generate whole, of a
@@ -1314,6 +1317,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
                     minimum_frequency=self.minimum_frequency,
                     waveform_arguments=self._placement_waveform_arguments(),
                     waveform_options=self.waveform_options,
+                    window_duration=float(self.duration.value) if self.effects.earth_rotation else None,
                 )
             )
         except Exception as exc:
@@ -1388,7 +1392,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return tail is None or float(parameters["coa_time"]) + float(tail) >= end_time_value
 
     def _windowed_chunk(self, event_id: int, parameters: Mapping[str, Any], grid: SamplingGrid) -> TimeSeries:
-        """Generate the current segment's window of an event too long to generate whole.
+        """Generate the current segment's window of an event that is generated in windows.
 
         The chunk covers the segment exactly, on its lattice, so it is added by whole samples and carries
         no tail. In a run with segment gaps, the part of such an event inside a gap is never generated.

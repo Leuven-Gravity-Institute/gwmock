@@ -1036,6 +1036,35 @@ class TestWindows:
         assert not adapter.needs_window({"coa_time": 50.0}, sampling_frequency=64.0, minimum_frequency=2.5)
         assert backend.asked[0][1:] == (64.0, 2.5)
 
+    def test_a_backend_that_names_the_window_duration_is_told_it(self):
+        class ToldBackend(self._WindowedBackend):
+            told: list[float | None]
+
+            def needs_window(self, params, sampling_frequency, minimum_frequency, *, window_duration=None):
+                self.told = [*getattr(self, "told", []), window_duration]
+                if "redshift" in params:
+                    raise ValueError("Unsupported LAL waveform parameters: redshift")
+                return window_duration is not None and window_duration >= 256.0
+
+        backend = ToldBackend()
+        adapter = self._adapter(backend)
+        asked = {"sampling_frequency": 64.0, "minimum_frequency": 2.5}
+        assert adapter.needs_window({"coa_time": 50.0}, **asked, window_duration=256.0)
+        assert not adapter.needs_window({"coa_time": 50.0}, **asked, window_duration=16.0)
+        assert not adapter.needs_window({"coa_time": 50.0}, **asked)
+        assert backend.told == [256.0, 16.0, None]
+        # Also when it is asked again, without a population column it refuses.
+        assert adapter.needs_window({"coa_time": 50.0, "redshift": 0.1}, **asked, window_duration=512.0)
+        assert backend.told[3:] == [512.0, 512.0]
+
+    def test_a_backend_that_does_not_name_the_window_duration_is_asked_without_it(self):
+        backend = self._WindowedBackend()
+        adapter = self._adapter(backend)
+        assert adapter.needs_window(
+            {"coa_time": 200.0}, sampling_frequency=64.0, minimum_frequency=2.5, window_duration=2048.0
+        )
+        assert backend.asked == [({"coa_time": 200.0}, 64.0, 2.5)]
+
     def test_a_backend_without_the_query_never_windows(self):
         adapter = self._adapter(FakeBackend(waveform_model="IMRPhenomXPHM"))
         assert not adapter.needs_window({"coa_time": 200.0}, sampling_frequency=64.0, minimum_frequency=2.5)
