@@ -13,8 +13,12 @@ import yaml
 from gwmock import __version__
 from gwmock.simulator.state import StateAttribute
 from gwmock.utils.io import get_file_name_from_template
+from gwmock.utils.yaml_types import register_yaml_types
 
 logger = logging.getLogger("gwmock")
+
+# A state can hold quantities and arrays, which `save_state` and `load_state` pass through yaml.
+register_yaml_types()
 
 
 class Simulator(ABC):

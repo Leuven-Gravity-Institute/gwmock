@@ -11,15 +11,15 @@ import numpy as np
 from astropy.units.quantity import Quantity
 
 from gwmock._optional import require
-from gwmock.cli.utils.config_resolution import parse_seconds
-from gwmock.cli.utils.segment_layout import SegmentLayout, resolve_segment_count
-from gwmock.cli.utils.template import expand_template_variables
 from gwmock.data.time_series.inject import measure_content_before
 from gwmock.data.time_series.spilled import SpilledTimeSeries
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.data.time_series.time_series_list import TimeSeriesList
 from gwmock.simulator.state import StateAttribute
+from gwmock.utils.datetime_parser import parse_seconds
 from gwmock.utils.errors import DeterministicRefusalError
+from gwmock.utils.segment_layout import SegmentLayout, resolve_segment_count
+from gwmock.utils.template import expand_template_variables
 
 if TYPE_CHECKING:
     from gwmock_data import TimeSeries as ChannelSeries
@@ -352,8 +352,8 @@ class TimeSeriesMixin:  # pylint: disable=too-few-public-methods,too-many-instan
 
         An **unbounded** run (``max_samples`` infinite, which the orchestrator never produces --
         it always resolves a finite batch count) reports a count of 1. The stride arithmetic --
-        :meth:`~gwmock.cli.utils.segment_layout.SegmentLayout.epoch` and
-        :meth:`~gwmock.cli.utils.segment_layout.SegmentLayout.gap_before` -- does not depend on the
+        :meth:`~gwmock.utils.segment_layout.SegmentLayout.epoch` and
+        :meth:`~gwmock.utils.segment_layout.SegmentLayout.gap_before` -- does not depend on the
         count and stays correct; the predicates that *do* bound themselves by the run then answer
         "outside the run" for anything past the first segment, which errs towards claiming a signal
         rather than excluding one, and that is the safe direction.

@@ -543,9 +543,9 @@ def _values_by_segment(config: Config) -> Iterator[dict[str, str]]:
     """The text of every timing variable in each segment, from the class that gives a run its own."""
     from astropy.units import Quantity  # noqa: PLC0415
 
-    from gwmock.cli.utils.template import expand_template_variables  # noqa: PLC0415
     from gwmock.mixin.time_series import TimeSeriesMixin  # noqa: PLC0415
     from gwmock.simulator.base import Simulator  # noqa: PLC0415
+    from gwmock.utils.template import expand_template_variables  # noqa: PLC0415
 
     class Timing(TimeSeriesMixin, Simulator):
         """The timing of a run, without what it generates."""

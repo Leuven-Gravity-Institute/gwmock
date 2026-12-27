@@ -19,7 +19,7 @@ from gwmock.cli.simulate import _simulate_impl
 from gwmock.cli.utils import streams as streams_module
 from gwmock.cli.utils.networks import network_strain
 from gwmock.cli.utils.streams import load_network_strain, load_streams, segment_starts
-from gwmock.cli.utils.template import expand_template_variables
+from gwmock.utils.template import expand_template_variables
 
 pytestmark = pytest.mark.requires_gwpy
 

@@ -205,7 +205,7 @@
     },
     "src/gwmock/cli/utils/template.py": {
         "branches": 100.0,
-        "lines": 81.25
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/truth_index.py": {
         "branches": 100.0,
@@ -333,7 +333,7 @@
     },
     "src/gwmock/simulator/base.py": {
         "branches": 91.66,
-        "lines": 96.49
+        "lines": 96.55
     },
     "src/gwmock/simulator/seeds.py": {
         "branches": 83.33,
@@ -387,9 +387,21 @@
         "branches": 75.0,
         "lines": 96.29
     },
+    "src/gwmock/utils/segment_layout.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/utils/template.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
     "src/gwmock/utils/triangular_et_geometry.py": {
         "branches": 100.0,
         "lines": 20.0
+    },
+    "src/gwmock/utils/yaml_types.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/version.py": {
         "branches": 100.0,
