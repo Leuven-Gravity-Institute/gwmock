@@ -8,9 +8,16 @@ from __future__ import annotations
 import logging
 import re
 
+from gwmock.utils.errors import UnknownTemplateVariableError
 from gwmock.utils.template import _expand_string_template, _value_to_string_list, expand_template_variables
 
-__all__ = ["TemplateValidator", "_expand_string_template", "_value_to_string_list", "expand_template_variables"]
+__all__ = [
+    "TemplateValidator",
+    "UnknownTemplateVariableError",
+    "_expand_string_template",
+    "_value_to_string_list",
+    "expand_template_variables",
+]
 
 logger = logging.getLogger("gwmock")
 

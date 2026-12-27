@@ -13,6 +13,9 @@ import pytest
         ("segment_layout", "segment_layout", "SegmentLayout"),
         ("segment_layout", "segment_layout", "resolve_segment_count"),
         ("template", "template", "expand_template_variables"),
+        ("template", "template", "_expand_string_template"),
+        ("template", "template", "_value_to_string_list"),
+        ("template", "errors", "UnknownTemplateVariableError"),
         ("config_resolution", "datetime_parser", "parse_seconds"),
     ],
 )
