@@ -258,9 +258,11 @@ class TestTheWarning:
         real_query = orchestrator.signal_adapter.pre_coalescence_duration
         leads = []
 
-        def unavailable(*args, **kwargs):
+        def unavailable(*args, earth_rotation=None, **kwargs):
             leads.append(real_query(*args, **kwargs))
 
+        # Placement asks where the strain starts, and the adapter falls back on where the buffer starts.
+        orchestrator.signal_adapter.strain_start_duration = unavailable
         orchestrator.signal_adapter.pre_coalescence_duration = unavailable
 
         with caplog.at_level(logging.WARNING, logger="gwmock"):
