@@ -99,9 +99,9 @@ def test_only_the_seed_is_missing_for_a_sealed_run_on_htcondor(tmp_path, monkeyp
     assert len(files) == 1 + 12 + 2 + 1
     for name, found in memory.items():
         source = name.rpartition("-")[2]
-        assert found == [{"bns": "64GB", "bbh": "64GB", "nsbh": "16GB"}.get(source, "8GB")], name
+        assert found == [{"bns": "12GB", "bbh": "12GB", "nsbh": "16GB"}.get(source, "8GB")], name
     graph = (tmp_path / "pipeline/dry-run/pipeline.dag").read_text()
-    assert len(re.findall("^JOB ", graph, re.M)) == 1 + 2 * (400 + 400 + 100 + 3) + 2 * 50 + 1
+    assert len(re.findall("^JOB ", graph, re.M)) == 1 + 2 * (200 + 200 + 100 + 3) + 2 * 50 + 1
     assert re.findall(r"^MAXJOBS \S+ (\d+)$", graph, re.M) == ["50"] * 6
 
 
@@ -111,8 +111,8 @@ def test_the_lines_marked_slurm_are_a_whole_configuration(tmp_path, monkeypatch)
     for name, text in files.items():
         assert "request_" not in text, name
         assert "#SBATCH --time=72:00:00\n" in text, name
-    assert "#SBATCH --mem=64GB\n" in files["generate-2l-bns"]
-    assert "#SBATCH --array=1-400%50\n" in files["generate-2l-bns"]
+    assert "#SBATCH --mem=12GB\n" in files["generate-2l-bns"]
+    assert "#SBATCH --array=1-200%50\n" in files["generate-2l-bns"]
 
 
 def test_the_public_seed_of_the_example_is_refused(tmp_path, monkeypatch):

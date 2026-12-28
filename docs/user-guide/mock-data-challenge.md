@@ -15,7 +15,7 @@ one month of data for the Einstein Telescope, for a 10 km triangle and for two
 | [5. Release](#5-release)                                     | publish `release/`                   |
 
 Run every command from one working directory, on a file system that all the jobs
-can reach. It needs about 16 TB for the month: see [Disk space](#disk-space).
+can reach. It needs about 25 TB for the month: see [Disk space](#disk-space).
 
 ## 1. Prepare the configuration
 
@@ -128,14 +128,16 @@ the `batch` section at the top and in those of `bns`, `bbh` and `nsbh`. Set your
 account, and leave the quotes around the time: YAML reads `72:00:00` as a
 number.
 
-| Jobs                         | For each network                | Memory of a job |
-| ---------------------------- | ------------------------------- | --------------- |
-| `bns`                        | 400 parts, at most 50 at once   | 64 GB           |
-| `bbh`                        | 400 parts, at most 50 at once   | 64 GB           |
-| `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           |
-| noise, glitches and bursts   | one job each                    | 8 GB            |
-| merging                      | 50 tasks                        | 8 GB            |
-| sampling the events, sealing | one job each for the whole file | 8 GB            |
+| Jobs                         | For each network                | Memory of a job | Time of a job |
+| ---------------------------- | ------------------------------- | --------------- | ------------- |
+| `bns`                        | 200 parts, at most 50 at once   | 12 GB           | about 6 hours |
+| `bbh`                        | 200 parts, at most 50 at once   | 12 GB           | about a day   |
+| `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           | about an hour |
+| noise, glitches and bursts   | one job each                    | 8 GB            |               |
+| merging                      | 50 tasks                        | 8 GB            |               |
+| sampling the events, sealing | one job each for the whole file | 8 GB            |               |
+
+The times are for one core of an AMD EPYC 7401P, a processor of 2017.
 
 The jobs use the gwmock you submit with, so its environment must be in a
 directory the compute nodes can read. If your cluster needs more set-up, such as
@@ -146,10 +148,12 @@ You may want to change:
 
 - **`max-running`**, the number of parts of one stream that run at once. A
   higher number finishes sooner, but each running `bns` or `bbh` part can keep
-  36 GB on disk until it ends. It can change between two submissions.
+  tens of gigabytes on disk until it ends. It can change between two
+  submissions.
 - **`n-chunks`**, the number of parts. More parts are shorter, for a cluster
-  with a short time limit. Settle it before you submit: it cannot change once a
-  stream has begun.
+  with a short time limit, but they take more disk space: every part writes all
+  the frames its signals reach. Settle it before you submit: it cannot change
+  once a stream has begun.
 - **Memory.** If a job is stopped for using too much, raise the request of its
   source and submit again.
 
@@ -158,14 +162,14 @@ frequency or a signal, time one part first, in a directory of its own, and
 delete it afterwards:
 
 ```bash
-gwmock simulate mdc.yaml --stream triangle-bns --part 200/400 \
+gwmock simulate mdc.yaml --stream triangle-bns --part 100/200 \
     --output-dir trial/output --metadata-dir trial/metadata
 ```
 
-`trial/metadata/parts/0200-of-0400/resource_usage_summary.json` then holds the
+`trial/metadata/parts/0100-of-0200/resource_usage_summary.json` then holds the
 wall time and the peak memory.
 
-The parts share a source's _events_: part 3 of 400 generates the third block of
+The parts share a source's _events_: part 3 of 200 generates the third block of
 consecutive events, over all the frames they reach. Noise and glitches cannot be
 split, because the noise continues from one frame to the next. See
 [Split a signal stream into parts](cluster.md#split-a-signal-stream-into-parts).
@@ -231,12 +235,18 @@ for the details.
 A frame of 2048 s at 8192 Hz takes up to 0.13 GB for each detector. The example
 has 1300 frames, five detectors and six streams, so allow:
 
-| Data                                   | Up to                                       |
-| -------------------------------------- | ------------------------------------------- |
-| All twelve streams                     | 5.2 TB                                      |
-| Parts of the split streams             | 2.6 TB and about one signal length per part |
-| Checkpoints, with 50 parts of a stream | 6 TB while the jobs run                     |
-| Combined strain                        | 0.9 TB                                      |
-| Sealed release                         | 0.9 TB, or none where links to files work   |
+| Data                                   | Up to                                     |
+| -------------------------------------- | ----------------------------------------- |
+| Parts of the split streams             | 18 TB, of which `bbh` 15 TB               |
+| Checkpoints, with 50 parts of a stream | 6 TB, only while the parts run            |
+| All twelve streams                     | 5.2 TB                                    |
+| Combined strain                        | 0.9 TB                                    |
+| Sealed release                         | 0.9 TB, or none where links to files work |
+
+The `bbh` parts are the largest because the lightest primordial black holes are
+in band for days, so neighbouring parts write many of the same frames. With 100
+`bbh` parts they take 9 TB, and each runs for about two days. The `parts`
+directories are not deleted. You can delete them once the whole run has
+finished.
 
 Halving `max-running` halves the checkpoints.

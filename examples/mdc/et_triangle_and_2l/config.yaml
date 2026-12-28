@@ -41,9 +41,9 @@ output:
 sources:
     bns:
         batch:
-            chunks: { enabled: true, n-chunks: 400, max-running: 50 } # jobs for each network
-            resources: { request_memory: 64GB } # HTCondor
-            # resources: { mem: 64GB } # Slurm
+            chunks: { enabled: true, n-chunks: 200, max-running: 50 } # jobs for each network
+            resources: { request_memory: 12GB } # HTCondor
+            # resources: { mem: 12GB } # Slurm
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
             source-type: bns
@@ -62,15 +62,19 @@ sources:
             waveform-backend: lal
             waveform-backend-arguments:
                 f_ref: 2.0
+            # The model on its full frequency grid, which long signals need to be generated in windows.
+            waveform-options:
+                PhenomXPHMThresholdMband: 0
+                PhenomXHMThresholdMband: 0
             minimum-frequency: 2.5
             projection-backend: jax
 
     # Three populations in one stream: Pop I/II black holes, Pop III black holes and primordial black holes (PBHs).
     bbh:
         batch:
-            chunks: { enabled: true, n-chunks: 400, max-running: 50 } # jobs for each network
-            resources: { request_memory: 64GB } # HTCondor
-            # resources: { mem: 64GB } # Slurm
+            chunks: { enabled: true, n-chunks: 200, max-running: 50 } # jobs for each network
+            resources: { request_memory: 12GB } # HTCondor
+            # resources: { mem: 12GB } # Slurm
         population:
             backend: gwmock_pop.simulators:CataloguePopulation
             source-type: bbh

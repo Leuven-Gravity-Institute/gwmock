@@ -48,8 +48,8 @@ To leave one out, delete its entry under `catalogues`.
   GB dataset on Hugging Face. Each catalogue is checked against the SHA-256 in
   the file, and the glitch population against its digest.
 
-- A cluster with HTCondor or Slurm, where a job can have 64 GB of memory, and
-  about 16 TB of disk space while the jobs run.
+- A cluster with HTCondor or Slurm, where a job can have 16 GB of memory, and
+  about 25 TB of disk space while the jobs run.
 
 ## Running it
 
