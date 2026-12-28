@@ -37,3 +37,11 @@ reason = "Adds two files that pass strict mode to the strict list. Nothing is re
 [[change]]
 item = "setting-changed: pyproject.toml [tool.suiteguard.spec]"
 reason = "Adds tool.importlinter to the watched settings, so that a later change to the layers has to be declared. Nothing is removed."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/batch_record.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/simulate_utils.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/index_file.py"
+reason = "The import of fcntl that carries these comments moved here unchanged from src/gwmock/cli/simulate_utils.py, which loses the same comments. None is new."

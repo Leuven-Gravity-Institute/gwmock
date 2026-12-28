@@ -20,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from gwmock_noise import SimulationResult
@@ -193,3 +194,11 @@ def test_a_part_with_overwrite_and_no_earlier_record_only_names_its_files(tmp_pa
     assert record.exists()
     assert frame.read_text(encoding="utf-8") == "another run's"
     assert saved == []
+
+
+def test_a_retry_count_that_allows_no_attempt_is_an_error():
+    """Returning nothing would pass for the result of a batch that never ran."""
+    batch = Mock()
+    with pytest.raises(RuntimeError, match="Unexpected retry failure"):
+        simulate_utils.retry_with_backoff(batch, max_retries=-1)
+    batch.assert_not_called()
