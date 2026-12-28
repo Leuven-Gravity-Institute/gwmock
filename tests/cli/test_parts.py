@@ -895,6 +895,18 @@ def _name_a_file_twice(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
+def _cut_a_record_short(metadata: Path) -> None:
+    record = next((metadata / "parts/0002-of-0003").glob("orchestration-*.metadata.json"))
+    record.write_text(record.read_text()[:100])
+
+
+def _name_a_file_of_another_part(metadata: Path) -> None:
+    record = Path(metadata / f"parts/0003-of-0003/orchestration-{_SEGMENTS - 1}.metadata.json")
+    content = json.loads(record.read_text())
+    content["outputs"][0]["path"] = content["outputs"][0]["path"].replace("0003-of-0003", "0001-of-0003")
+    record.write_text(json.dumps(content))
+
+
 def _drop_an_output_everywhere(metadata: Path) -> None:
     for record in metadata.glob("parts/*/orchestration-*.metadata.json"):
         content = json.loads(record.read_text())
@@ -919,6 +931,8 @@ def _remove_everything(metadata: Path) -> None:
         (_drop_an_output, r"names 1 channel\(s\) for the 2 detectors"),
         (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
         (_name_a_file_twice, "more than once"),
+        (_cut_a_record_short, "cannot be read as a metadata record"),
+        (_name_a_file_of_another_part, "is not in the 'parts/0003-of-0003' directory"),
         (_remove_everything, "holds no parts"),
     ],
 )
