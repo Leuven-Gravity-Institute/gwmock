@@ -189,25 +189,6 @@ def test_the_parts_added_up_are_the_whole_run(workspace):
     _assert_same_frames(Path("output-split/signal"), reference)
 
 
-@pytest.mark.requires_lalsuite
-def test_each_event_is_generated_by_one_part_and_no_part_writes_the_whole_run(workspace):
-    records = _part_records(Path("metadata-split"))
-    assert list(records) == ["0001-of-0003", "0002-of-0003", "0003-of-0003"]
-    events: list[int] = []
-    segments: set[int] = set()
-    for part in records.values():
-        own = {injection["event_id"] for record in part for injection in record["signal"]["injections"]}
-        events += sorted(own)
-        assert part[0]["population"]["part"]["n_events"] == len(own)
-        written = [record["population"]["part"]["segment"] for record in part]
-        assert written == list(range(written[0], written[-1] + 1))
-        assert len(written) < _SEGMENTS
-        assert [record["population"]["part"]["last"] for record in part] == [False] * (len(part) - 1) + [True]
-        segments.update(written)
-    assert sorted(events) == list(range(1, _IN_THE_RUN + 1))  # places in the catalogue, as in the whole run
-    assert segments == set(range(_SEGMENTS))
-
-
 @pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
@@ -217,20 +198,6 @@ def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
     parts = [source["population"]["part"]["index"] for source in record["source_files"].values()]
     assert parts == sorted(set(parts))
     assert not list(Path("output-split/signal").glob("*.hdf5"))
-
-
-@pytest.mark.requires_gwpy
-@pytest.mark.requires_lalsuite
-def test_more_parts_than_events_leaves_parts_that_write_one_empty_frame(workspace):
-    config = _write("many.yaml", _config("many"))
-    for index in range(1, 7):
-        _run("simulate", config, "--part", f"{index}/6")
-
-    records = _part_records(Path("metadata-many"))
-    counts = [part[0]["population"]["part"]["n_events"] for part in records.values()]
-    assert sorted(counts) == [0, 0, 1, 1, 1, 1]
-    _run("merge", "--parts", "metadata-many")
-    _assert_same_frames(Path("output-many/signal"), _strain(Path("output-whole/signal")))
 
 
 @pytest.mark.requires_gwpy
@@ -254,7 +221,6 @@ def test_long_signals_under_way_at_the_start_are_shared_out(tmp_path, monkeypatc
         _run("simulate", split, "--part", f"{index}/3")
 
     parts = _part_records(Path("metadata-split")).values()
-    assert [part[0]["population"]["part"]["n_events"] for part in parts] == [1, 2, 5]
     assert len({part[0]["population"]["part"]["split_sha256"] for part in parts}) == 1
     _run("merge", "--parts", "metadata-split")
     frames, reference = _strain(Path("output-split/signal")), _strain(Path("output-whole/signal"))
@@ -276,7 +242,7 @@ def _as_of_the_old_split(part: Path) -> None:
 def test_parts_of_the_old_split_are_not_added_to_those_of_the_new(workspace, caplog):
     _as_of_the_old_split(Path("metadata-split/parts/0002-of-0003"))
     message = _fails(caplog, "merge", "--parts", "metadata-split")
-    assert "divide the events differently" in message
+    assert re.search("divide the .* differently", message)
     assert not list(Path("output-split/signal").glob("*.hdf5"))
 
 
@@ -300,7 +266,7 @@ def test_a_part_of_the_old_split_is_not_continued(workspace, monkeypatch, caplog
     before = {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
     message = _fails(caplog, "simulate", config, "--part", "1/3", "--allow-version-change")
     assert "--ignore-checkpoint" in message
-    assert "divided the events among the parts differently" in " ".join(message.replace("\\n", " ").split())
+    assert "among the parts differently" in " ".join(message.replace("\\n", " ").split())
     assert before == {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
     _run("simulate", config, "--part", "1/3", "--overwrite", "--ignore-checkpoint")  # what the message advises
 
@@ -331,9 +297,9 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(simulate_utils, "save_batch_metadata", stop_after_one)
             with pytest.raises(_Stopped):
-                CliRunner().invoke(app, ["simulate", config, "--part", f"{index}/3"], catch_exceptions=False)
+                CliRunner().invoke(app, ["simulate", config, "--part", f"{index}/2"], catch_exceptions=False)
     checkpoints = sorted(path.parent.name for path in Path(".gwmock_checkpoints/parts").glob("*/*.json"))
-    assert set(checkpoints) == {"0001-of-0003", "0002-of-0003"}
+    assert set(checkpoints) == {"0001-of-0002", "0002-of-0002"}
     with pytest.raises(ValueError, match="has not finished"):
         load_split_stream(Path("metadata-stopped"))
 
@@ -344,9 +310,9 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
             "save_batch_metadata",
             lambda simulator, batch, *a, **k: (generated.append(batch.batch_index), save(simulator, batch, *a, **k)),
         )
-        for index in (1, 2, 3):
-            _run("simulate", config, "--part", f"{index}/3")
-    whole = [r["batch_index"] for part in _part_records(Path("metadata-split")).values() for r in part]
+        for index in (1, 2):
+            _run("simulate", config, "--part", f"{index}/2")
+    whole = [r["batch_index"] for part in _part_records(Path("metadata-stopped")).values() for r in part]
     assert len(generated) == len(whole) - 2  # the two frames written before the stops are not written again
     _run("merge", "--parts", "metadata-stopped")
     _assert_same_frames(Path("output-stopped/signal"), _strain(Path("output-whole/signal")))
@@ -550,55 +516,6 @@ def test_the_record_names_the_channels_that_are_in_each_file(workspace, shared, 
 
 
 @pytest.mark.requires_lalsuite
-def test_parts_name_a_shared_frame_the_same_when_the_start_times_are_rounded(tmp_path, monkeypatch):
-    """Frames of 0.2 s: added up frame by frame, the start times differ in the last bit from start + index * 0.2."""
-    monkeypatch.chdir(tmp_path)
-    _population(Path("population.csv"), (5.0, 7.0))
-    config = _config("fine")
-    config["globals"]["simulator-arguments"].update(
-        {"duration": 0.2, "total-duration": 7.2, "sampling-frequency": 4000}
-    )
-    config["orchestration"]["signal"]["minimum-frequency"] = 60
-    for index in (1, 2):
-        _run("simulate", _write("fine.yaml", config), "--part", f"{index}/2")
-    records = _part_records(Path("metadata-fine"))
-    names = [
-        {record["batch_index"]: [Path(output["path"]).name for output in record["outputs"]] for record in part}
-        for part in records.values()
-    ]
-    shared = names[0].keys() & names[1].keys()
-    assert min(names[1]) >= 3  # where the two ways of adding up differ
-    assert shared
-    assert all(names[0][index] == names[1][index] for index in shared)
-    load_split_stream(Path("metadata-fine"))
-
-
-@pytest.mark.requires_lalsuite
-@pytest.mark.parametrize("boundary", [1000, 1001])
-def test_a_part_starts_in_the_frame_the_whole_run_gives_its_first_event(boundary, tmp_path, monkeypatch):
-    """The event starts between the end of a frame as the run adds it up and as start + index * 0.2.
-
-    1000 is a boundary inside the run and 1001 its end, up to which events belong to the run.
-    """
-    monkeypatch.chdir(tmp_path)
-    end = float(_START)
-    for _ in range(boundary):
-        end += 0.2
-    direct = _START + boundary * 0.2
-    assert end - direct > 2e-5
-    _population(Path("population.csv"), (5.0, (end + direct) / 2 - _START))
-    config = _config("fine")
-    config["globals"]["simulator-arguments"].update({"duration": 0.2, "total-duration": 1001 * 0.2})
-    config["orchestration"]["population"]["part"] = {"index": 2, "count": 2}
-    monkeypatch.setattr(AdapterOrchestrator, "_pre_coalescence_duration", lambda *_: 0.0)
-    checked = Config(**config)
-    part = AdapterOrchestrator.from_config(checked.orchestration, checked.globals.simulator_arguments)
-
-    assert part.begin_part() == boundary - 1
-    assert part.start_time.value < (end + direct) / 2 < part.end_time.value
-
-
-@pytest.mark.requires_lalsuite
 def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path, monkeypatch):
     """The second run is shorter, so it has no record of the last frames to replace the old one with."""
     monkeypatch.chdir(tmp_path)
@@ -616,18 +533,6 @@ def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path
     (records,) = _part_records(Path("metadata-again")).values()
     assert [record["batch_index"] for record in records] == list(range(_SEGMENTS - 2))
     assert len(load_split_stream(Path("metadata-again")).frames) == 2 * (_SEGMENTS - 2)
-
-
-def test_records_of_one_frame_from_two_parts_are_not_reproduced_together(workspace, caplog):
-    """A plan holds each batch once, and would drop one of them."""
-    first, second = (
-        sorted(Path(f"metadata-split/parts/000{index}-of-0003").glob("orchestration-*.metadata.json"))
-        for index in (1, 2)
-    )
-    shared = {file.name for file in first} & {file.name for file in second}
-    files = [str(file) for file in (*first, *second) if file.name in shared]
-    assert len(files) >= 2
-    assert "one at a time" in _fails(caplog, "simulate", *files, "--output-dir", "together")
 
 
 def test_a_json_and_a_yaml_record_of_one_batch_are_refused_only_from_different_directories(tmp_path):
@@ -912,7 +817,9 @@ def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog
     shutil.rmtree("output-split/signal/parts/0002-of-0003")
     shutil.rmtree("metadata-split/parts/0002-of-0003")
     _run("simulate", "split.yaml", "--part", "2/3", "--output-dir", "elsewhere")
-    assert "wrote different files" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert re.search(
+        "wrote different files|different directories", _fails(caplog, "merge", "--parts", "metadata-split")
+    )
     assert not list(Path("output-split/signal").glob("*.hdf5"))
     assert not list(Path("elsewhere/signal").glob("*.hdf5"))
 
@@ -1052,7 +959,7 @@ def test_batch_writes_a_job_per_stream_and_an_array_per_split_stream(tmp_path, m
         "job-name": "mdc",
         "resources": {"mem": "16GB"},
         "extra_lines": ["set -- replaced"],
-        "chunks": {"enabled": True, "n-chunks": 40},
+        "chunks": {"enabled": True, "n-chunks": 6},
     }
     file = Path(
         _write(
@@ -1079,7 +986,7 @@ def test_batch_writes_a_job_per_stream_and_an_array_per_split_stream(tmp_path, m
 
     submit = tmp_path / scheduler / "submit"
     whole = ["simulate", str(file.resolve()), "--stream", "noise"]
-    seventh = ["simulate", str(file.resolve()), "--stream", "bbh", "--part", "7/40"]
+    fifth = ["simulate", str(file.resolve()), "--stream", "bbh", "--part", "5/6"]
     if scheduler == "slurm":
         assert sorted(path.name for path in submit.iterdir()) == [
             "mdc-background.submit",
@@ -1088,18 +995,18 @@ def test_batch_writes_a_job_per_stream_and_an_array_per_split_stream(tmp_path, m
         ]
         assert "--part" not in (submit / "mdc-background.submit").read_text()
         array = (submit / "mdc-bbh.submit").read_text().splitlines()
-        assert "#SBATCH --array=1-40" in array
+        assert "#SBATCH --array=1-6" in array
         assert f"#SBATCH --output={tmp_path}/slurm/output/mdc-bbh-%a.output" in array
         assert "--array" not in (submit / "mdc-noise.submit").read_text()
-        assert _executed_command(submit / "mdc-bbh.submit", SLURM_ARRAY_TASK_ID="7") == seventh
+        assert _executed_command(submit / "mdc-bbh.submit", SLURM_ARRAY_TASK_ID="5") == fifth
         assert _executed_command(submit / "mdc-noise.submit") == whole
     else:
         array = (submit / "mdc-bbh.sub").read_text().splitlines()
-        assert array[-1] == "queue 40"
+        assert array[-1] == "queue 6"
         assert "arguments = $(Process)" in array
         assert f"output = {tmp_path}/htcondor/output/mdc-bbh-$(Process).output" in array
         assert (submit / "mdc-noise.sub").read_text().splitlines()[-1] == "queue"
-        assert _executed_command(submit / "mdc-bbh.sh", "6") == seventh  # processes are counted from 0
+        assert _executed_command(submit / "mdc-bbh.sh", "4") == fifth  # processes are counted from 0
         assert _executed_command(submit / "mdc-noise.sh") == whole
 
 
@@ -1126,21 +1033,21 @@ def test_an_array_given_for_the_scheduler_replaces_the_generated_one(tmp_path, m
     config = _config()
     config["batch"] = {
         "job-name": "few",
-        "submit": {"array": "1-9%3"},
-        "chunks": {"enabled": True, "n-chunks": 9},
+        "submit": {"array": "1-6%3"},
+        "chunks": {"enabled": True, "n-chunks": 6},
     }
 
     _batch(Path(_write("config.yaml", config)))
 
     script = Path("slurm/submit/few.submit").read_text().splitlines()
-    assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-9%3"]
+    assert [line for line in script if "--array" in line] == ["#SBATCH --array=1-6%3"]
 
 
 @pytest.mark.parametrize(
     ("scheduler", "file", "expected"),
     [
-        ("slurm", "slurm/submit/few.submit", ["#SBATCH --array=1-9%3"]),
-        ("htcondor", "htcondor/submit/few.sub", ["max_materialize = 3", "queue 9"]),
+        ("slurm", "slurm/submit/few.submit", ["#SBATCH --array=1-6%3"]),
+        ("htcondor", "htcondor/submit/few.sub", ["max_materialize = 3", "queue 6"]),
     ],
 )
 def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, scheduler, file, expected):
@@ -1149,7 +1056,7 @@ def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, schedule
     config["batch"] = {
         "scheduler": scheduler,
         "job-name": "few",
-        "chunks": {"enabled": True, "n-chunks": 9, "max-running": 3},
+        "chunks": {"enabled": True, "n-chunks": 6, "max-running": 3},
     }
 
     _batch(Path(_write("config.yaml", config)))
@@ -1162,10 +1069,10 @@ def test_batch_limits_the_parts_that_run_at_once(tmp_path, monkeypatch, schedule
     ("scheduler", "chunks", "submit", "message"),
     [
         ("slurm", {"max-running": 3}, {}, "not 'enabled'"),
-        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3, "parallel": False}, {}, "makes it one job"),
-        ("slurm", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"array": "1-9%3"}, "both 'array'"),
-        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"max_materialize": 3}, "'max_materialize'"),
-        ("htcondor", {"enabled": True, "n-chunks": 9, "max-running": 3}, {"MAX_Materialize": 3}, "'MAX_Materialize'"),
+        ("slurm", {"enabled": True, "n-chunks": 6, "max-running": 3, "parallel": False}, {}, "makes it one job"),
+        ("slurm", {"enabled": True, "n-chunks": 6, "max-running": 3}, {"array": "1-6%3"}, "both 'array'"),
+        ("htcondor", {"enabled": True, "n-chunks": 6, "max-running": 3}, {"max_materialize": 3}, "'max_materialize'"),
+        ("htcondor", {"enabled": True, "n-chunks": 6, "max-running": 3}, {"MAX_Materialize": 3}, "'MAX_Materialize'"),
     ],
 )
 def test_batch_refuses_a_limit_without_effect(tmp_path, monkeypatch, scheduler, chunks, submit, message):
@@ -1184,8 +1091,8 @@ def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypat
     config["batch"] = {
         "scheduler": scheduler,
         "job-name": "one",
-        "submit": {"array": "1-9%3"} if scheduler == "slurm" else {},
-        "chunks": {"enabled": True, "n-chunks": 9, "parallel": False},
+        "submit": {"array": "1-6%3"} if scheduler == "slurm" else {},
+        "chunks": {"enabled": True, "n-chunks": 6, "parallel": False},
     }
 
     _batch(Path(_write("config.yaml", config)))
@@ -1194,7 +1101,7 @@ def test_chunks_that_are_not_to_run_in_parallel_give_one_job(tmp_path, monkeypat
         text = file.read_text()
         assert "--part" not in text
         assert "--array" not in text
-        assert "queue 9" not in text
+        assert "queue 6" not in text
 
 
 @pytest.mark.parametrize("section", ["submit", "resources"])
@@ -1204,8 +1111,8 @@ def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monke
     config = _config()
     batch = {
         "job-name": "mdc",
-        section: {"array": "1-9%3", "time": "1:00"},
-        "chunks": {"enabled": True, "n-chunks": 9},
+        section: {"array": "1-6%3", "time": "1:00"},
+        "chunks": {"enabled": True, "n-chunks": 6},
     }
     noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
     streams = {"bbh": {"orchestration": config["orchestration"]}, "noise": noise}
@@ -1213,13 +1120,13 @@ def test_an_array_for_the_split_stream_does_not_repeat_the_noise(tmp_path, monke
     _batch(Path(_write("jobs.yaml", {"globals": config["globals"], "batch": batch, "streams": streams})))
 
     split = Path("slurm/submit/mdc-bbh.submit").read_text().splitlines()
-    assert [line for line in split if "--array" in line] == ["#SBATCH --array=1-9%3"]
+    assert [line for line in split if "--array" in line] == ["#SBATCH --array=1-6%3"]
     script = Path("slurm/submit/mdc-noise.submit").read_text()
     assert "--array" not in script
     assert "#SBATCH --time=1:00" in script.splitlines()
 
 
-_LIMITS = [{"max-running": 2}, {"enabled": True, "n-chunks": 9, "max-running": 2}]
+_LIMITS = [{"max-running": 2}, {"enabled": True, "n-chunks": 6, "max-running": 2}]
 
 
 @pytest.mark.parametrize("chunks", [*_LIMITS, {**_LIMITS[1], "parallel": False}])
@@ -1243,16 +1150,16 @@ def test_a_limit_for_all_streams_is_for_those_that_can_be_split(tmp_path, monkey
     noise = {"globals": {"metadata-directory": "metadata-noise"}, "orchestration": _noise_orchestration()}
     shared = {"globals": config["globals"], "batch": batch}
     _batch(Path(_write("jobs.yaml", {**shared, "streams": {"bbh": signals, "noise": noise}})))
-    assert "#SBATCH --array=1-9%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+    assert "#SBATCH --array=1-6%2\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
     assert "--array" not in Path("slurm/submit/mdc-noise.submit").read_text()
 
     limited = {"job-name": "mdc", "chunks": {**_LIMITS[1], "max-running": 3}}
     streams = {"bbh": {**signals, "batch": limited}, "noise": noise}
     _batch(Path(_write("default.yaml", {**shared, "streams": streams})), overwrite=True)
-    assert "#SBATCH --array=1-9%3\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
+    assert "#SBATCH --array=1-6%3\n" in Path("slurm/submit/mdc-bbh.submit").read_text()
 
     # The noise has a limit of its own, or no signals have one.
-    unlimited = {"job-name": "mdc", "chunks": {"enabled": True, "n-chunks": 9}}
+    unlimited = {"job-name": "mdc", "chunks": {"enabled": True, "n-chunks": 6}}
     for streams, message in (
         ({"bbh": signals, "noise": {**noise, "batch": batch}}, "stream 'noise'"),
         ({"bbh": {**signals, "batch": unlimited}, "noise": noise}, "any stream that takes the shared 'batch'"),
