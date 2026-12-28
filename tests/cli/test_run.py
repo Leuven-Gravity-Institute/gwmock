@@ -1095,12 +1095,13 @@ def test_a_stream_is_split_into_no_more_parts_than_segments(challenge):
         np.testing.assert_allclose(_strain(path), strain, rtol=1e-12, atol=0.0)
 
 
-def test_a_source_without_events_gives_one_part(challenge):
+def test_a_source_without_events_still_gives_every_frame(challenge):
     challenge = _with_batch(challenge, "slurm")
     challenge["sources"]["burst"]["population"]["arguments"]["components"][0]["rate_density"] = 1e-9
     _write(challenge)
     _run("--local")
     assert json.loads(Path("pipeline/events/burst.json").read_text())["n_events"] == 0
+    assert {path.name for path in Path("output").rglob("parts/*")} == {f"{k:04d}-of-0003" for k in (1, 2, 3)}
     assert len(list(Path("release").rglob("*.hdf5"))) == 8
 
 

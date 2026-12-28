@@ -213,7 +213,7 @@ def _part_directories(metadata_directory: Path) -> tuple[int, dict[int, Path]]:
     if len(counts) > 1:
         raise ValueError(
             f"{root} holds parts of different splits, of {' and of '.join(map(str, counts))}: added together they "
-            "would hold events twice. Move the parts of all but one split away."
+            "would hold signal twice. Move the parts of all but one split away."
         )
     return counts[0], {index: directory for (index, _), directory in labels.items()}
 
@@ -223,8 +223,8 @@ def _check_same_run(label: str, record: Mapping[str, Any], reference: tuple[str,
     other_label, other = reference
     if record["population"]["part"]["population_sha256"] != other["population"]["part"]["population_sha256"]:
         raise ValueError(
-            f"Parts {other_label} and {label} drew different populations, so together they do not hold every event "
-            "once. Run every part with the same population, seed and package versions."
+            f"Parts {other_label} and {label} drew different populations, so together they do not hold the signal of "
+            "one run. Run every part with the same population, seed and package versions."
         )
     if record["population"]["part"].get("split_sha256") != other["population"]["part"].get("split_sha256"):
         raise ValueError(
@@ -285,8 +285,9 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
             shared = sorted(covered.keys() & by_segment)
             if shared:
                 raise ValueError(
-                    f"Parts {covered[shared[0]]} and {directory.name} both hold segment {shared[0]}, so its signal would "
-                    "be added twice. Nothing was merged."
+                    f"Parts {covered[shared[0]]} and {directory.name} both hold segment {shared[0]}, which belongs to one "
+                    "part. Either a record was changed, or the parts were made by a version of gwmock that divided the "
+                    "events among them; then run every part again. Nothing was merged."
                 )
             covered.update(dict.fromkeys(by_segment, directory.name))
         else:
@@ -329,6 +330,11 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
         path = Path(output["path"])
         path = path if path.is_absolute() else working_directory / path
         whole = _without_part(path, label)
+        if whole in frames:
+            raise ValueError(
+                f"{file} names {path} more than once. The record was changed; run the part again with --overwrite. "
+                "Nothing was merged."
+            )
         channels = list(output.get("channels") or [])
         n_channels += len(channels)
         expected, sources = split.frames.setdefault(whole, (channels, []))

@@ -37,9 +37,10 @@ The configuration cannot change once the first task has finished, except for its
 change until the stream has begun.
 
 `n-chunks` is the largest number of parts. A run with fewer segments is split
-into as many parts as it has segments. `chunks` is refused where it would have
-no effect: without `n-chunks` or `enabled`, with an unknown setting, or for
-noise, glitches, the sampling or the seal.
+into as many parts as it has segments. (`gwmock batch` and `--part` refuse more
+parts than segments.) `chunks` is refused where it would have no effect: without
+`n-chunks` or `enabled`, with an unknown setting, or for noise, glitches, the
+sampling or the seal.
 
 To limit how many parts run at once, add `max-running` to `chunks`:
 

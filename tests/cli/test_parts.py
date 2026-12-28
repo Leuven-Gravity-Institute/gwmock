@@ -134,7 +134,7 @@ def _strain(directory: Path) -> dict[str, np.ndarray]:
 
 
 def _assert_same_frames(directory: Path, reference: dict[str, np.ndarray]) -> None:
-    """Every sample equal to the rounding of the additions, for signals that overlap."""
+    """Every sample equal to the rounding of the additions, for events added in another order."""
     frames = _strain(directory)
     assert frames.keys() == reference.keys()
     peak = max(np.abs(strain).max() for strain in reference.values())
@@ -887,6 +887,14 @@ def _drop_an_output(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
+def _name_a_file_twice(metadata: Path) -> None:
+    """In place of the one of the other detector, so that the number of channels is right."""
+    record = Path(metadata / f"parts/0003-of-0003/orchestration-{_SEGMENTS - 1}.metadata.json")
+    content = json.loads(record.read_text())
+    content["outputs"] = [content["outputs"][0]] * 2
+    record.write_text(json.dumps(content))
+
+
 def _drop_an_output_everywhere(metadata: Path) -> None:
     for record in metadata.glob("parts/*/orchestration-*.metadata.json"):
         content = json.loads(record.read_text())
@@ -910,6 +918,7 @@ def _remove_everything(metadata: Path) -> None:
         (_repeat_a_record, "more than one record of segment"),
         (_drop_an_output, r"names 1 channel\(s\) for the 2 detectors"),
         (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
+        (_name_a_file_twice, "more than once"),
         (_remove_everything, "holds no parts"),
     ],
 )

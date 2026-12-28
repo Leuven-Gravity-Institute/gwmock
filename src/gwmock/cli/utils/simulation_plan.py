@@ -474,7 +474,8 @@ def _part_of(config: SimulatorConfig | OrchestrationConfig) -> tuple[int, int] |
 def _refuse_mixed_parts(batches: list[SimulationBatch]) -> None:
     """Refuse records of different parts of a split stream.
 
-    One simulator, set up from the first record, reproduces them all, and a saved state counts a part's own events.
+    One simulator, set up from the first record, reproduces them all, and a saved state counts the events that reach the part's
+    segments.
     """
     if len({_part_of(batch.simulator_config) for batch in batches}) > 1:
         raise ValueError("The records are of different parts of a split stream. Reproduce one part at a time.")

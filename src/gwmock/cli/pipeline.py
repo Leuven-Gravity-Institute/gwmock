@@ -209,7 +209,7 @@ class Pipeline:
                 f"'{_STAGES_KEY}' under 'batch' does not take {', '.join(unknown)}; it takes "
                 f"{', '.join(_STAGES_WITH_SETTINGS)}. The settings of a stream go under its source or network."
             )
-        # The shared split is for the sources' events; a merge is split only when its own settings say so.
+        # The shared split is for the streams of the sources; a merge is split only when its own settings say so.
         base = {key: value for key, value in shared.items() if key not in (_STAGES_KEY, "chunks")}
         return BatchConfig.model_validate(merge_globals(base, stages.get(stage) or {}))
 
@@ -224,7 +224,7 @@ class Pipeline:
         for what, section in sections.items():
             if isinstance(section, Mapping) and section.get("chunks"):
                 raise ValueError(
-                    f"'chunks' is set for {what}, which cannot be split. Only a source's events and the merge can."
+                    f"'chunks' is set for {what}, which cannot be split. Only the stream of a source and the merge can."
                 )
 
     def _plan(self) -> Iterator[Job]:

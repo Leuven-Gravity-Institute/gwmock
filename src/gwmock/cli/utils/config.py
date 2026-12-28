@@ -981,7 +981,7 @@ class Config(BaseModel):
                 "stream of its own and split only the signal stream."
             )
         if self.orchestration.signal is None:
-            raise ValueError("a run without orchestration.signal generates no events to split into parts.")
+            raise ValueError("a run without orchestration.signal generates no signal to split into parts.")
         if self.orchestration.duty_cycle is not None:
             raise ValueError(
                 "a run with a duty cycle cannot be split into parts: every part would write the same state vectors "

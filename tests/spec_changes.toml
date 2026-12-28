@@ -43,8 +43,8 @@ item = "assert-removed: tests/cli/test_parts.py::test_long_signals_under_way_at_
 reason = "The next pull request splits a stream by time instead of by events. The assertion counts the events of each part, which that split chooses differently. The test still compares the merged frames with the unsplit run, and the next pull request asserts the frames of each part."
 
 [[change]]
-item = "assert-removed: tests/cli/test_run.py::test_a_source_without_events_gives_one_part"
-reason = "The next pull request splits a stream by time instead of by events. A stream is then split by its segments, so one without events has several parts too. The test still checks the released files."
+item = "test-removed: tests/cli/test_run.py::test_a_source_without_events_gives_one_part"
+reason = "The next pull request splits a stream by time instead of by events. A stream then has a part for each block of segments, whether it has events or not, so one without events has several parts too. test_a_source_without_events_still_gives_every_frame, added here, checks the released files with either split. The next pull request adds the check of its parts to that test."
 
 [[change]]
 item = "assert-removed: tests/cli/test_windowed_events.py::test_an_event_is_claimed_where_its_strain_starts"
@@ -88,15 +88,15 @@ reason = "The next pull request splits a stream by time instead of by events. A 
 
 [[change]]
 item = "test-removed: tests/cli/test_windowed_events.py::test_parts_hold_blocks_of_equal_signal_length"
-reason = "The next pull request splits a stream by time instead of by events. It asserts that each event is in one part and splits four segments into 40 parts. The next pull request adds a test of the same name that measures the signal inside the segments of each part."
+reason = "The next pull request splits a stream by time instead of by events. The test asserts that each event is in one part and splits four segments into 40 parts, and neither holds then. The next pull request adds a test of the same name that measures the signal inside the segments of each part."
 
 [[change]]
 item = "test-removed: tests/cli/test_windowed_events.py::test_very_short_signals_are_balanced_too"
-reason = "The next pull request splits a stream by time instead of by events. It balances signals of milliseconds that lie in the same few segments. A part then holds whole segments, so there is nothing finer than a segment to balance."
+reason = "The next pull request splits a stream by time instead of by events. The test balances signals of milliseconds that lie in the same few segments. A part then holds whole segments, so there is nothing finer than a segment to balance. The next pull request covers the balance of the segments with test_parts_hold_blocks_of_equal_signal_length."
 
 [[change]]
 item = "coverage-lowered: src/gwmock/cli/adapter_orchestration.py"
-reason = "The removed tests covered branches of the split by events, which the next pull request takes out. It raises the entry again with the tests of the split by time."
+reason = "The removed tests covered branches of the split by events, which the next pull request takes out. It raises the entry above the value before this change, with the tests of the split by time in tests/cli/test_windowed_events.py, such as test_the_parts_write_the_segments_of_the_whole_run_once and test_parts_hold_blocks_of_equal_signal_length."
 
 [[change]]
 item = "skip-added: tests/cli/test_parts.py::test_parts_of_a_run_that_generates_events_in_batches"
