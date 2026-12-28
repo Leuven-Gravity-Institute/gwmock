@@ -807,6 +807,14 @@ def test_a_file_name_that_leads_out_of_the_part_s_directory_is_refused(name):
         config_for_part(Config(**config), PopulationPart(index=1, count=2))
 
 
+@pytest.mark.parametrize("name", ["parts/0001-of-0002/{{ counter }}.hdf5", "0002-of-0003/a/{{ counter }}.hdf5"])
+def test_a_file_name_with_a_directory_named_like_a_part_s_is_refused(name):
+    config = _config()
+    config["orchestration"]["signal"]["output"]["file_name"] = ["{{ detectors }}-{{ counter }}.hdf5", name]
+    with pytest.raises(ValueError, match="holds such a directory itself"):
+        config_for_part(Config(**config), PopulationPart(index=1, count=2))
+
+
 @pytest.mark.parametrize("name", ["frame-{{ counter }}.hdf5", "a/../frame.hdf5", "a/b/../../..frame.hdf5"])
 def test_a_file_name_that_stays_in_the_part_s_directory_is_accepted(name):
     config = _config()

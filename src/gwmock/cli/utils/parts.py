@@ -95,8 +95,8 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
 
     Raises:
         ValueError: If the configuration cannot be split: it generates noise, has no population, has a duty
-            cycle or no seed, names an output file outside its directory or one that cannot be merged, is
-            itself a part, or has fewer segments than parts.
+            cycle or no seed, names an output file outside its directory, in one named like a part's or
+            one that cannot be merged, is itself a part, or has fewer segments than parts.
     """
     orchestration = config.orchestration
     if orchestration.population is None or orchestration.signal is None:
@@ -114,6 +114,12 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
         raise ValueError(
             f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "
             "it; every part would write the same file. Put the directory in 'output-directory'."
+        )
+    alike = [str(name) for name in names if any(map(_PART_LABEL.fullmatch, Path(name).parts))]
+    if alike:
+        raise ValueError(
+            f"--part names the directories of the parts like '0001-of-0002', and the file name {alike[0]!r} holds such a "
+            "directory itself, so the merge could not tell them apart. Rename it."
         )
     unmergeable = [str(name) for name in names if Path(name).suffix not in _MERGEABLE]
     if unmergeable:

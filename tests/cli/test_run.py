@@ -320,6 +320,20 @@ def test_a_stream_that_an_earlier_version_did_not_begin_is_split_by_time(challen
         _run("--task", f"generate:one-burst:{index}/3")
 
 
+@pytest.mark.parametrize("earlier", [False, True])
+def test_the_number_of_parts_can_change_until_the_first_task_given_by_hand(challenge, earlier):
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    _run("--task", "sample")
+    if earlier:
+        _of_the_earlier_version(pipeline)
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = 2
+    _write(challenge)
+    _run("--task", "generate:one-burst:1/2")
+    _run("--dry-run")
+    _run("--task", "generate:one-burst:2/2")
+
+
 def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
     challenge["seal"] = {}
     challenge["seed"] = 20250101

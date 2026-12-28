@@ -391,8 +391,12 @@ class Pipeline:
         """Take note of the configuration, before the first task of a run."""
         self._check_seal()
         self._check_merged()
+        _write(self._state_file, self._new_state())
+
+    def _new_state(self) -> dict[str, Any]:
+        """What the work is started from now."""
         parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
-        _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts, "split": _SPLIT})
+        return {"configuration_sha256": self.digest, "parts": parts, "split": _SPLIT}
 
     def _check_low_band(self, network: str) -> None:
         """Refuse noise that leaves an empty band below its cutoff unless the configuration says that it may."""
@@ -478,9 +482,8 @@ class Pipeline:
         if self._state() is None:
             self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
         self._check_state()
-        state = self._state()
-        if state is not None and state.get("split") != _SPLIT:
-            _write(self._state_file, {**state, "split": _SPLIT})  # no stream is left half divided by events
+        if self._state() not in (None, self._new_state()):
+            _write(self._state_file, self._new_state())  # the streams that differ have not begun, or have finished
         # Two processes with one task would write the same files.
         lock = self.directory / "locks" / self._marker(task).stem
         with _locked(lock, f"{task} is running already, here or in a job."):
