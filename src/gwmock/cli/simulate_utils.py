@@ -694,7 +694,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                 # Tails that outlive their segment go to disk, beside the checkpoint that records them,
                 # so memory holds the segment being built rather than every signal still in band.
                 simulator.tail_spill_directory = checkpoint_manager.tail_directory / simulator_name
-            # A part of a split stream writes only the segments its events reach. A record being reproduced
+            # A part of a split stream writes only its own segments. A record being reproduced
             # names its own segment and carries the state before it, so there is nothing to leave out.
             is_part = getattr(simulator, "part", None) is not None and not batches[0].has_state_snapshot()
             first_batch_index = cast(AdapterOrchestrator, simulator).begin_part() if is_part else 0
@@ -770,7 +770,7 @@ def execute_plan(  # noqa: PLR0912, PLR0915
                         and cast(AdapterOrchestrator, simulator).part_ends_with(batch.batch_index - 1)
                     ):
                         # After the restore, so a run resumed once its last segment was written stops here too.
-                        logger.info("The part's events are all written; it ends with batch %d.", batch.batch_index - 1)
+                        logger.info("The part is complete; it ends with batch %d.", batch.batch_index - 1)
                         break
                     pre_batch_state = copy.deepcopy(simulator.state)
                     # Spillover too, and separately, because it is not part of `state`. `simulate`

@@ -327,7 +327,7 @@ def _remove(pattern: str):
     ("change", "message"),
     [
         (_remove("metadata/pair/noise/*.metadata.json"), r"'pair-noise' of network 'pair' has not finished: 2 frame"),
-        (_remove("metadata/pair/burst/parts/0002-of-0002/*.metadata.json"), "'pair-burst'.*(0002-of-0002|missing: 2)"),
+        (_remove("metadata/pair/burst/parts/0001-of-0002/*.metadata.json"), "'pair-burst'.*0001-of-0002 has not"),
         (lambda: shutil.rmtree("metadata/pair/glitch"), "'pair-glitch' has not been run"),
         (lambda: shutil.rmtree("metadata/pair/burst/parts/0001-of-0002"), "'pair-burst': 1 of 2 parts are missing"),
         (lambda: shutil.copytree("metadata/single/burst", "metadata/pair/burst", dirs_exist_ok=True), "whole and in"),

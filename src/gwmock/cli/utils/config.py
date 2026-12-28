@@ -152,7 +152,7 @@ class PopulationConfig(BaseModel):
     part: PopulationPart | None = Field(
         default=None,
         description=(
-            "Generate only one part of the population's events. Set by 'gwmock simulate --part', which also "
+            "Generate only one part of the run's segments. Set by 'gwmock simulate --part', which also "
             "gives the part directories of its own, and recorded so that the part can be reproduced."
         ),
     )
@@ -841,7 +841,7 @@ class GlobalsConfig(BaseModel):
 
 
 class ChunkConfig(BaseModel):
-    """Configuration for splitting a signal stream's events between the tasks of a job array."""
+    """Configuration for splitting a signal stream's segments between the tasks of a job array."""
 
     enabled: bool = Field(default=False, description="Split a signal stream into parts that run as array tasks")
     n_chunks: int = Field(
@@ -981,7 +981,7 @@ class Config(BaseModel):
                 "stream of its own and split only the signal stream."
             )
         if self.orchestration.signal is None:
-            raise ValueError("a run without orchestration.signal generates no events to split into parts.")
+            raise ValueError("a run without orchestration.signal generates no signal to split into parts.")
         if self.orchestration.duty_cycle is not None:
             raise ValueError(
                 "a run with a duty cycle cannot be split into parts: every part would write the same state vectors "
