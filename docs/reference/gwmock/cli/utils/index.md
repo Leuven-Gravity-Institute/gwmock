@@ -13,6 +13,7 @@
 ## Modules
 
 - [`gwmock.cli.utils.backend_resolver`](backend_resolver.md)
+- [`gwmock.cli.utils.batch_record`](batch_record.md)
 - [`gwmock.cli.utils.checkpoint`](checkpoint.md)
 - [`gwmock.cli.utils.config`](config.md)
 - [`gwmock.cli.utils.config_editor`](config_editor.md)
@@ -20,7 +21,10 @@
 - [`gwmock.cli.utils.config_state`](config_state.md)
 - [`gwmock.cli.utils.discovery`](discovery.md)
 - [`gwmock.cli.utils.hash`](hash.md)
+- [`gwmock.cli.utils.index_contents`](index_contents.md)
+- [`gwmock.cli.utils.index_file`](index_file.md)
 - [`gwmock.cli.utils.metadata`](metadata.md)
+- [`gwmock.cli.utils.resume`](resume.md)
 - [`gwmock.cli.utils.retry`](retry.md)
 - [`gwmock.cli.utils.simulation_plan`](simulation_plan.md)
 - [`gwmock.cli.utils.template`](template.md)

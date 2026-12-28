@@ -97,3 +97,11 @@ reason = "The next pull request splits a stream by time instead of by events. Th
 [[change]]
 item = "coverage-lowered: src/gwmock/cli/adapter_orchestration.py"
 reason = "The removed tests covered branches of the split by events, which the next pull request takes out. It raises the entry above the value before this change, with the tests of the split by time in tests/cli/test_windowed_events.py, such as test_the_parts_write_the_segments_of_the_whole_run_once and test_parts_hold_blocks_of_equal_signal_length."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/batch_record.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/simulate_utils.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/index_file.py"
+reason = "The import of fcntl that carries these comments moved here unchanged from src/gwmock/cli/simulate_utils.py, which loses the same comments. None is new."
