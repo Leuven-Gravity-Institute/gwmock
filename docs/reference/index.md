@@ -77,5 +77,8 @@ Complete API documentation for the gwmock package.
 - [`gwmock.utils.population`](gwmock/utils/population.md)
 - [`gwmock.utils.random`](gwmock/utils/random.md)
 - [`gwmock.utils.retry`](gwmock/utils/retry.md)
+- [`gwmock.utils.segment_layout`](gwmock/utils/segment_layout.md)
+- [`gwmock.utils.template`](gwmock/utils/template.md)
 - [`gwmock.utils.triangular_et_geometry`](gwmock/utils/triangular_et_geometry.md)
+- [`gwmock.utils.yaml_types`](gwmock/utils/yaml_types.md)
 - [`gwmock.version`](gwmock/version.md)

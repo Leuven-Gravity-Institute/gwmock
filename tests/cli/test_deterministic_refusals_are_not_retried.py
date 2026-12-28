@@ -306,7 +306,7 @@ def test_an_unknown_template_variable_is_attempted_once(tmp_path):
 
 
 def test_an_unknown_template_variable_is_still_an_attribute_error(tmp_path):
-    from gwmock.cli.utils.template import expand_template_variables
+    from gwmock.utils.template import expand_template_variables
 
     with pytest.raises(AttributeError, match="Template variable 'not_a_variable' not found"):
         expand_template_variables("{{ not_a_variable }}", _noise_orchestrator(tmp_path))

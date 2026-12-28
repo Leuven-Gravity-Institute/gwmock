@@ -235,7 +235,7 @@ class TestTheMetadataRecordsTheRealEpoch:
     @pytest.mark.requires_lalsuite
     def test_the_frame_name_follows_the_epoch(self, tmp_path):
         """Asserted rather than assumed: the template reads ``start_time`` off the simulator."""
-        from gwmock.cli.utils.template import expand_template_variables
+        from gwmock.utils.template import expand_template_variables
 
         orchestrator = _orchestrator(tmp_path, n_segments=4)
         names = []
