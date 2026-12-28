@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -352,7 +353,7 @@ def test_a_withdrawing_batch_survives_both_dentries_being_stale(
 
     monkeypatch.setattr(Path, "exists", _both_look_absent)
     monkeypatch.setattr(Path, "read_text", _sidecar_looks_absent)
-    monkeypatch.setattr(simulate_utils, "_exclusive_index_lock", _lock_then_revalidate)
+    monkeypatch.setattr(inspect.getmodule(update_signal_index), "_exclusive_index_lock", _lock_then_revalidate)
 
     empty = {"signal": {"injections": []}, "outputs": []}
     update_signal_index(tmp_path, empty, "orchestration-0.metadata.json")
