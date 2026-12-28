@@ -30,9 +30,7 @@ from gwmock.cli.batch import _batch_command_impl
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.parts import (
-    SplitStream,
-    _add_frames,
-    _Output,
+    _stream_directory,
     config_for_part,
     load_split_stream,
     parse_part,
@@ -895,11 +893,20 @@ def _drop_an_output(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
+def _swap_the_files(metadata: Path) -> None:
+    record = Path(metadata / f"parts/0003-of-0003/orchestration-{_SEGMENTS - 1}.metadata.json")
+    content = json.loads(record.read_text())
+    content["outputs"].reverse()
+    record.write_text(json.dumps(content))
+
+
 def _name_a_file_twice(metadata: Path) -> None:
     """In place of the one of the other detector, so that the number of channels is right."""
     record = Path(metadata / f"parts/0003-of-0003/orchestration-{_SEGMENTS - 1}.metadata.json")
     content = json.loads(record.read_text())
     content["outputs"] = [content["outputs"][0]] * 2
+    names = content["config"]["orchestration"]["signal"]["output"]["file_name"]
+    names[1] = names[0]
     record.write_text(json.dumps(content))
 
 
@@ -913,6 +920,13 @@ def _name_a_file_of_another_part(metadata: Path) -> None:
     content = json.loads(record.read_text())
     content["outputs"][0]["path"] = content["outputs"][0]["path"].replace("0003-of-0003", "0001-of-0003")
     record.write_text(json.dumps(content))
+
+
+def _configure_no_part_everywhere(metadata: Path) -> None:
+    for record in metadata.glob("parts/*/orchestration-*.metadata.json"):
+        content = json.loads(record.read_text())
+        content["config"]["orchestration"]["signal"]["output"]["output_directory"] = "signal"
+        record.write_text(json.dumps(content))
 
 
 def _configure_another_directory(metadata: Path) -> None:
@@ -943,12 +957,14 @@ def _remove_everything(metadata: Path) -> None:
         (_add_a_part_of_another_split, "different splits, of 3 and of 4"),
         (_repeat_a_part, "is not a record of part 2 of 3"),
         (_repeat_a_record, "more than one record of segment"),
-        (_drop_an_output, r"names 1 channel\(s\) for the 2 detectors"),
-        (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
+        (_drop_an_output, r"names 1 of 2 file\(s\), with 1 channel\(s\) for the 2 detectors"),
+        (_drop_an_output_everywhere, r"names 1 of 2 file\(s\), with 1 channel\(s\) for the 2 detectors"),
         (_name_a_file_twice, "more than once"),
+        (_swap_the_files, "is not the file E1-"),
         (_configure_another_directory, "output files"),
+        (_configure_no_part_everywhere, "in the 'parts/0001-of-0003' directory"),
         (_cut_a_record_short, "cannot be read as a metadata record"),
-        (_name_a_file_of_another_part, "is not in the 'parts/0003-of-0003' directory"),
+        (_name_a_file_of_another_part, "in the 'parts/0003-of-0003' directory"),
         (_remove_everything, "holds no parts"),
     ],
 )
@@ -1011,19 +1027,13 @@ def test_the_directory_is_compared_also_where_the_names_hold_directories(workspa
 
 
 def test_the_directory_of_the_stream_is_found_whatever_the_other_directories_are_named():
-    """Every path of up to three directories above the parts' and up to three below, of the names that could mislead."""
-    labels = "0001-of-0002", "0002-of-0002"
-    pieces = ("signal", "parts", *labels)
+    """Every path of up to three directories above the part's and up to three below, of the names that could mislead."""
+    pieces = ("signal", "parts", "0001-of-0002", "0002-of-0002")
     paths = [Path(*names) for length in range(4) for names in itertools.product(pieces, repeat=length)]
     assert len(paths) == 85
-    for above, below in itertools.product(paths, paths):
-        split = SplitStream(count=2)
-        files = [above / "parts" / label / below / "E1.hdf5" for label in labels]
-        _add_frames(
-            split,
-            [_Output(path, Path("record"), label, ["E1"], (0, 8)) for path, label in zip(files, labels, strict=True)],
-        )
-        assert list(split.frames) == [above / below / "E1.hdf5"]
+    for above, below, label in itertools.product(paths, paths, pieces[2:]):
+        part, name = above / "parts" / label, below / "E1.hdf5"
+        assert _stream_directory(part / name, name, part, label) == above
 
 
 @pytest.mark.requires_lalsuite
@@ -1049,6 +1059,28 @@ def test_other_directories_can_be_named_like_those_of_the_parts(workspace, outpu
         for name in names
         for segment in range(_SEGMENTS)
     }
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize(
+    "directories", [("runs", "runs/signal/parts/0002-of-0002"), ("a/parts/0001-of-0002", "a/parts/0002-of-0002")]
+)
+def test_other_output_directories_named_like_those_of_the_parts_are_told_apart(workspace, caplog, directories):
+    _write("apart.yaml", _config("apart"))
+    for index, directory in enumerate(directories, start=1):
+        _run("simulate", "apart.yaml", "--part", f"{index}/2", "--output-dir", directory)
+    message = _fails(caplog, "merge", "--parts", "metadata-apart")
+    assert f"different directories: {directories[0]}/signal and {directories[1]}/signal." in message
+
+
+@pytest.mark.requires_lalsuite
+def test_a_single_part_keeps_a_directory_named_like_its_own_in_the_file_names(workspace):
+    config = _config("single")
+    config["orchestration"]["signal"]["output"]["file_name"] = "a/parts/0001-of-0001/{{ detectors }}-{{ counter }}.hdf5"
+    _write("single.yaml", config)
+    _run("simulate", "single.yaml", "--part", "1/1")
+    _run("merge", "--parts", "metadata-single")
+    assert len(list(Path("output-single/signal/a/parts/0001-of-0001").glob("*.hdf5"))) == 2 * _SEGMENTS
 
 
 @pytest.mark.requires_lalsuite

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.cli.utils.metadata import with_private_details, withholds_record
 from gwmock.cli.utils.streams import segment_starts
@@ -155,17 +157,6 @@ class SplitStream:
     withholds_record: bool = False
 
 
-@dataclass(frozen=True)
-class _Output:
-    """One output file of a part, as its record names it."""
-
-    path: Path
-    record: Path
-    label: str
-    channels: list[str]
-    span: tuple[float, float]
-
-
 def _read_part_records(directory: Path, complete: _Complete) -> list[tuple[Path, dict[str, Any]]]:
     records = []
     for file in directory.glob("*.metadata.json"):
@@ -274,7 +265,7 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
     missing = sorted(set(range(1, count + 1)) - set(directories))
     covered: dict[int, str] = {}
     versions: set[str] = set()
-    outputs: list[_Output] = []
+    written_to: dict[frozenset[Path], str] = {}
     for index, directory in directories.items():
         by_segment: dict[int, dict[str, Any]] = {}
         for file, record in _read_part_records(directory, complete):
@@ -290,7 +281,7 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
                 )
             by_segment[part["segment"]] = part
             split.withholds_record = split.withholds_record or withholds_record(record)
-            outputs += _outputs(file, record, directory.name)
+            written_to.setdefault(_add_outputs(split, file, record, directory.name), directory.name)
             versions.add(json.dumps([record.get("gwmock_version"), record.get("subpackage_versions")]))
         if by_segment:
             _check_segments(directory.name, by_segment)
@@ -312,75 +303,62 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
     uncovered = sorted(set(range(n_segments)) - covered.keys())
     if uncovered:
         raise ValueError(f"No part wrote segment(s) {', '.join(map(str, uncovered))} of the run. Nothing was merged.")
-    _add_frames(split, outputs)
+    if len(written_to) > 1:
+        (one, label), (other, other_label) = list(written_to.items())[:2]
+        raise ValueError(
+            f"Parts {label} and {other_label} were written to different directories: {', '.join(map(str, sorted(one)))} "
+            f"and {', '.join(map(str, sorted(other)))}. Run every part with the same output directory. Nothing was merged."
+        )
     if len(versions) > 1:
         logger.warning("The parts were made with different package versions: %s", "; ".join(sorted(versions)))
     return split
 
 
-def _outputs(file: Path, record: Mapping[str, Any], label: str) -> list[_Output]:
-    """The output files that one record of the part *label* names."""
-    outputs: list[_Output] = []
+def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], label: str) -> frozenset[Path]:
+    """Add one record's output files to the frames of *split*, and return the directories of the stream they are in."""
+    frames, directories = set(), set()
+    n_channels = 0
     working_directory = Path(((record.get("config") or {}).get("globals") or {}).get("working-directory") or ".")
-    for output in record.get("outputs") or []:
+    configured = record["config"]["orchestration"]["signal"]["output"]
+    # As rendered for this record, in the order of its outputs.
+    names = [Path(str(name)) for name in np.array(configured["file_name"]).flatten()]
+    outputs = record.get("outputs") or []
+    for output, name in zip(outputs, names, strict=False):
         path = Path(output["path"])
         path = path if path.is_absolute() else working_directory / path
-        if any(path == other.path for other in outputs):
+        directory = _stream_directory(path, name, Path(configured["output_directory"]), label)
+        whole = directory / name
+        if whole in frames:
             raise ValueError(
                 f"{file} names {path} more than once. The record was changed; run the part again with --overwrite. "
                 "Nothing was merged."
             )
         channels = list(output.get("channels") or [])
-        outputs.append(_Output(path, file, label, channels, (output["t0"], output["duration"])))
+        n_channels += len(channels)
+        expected, sources = split.frames.setdefault(whole, (channels, []))
+        if channels != expected:
+            raise ValueError(f"{path} holds channels {channels}, and other parts of {whole.name} hold {expected}.")
+        split.spans[whole] = output["t0"], output["duration"]
+        sources.append((path, file))
+        frames.add(whole)
+        directories.add(directory)
     detectors = record["signal"]["detector_network"]
-    n_channels = sum(len(output.channels) for output in outputs)
-    if n_channels != len(detectors):
+    if n_channels != len(detectors) or len(outputs) != len(names):
         raise ValueError(
-            f"{file} names {n_channels} channel(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
-            "is incomplete; run the part again with --overwrite. Nothing was merged."
+            f"{file} names {len(outputs)} of {len(names)} file(s), with {n_channels} channel(s) for the {len(detectors)} "
+            f"detectors {', '.join(detectors)}. The record is incomplete; run the part again with --overwrite. Nothing was merged."
         )
-    return outputs
+    return frozenset(directories)
 
 
-def _add_frames(split: SplitStream, outputs: list[_Output]) -> None:
-    """Add the files of all parts to the frames of the unsplit stream they are parts of."""
-    directory = _stream_directory(outputs)
-    for output in outputs:
-        whole = directory / output.path.relative_to(directory / PARTS_DIRECTORY / output.label)
-        expected, sources = split.frames.setdefault(whole, (output.channels, []))
-        if output.channels != expected:
-            raise ValueError(
-                f"{output.path} holds channels {output.channels}, and other parts of {whole.name} hold {expected}."
-            )
-        split.spans[whole] = output.span
-        sources.append((output.path, output.record))
+def _stream_directory(path: Path, name: Path, configured: Path, label: str) -> Path:
+    """The directory of the unsplit stream that the part *label* wrote *name* for, as *path*.
 
-
-def _stream_directory(outputs: list[_Output]) -> Path:
-    """The directory of the unsplit stream: the one that has every file in the ``parts/<label>`` of its own part.
-
-    One path can hold ``parts/<label>`` more than once, as the directories above the stream's and those in a file name
-    can be named like a part's. The files of two parts have only one such directory in common, since below any other
-    one their paths would go on with the same label. A single part leaves the choice, and its last one is taken.
+    Both *path* without *name* and the *configured* directory end in the part's own ``parts/<label>``. Only the end is
+    looked at: directories above it and in *name* can be named like a part's too.
     """
-    common: set[Path] = set()
-    for output in outputs:
-        wanted = (PARTS_DIRECTORY, output.label)
-        pieces = output.path.parts
-        found = {Path(*pieces[:at]) for at in range(len(pieces) - 2) if pieces[at : at + 2] == wanted}
-        if not found:
-            raise ValueError(
-                f"{output.path} is not in the '{'/'.join(wanted)}' directory its record belongs to. Nothing was merged."
-            )
-        if common and common.isdisjoint(found):
-            one, other = (max(directories, key=_depth) for directories in (common, found))
-            raise ValueError(
-                f"The parts were written to different directories: {one} and {other}. Run every part with the same "
-                "output directory. Nothing was merged."
-            )
-        common = common & found or found
-    return max(common, key=_depth)
-
-
-def _depth(path: Path) -> int:
-    return len(path.parts)
+    own = (PARTS_DIRECTORY, label)
+    part, end = path.parts[: -len(name.parts)], path.parts[-len(name.parts) :]
+    if end != name.parts or not part[-2:] == configured.parts[-2:] == own:
+        raise ValueError(f"{path} is not the file {name} in the '{'/'.join(own)}' directory its record belongs to.")
+    return Path(*part[:-2])

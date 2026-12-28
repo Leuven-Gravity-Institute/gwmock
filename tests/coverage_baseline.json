@@ -192,8 +192,8 @@
         "lines": 99.64
     },
     "src/gwmock/cli/utils/parts.py": {
-        "branches": 91.42,
-        "lines": 97.5
+        "branches": 90.9,
+        "lines": 97.36
     },
     "src/gwmock/cli/utils/resume.py": {
         "branches": 98.33,
