@@ -128,8 +128,8 @@
         "lines": 94.02
     },
     "src/gwmock/cli/simulate_utils.py": {
-        "branches": 99.49,
-        "lines": 99.9
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/__init__.py": {
         "branches": 100.0,
@@ -138,6 +138,10 @@
     "src/gwmock/cli/utils/backend_resolver.py": {
         "branches": 82.25,
         "lines": 85.98
+    },
+    "src/gwmock/cli/utils/batch_record.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/checkpoint.py": {
         "branches": 92.22,
@@ -171,6 +175,14 @@
         "branches": 91.17,
         "lines": 94.73
     },
+    "src/gwmock/cli/utils/index_contents.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/utils/index_file.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
     "src/gwmock/cli/utils/metadata.py": {
         "branches": 93.82,
         "lines": 95.84
@@ -182,6 +194,10 @@
     "src/gwmock/cli/utils/parts.py": {
         "branches": 89.39,
         "lines": 95.72
+    },
+    "src/gwmock/cli/utils/resume.py": {
+        "branches": 98.33,
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/retry.py": {
         "branches": 0.0,
