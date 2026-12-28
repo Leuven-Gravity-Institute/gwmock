@@ -22,6 +22,7 @@ from gwmock_data.multichannel_series import ON_GRID_EPOCH_METADATA_KEY, ON_GRID_
 
 from gwmock.cli.utils.config import Config, PopulationPart
 from gwmock.data.time_series.time_series import TimeSeries
+from gwmock.data.time_series.time_series_list import TimeSeriesList
 from gwmock.utils.errors import DeterministicRefusalError
 
 _START = 1577491296.0
@@ -93,6 +94,8 @@ def _orchestrator(
     adapter: _AnalyticAdapter,
     events: list[dict[str, Any]],
     segment_duration: float = _SEGMENT_DURATION,
+    n_segments: int = _N_SEGMENTS,
+    gap: float = 0.0,
 ):
     from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 
@@ -103,7 +106,8 @@ def _orchestrator(
                 "simulator-arguments": {
                     "sampling-frequency": _SAMPLING_FREQUENCY,
                     "duration": segment_duration,
-                    "total-duration": _N_SEGMENTS * segment_duration,
+                    "total-duration": n_segments * segment_duration + (n_segments - 1) * gap,
+                    "segment-gap": gap,
                     "start-time": _START,
                     "seed": 20261212,
                 },
@@ -415,6 +419,74 @@ def test_a_window_is_trimmed_to_a_segment_that_is_not_a_whole_number_of_samples(
         orchestrator.update_state()
 
 
+def _crossing() -> list[dict[str, Any]]:
+    """Signals generated whole over one and over several boundaries, and two generated in windows."""
+    return [
+        _SHORT,
+        _LONG,
+        {"coa_time": _START + 34.0, "lead": 40.0, "tail": 3.0, "frequency": 0.31, "windowed": False},
+        {"coa_time": _START + 49.0, "lead": 5.0, "tail": 2.0, "frequency": 1.7, "windowed": False},
+        {"coa_time": _START + 60.0, "lead": 35.0, "tail": 1.0, "frequency": 0.9, "windowed": True},
+    ]
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+@pytest.mark.parametrize(("duration", "gap"), [(16.0, 0.0), (16.0, 2.0), (16.9, 0.0)])  # 16.9 s is 1081.6 samples
+def test_the_parts_write_the_segments_of_the_whole_run_once(tmp_path, count, gap, duration):
+    """Bit for bit: a part begins with what the whole run carries into its first segment."""
+    timing = {"segment_duration": duration, "gap": gap}
+    whole = _run(_orchestrator(tmp_path / "whole", _AnalyticAdapter(), _crossing(), **timing))
+    assert all(np.any(data) for data, _ in whole)
+    written = []
+    for index in range(1, count + 1):
+        adapter = _AnalyticAdapter()
+        part = _orchestrator(tmp_path / str(index), adapter, _crossing(), **timing)
+        part.part = PopulationPart(index=index, count=count)
+        segment = first = part.begin_part()
+        while segment == first or not part.part_ends_with(segment - 1):
+            ((data, events),) = _run(part, 1)
+            np.testing.assert_array_equal(data, whole[segment][0])
+            assert events == whole[segment][1]
+            written.append(segment)
+            segment += 1
+        starts = part._written_epochs()[first:segment]
+        assert {start for _, start, _ in adapter.windows} <= set(starts)  # no window outside the part
+    assert written == list(range(_N_SEGMENTS))
+
+
+@pytest.mark.requires_lalsuite
+def test_each_event_inside_a_gap_is_recorded_by_one_part(tmp_path):
+    """Between two parts too, and behind a signal that lasts into the next one."""
+    events = [
+        {"coa_time": _START + 15.0, "lead": 2.0, "tail": 6.0, "frequency": 1.0, "windowed": False},
+        {"coa_time": _START + 17.0, "lead": 0.5, "tail": 0.5, "frequency": 1.0, "windowed": False},
+        {"coa_time": _START + 17.5, "lead": 0.3, "tail": 3.0, "frequency": 1.0, "windowed": False},
+        {"coa_time": _START + 18.0, "lead": 0.5, "tail": 0.5, "frequency": 1.0, "windowed": False},
+    ]
+    recorded = []
+    for index in (1, 2, 3, 4):
+        part = _orchestrator(tmp_path / str(index), _AnalyticAdapter(), events, gap=4.0)
+        part.part = PopulationPart(index=index, count=4)
+        part.begin_part()
+        _run(part, 1)
+        recorded += [record["event_id"] for record in part._gap_excluded_events]
+    assert sorted(recorded) == [1, 3]
+
+
+@pytest.mark.requires_lalsuite
+def test_a_segment_tried_again_begins_with_the_same_signals(tmp_path):
+    """A part that fails in its first segment goes back to the state before it, and carries the signals in again."""
+    part = _orchestrator(tmp_path, _AnalyticAdapter(), _crossing())
+    part.part = PopulationPart(index=2, count=2)
+    part.begin_part()
+    before = part.state
+    first = np.asarray(part.simulate().signal_segment[0].value)
+    part.state, part.cached_data_chunks = before, TimeSeriesList()
+    np.testing.assert_array_equal(np.asarray(part.simulate().signal_segment[0].value), first)
+    assert np.any(first)
+
+
 def _balance_population() -> list[dict[str, Any]]:
     """Twenty short signals over the run, and four of 40 to 60 s, two of them under way when it starts."""
     short = [
@@ -428,13 +500,64 @@ def _balance_population() -> list[dict[str, Any]]:
     return [*short, *long]
 
 
-def _parts(tmp_path: Path, adapter: type[_AnalyticAdapter], events: list[dict[str, Any]], count: int) -> list[Any]:
+def _parts(
+    tmp_path: Path,
+    adapter: type[_AnalyticAdapter],
+    events: list[dict[str, Any]],
+    count: int,
+    segments: tuple[float, int] = (_SEGMENT_DURATION, _N_SEGMENTS),
+) -> list[Any]:
     parts = []
     for index in range(1, count + 1):
-        part = _orchestrator(tmp_path / f"{count}-{index}", adapter(), events)
+        part = _orchestrator(tmp_path / f"{count}-{index}", adapter(), events, *segments)
         part.part = PopulationPart(index=index, count=count)
         parts.append(part)
     return parts
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("count", [2, 3, 5, 32])
+def test_parts_hold_blocks_of_equal_signal_length(tmp_path, count):
+    """Four long signals fill the start and the end of the run, and twenty short ones are spread over it."""
+    events = _balance_population()
+    plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, count, (2.0, 32))]
+
+    assert len({plan.split_sha256 for plan in plans}) == 1
+    assert [plan.first_segment for plan in plans[1:]] == [plan.next_first_segment for plan in plans[:-1]]
+    assert (plans[0].first_segment, plans[-1].next_first_segment) == (0, 32)
+
+    def cost(segment: int) -> float:
+        start = _START + 2.0 * segment
+        inside = (
+            min(event["coa_time"] + event["tail"], start + 2.0) - max(event["coa_time"] - event["lead"], start)
+            for event in events
+        )
+        return 2.0 + sum(max(seconds, 0.0) for seconds in inside)
+
+    costs = [cost(segment) for segment in range(32)]
+    work = [sum(costs[plan.first_segment : plan.next_first_segment]) for plan in plans]
+    assert max(work) <= sum(work) / count + max(costs)
+    if count == 3:  # equal numbers of segments give the longest part a third more than the mean
+        assert max(work) < 1.1 * sum(work) / count
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("missing", ["tail", "coa_time"])
+def test_parts_have_equal_numbers_of_segments_where_a_length_is_unknown(tmp_path, monkeypatch, missing):
+    events = [dict(event) for event in _balance_population()]
+    if missing == "tail":
+        monkeypatch.setattr(_AnalyticAdapter, "post_coalescence_duration", lambda *_, **__: None)
+    else:
+        events[0]["coa_time"] = None
+    plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, 2)]
+    assert [plan.first_segment for plan in plans] == [0, 2]
+
+
+@pytest.mark.requires_lalsuite
+def test_more_parts_than_segments_are_refused(tmp_path):
+    part = _parts(tmp_path, _AnalyticAdapter, [_SHORT], _N_SEGMENTS + 1)[0]
+    with pytest.raises(DeterministicRefusalError, match=r"4 segment\(s\), so it cannot be split into 5 parts"):
+        part.begin_part()
 
 
 @pytest.mark.requires_lalsuite
@@ -468,6 +591,9 @@ def test_an_event_is_claimed_where_its_strain_starts(tmp_path):
     times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
     np.testing.assert_allclose(np.concatenate([d for d, _ in segments]), _strain(event, times), rtol=0.0, atol=1e-12)
 
+    parts = _parts(tmp_path / "parts", _SaysWhereTheStrainStarts, [_SHORT, event], 4)
+    assert [part._part_plan().events for part in parts] == [(), (0,), (), (1,)]
+
 
 @pytest.mark.requires_lalsuite
 def test_a_part_does_not_continue_the_state_of_another_split(tmp_path):
@@ -480,6 +606,6 @@ def test_a_part_does_not_continue_the_state_of_another_split(tmp_path):
 
     without = {key: value for key, value in state.items() if key != "split_sha256"}  # as versions before wrote it
     for foreign in (without, {**state, "split_sha256": "0" * 64}):
-        with pytest.raises(ValueError, match="among the parts differently"):
+        with pytest.raises(ValueError, match="divided the run among the parts differently"):
             part.state = foreign
     assert "split_sha256" not in _orchestrator(tmp_path / "whole", _AnalyticAdapter(), events).state

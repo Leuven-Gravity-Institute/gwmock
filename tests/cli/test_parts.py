@@ -1,9 +1,8 @@
 """One signal stream split into parts that run as separate jobs, and added up again.
 
-``gwmock simulate --part k/n`` generates one block of a stream's events, and ``gwmock merge --parts`` adds the
-blocks up. The reference throughout is the same configuration run whole, with real waveforms: the split must
-give its frames back to the rounding of the additions, with signals that cross frame boundaries and frames that
-hold none.
+``gwmock simulate --part k/n`` generates one block of a stream's segments, and ``gwmock merge --parts`` puts the
+blocks together. The reference throughout is the same configuration run whole, with real waveforms: the split must
+give its frames back to the rounding of the additions, with signals that cross frame boundaries and frames that hold none.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ _DURATION = 8
 _SEGMENTS = 6
 #: Seconds after the run's start. The first two merge just after a boundary, so their inspirals begin in the
 #: frame before; the third and fourth overlap; none reaches the last frame. The event long before the run and
-#: the one after it belong to no part.
+#: the one after it reach no part.
 _COALESCENCES = (-500.0, 8.4, 16.3, 28.0, 28.7, 900.0)
 _IN_THE_RUN = 4
 
@@ -135,7 +134,7 @@ def _strain(directory: Path) -> dict[str, np.ndarray]:
 
 
 def _assert_same_frames(directory: Path, reference: dict[str, np.ndarray]) -> None:
-    """Every sample equal to the rounding of the additions: signals that overlap are added in another order."""
+    """Every sample equal to the rounding of the additions, for signals that overlap."""
     frames = _strain(directory)
     assert frames.keys() == reference.keys()
     peak = max(np.abs(strain).max() for strain in reference.values())
@@ -189,6 +188,23 @@ def test_the_parts_added_up_are_the_whole_run(workspace):
     _assert_same_frames(Path("output-split/signal"), reference)
 
 
+@pytest.mark.requires_lalsuite
+def test_each_frame_is_written_by_one_part_with_the_events_in_it(workspace):
+    records = _part_records(Path("metadata-split"))
+    assert list(records) == ["0001-of-0003", "0002-of-0003", "0003-of-0003"]
+    whole = [json.loads(Path(f"metadata-whole/orchestration-{k}.metadata.json").read_text()) for k in range(_SEGMENTS)]
+    segments = []
+    for part in records.values():
+        assert [record["population"]["part"]["last"] for record in part] == [False] * (len(part) - 1) + [True]
+        for record in part:
+            segment = record["population"]["part"]["segment"]
+            segments.append(segment)
+            assert record["signal"]["injections"] == whole[segment]["signal"]["injections"]
+    assert segments == list(range(_SEGMENTS))
+    events = {event["event_id"] for record in whole for event in record["signal"]["injections"]}
+    assert events == set(range(1, _IN_THE_RUN + 1))  # places in the catalogue
+
+
 @pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
@@ -198,6 +214,56 @@ def test_a_merged_frame_s_record_names_the_parts_it_is_made_of(workspace):
     parts = [source["population"]["part"]["index"] for source in record["source_files"].values()]
     assert parts == sorted(set(parts))
     assert not list(Path("output-split/signal").glob("*.hdf5"))
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_a_part_for_every_frame(workspace):
+    config = _write("many.yaml", _config("many"))
+    for index in range(1, _SEGMENTS + 1):
+        _run("simulate", config, "--part", f"{index}/{_SEGMENTS}")
+
+    assert [len(part) for part in _part_records(Path("metadata-many")).values()] == [1] * _SEGMENTS
+    _run("merge", "--parts", "metadata-many")
+    _assert_same_frames(Path("output-many/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_parts_of_a_run_that_generates_events_in_batches(tmp_path, monkeypatch):
+    """A part generates the signals under way at its start in a batch of other events than the whole run does."""
+    pytest.importorskip("ripplegw", reason="the [jax] extra is not installed")
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"), (6.0, 8.4))  # the second is under way in both frames
+    for tag in ("whole", "split"):
+        config = _config(tag)
+        config["globals"]["simulator-arguments"]["total-duration"] = 2 * _DURATION
+        config["orchestration"]["signal"].update({"execution": "batched", "waveform-backend": "ripple"})
+        _write(f"{tag}.yaml", config)
+    _run("simulate", "whole.yaml")
+    for index in (1, 2):
+        _run("simulate", "split.yaml", "--part", f"{index}/2")
+    records = [record for part in _part_records(Path("metadata-split")).values() for record in part]
+    assert [record["population"]["part"]["segment"] for record in records] == [0, 1]
+    _run("merge", "--parts", "metadata-split")
+    frames, reference = _strain(Path("output-split/signal")), _strain(Path("output-whole/signal"))
+    assert frames.keys() == reference.keys()
+    peak = max(np.abs(strain).max() for strain in reference.values())
+    for name, expected in reference.items():
+        np.testing.assert_allclose(frames[name], expected, rtol=0.0, atol=1e-3 * peak, err_msg=name)
+
+
+def test_more_parts_than_frames_are_refused_before_anything_is_written(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"))
+    config = _config()
+    config["batch"] = {"job-name": "many", "chunks": {"enabled": True, "n-chunks": _SEGMENTS + 1}}
+    file = _write("many.yaml", config)
+    message = "6 segment(s), so it cannot be split into 7 parts"
+    assert message in " ".join(_fails(caplog, "simulate", file, "--part", "1/7").split())
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _batch(Path(file))
+    assert sorted(str(path) for path in Path().rglob("*") if path.is_file()) == ["many.yaml", "population.csv"]
 
 
 @pytest.mark.requires_gwpy
@@ -221,6 +287,7 @@ def test_long_signals_under_way_at_the_start_are_shared_out(tmp_path, monkeypatc
         _run("simulate", split, "--part", f"{index}/3")
 
     parts = _part_records(Path("metadata-split")).values()
+    assert [len(part) for part in parts] == [2, 1, 3]  # 66, 32 and 65 s of signal and frames
     assert len({part[0]["population"]["part"]["split_sha256"] for part in parts}) == 1
     _run("merge", "--parts", "metadata-split")
     frames, reference = _strain(Path("output-split/signal")), _strain(Path("output-whole/signal"))
@@ -231,7 +298,7 @@ def test_long_signals_under_way_at_the_start_are_shared_out(tmp_path, monkeypatc
 
 
 def _as_of_the_old_split(part: Path) -> None:
-    """Rewrite a part's records as a version that gave every part the same number of events wrote them."""
+    """Rewrite a part's records as a version that divided the events among the parts wrote them."""
     for file in part.glob("*.metadata.json"):
         text, found = re.subn(r'"split_sha256": "[0-9a-f]{64}"', '"split_sha256": null', file.read_text())
         assert found
@@ -242,7 +309,7 @@ def _as_of_the_old_split(part: Path) -> None:
 def test_parts_of_the_old_split_are_not_added_to_those_of_the_new(workspace, caplog):
     _as_of_the_old_split(Path("metadata-split/parts/0002-of-0003"))
     message = _fails(caplog, "merge", "--parts", "metadata-split")
-    assert re.search("divide the .* differently", message)
+    assert "divide the run differently" in message
     assert not list(Path("output-split/signal").glob("*.hdf5"))
 
 
@@ -266,7 +333,7 @@ def test_a_part_of_the_old_split_is_not_continued(workspace, monkeypatch, caplog
     before = {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
     message = _fails(caplog, "simulate", config, "--part", "1/3", "--allow-version-change")
     assert "--ignore-checkpoint" in message
-    assert "among the parts differently" in " ".join(message.replace("\\n", " ").split())
+    assert "divided the run among the parts differently" in " ".join(message.replace("\\n", " ").split())
     assert before == {path: path.read_bytes() for path in Path("metadata-old").glob("**/*") if path.is_file()}
     _run("simulate", config, "--part", "1/3", "--overwrite", "--ignore-checkpoint")  # what the message advises
 
@@ -312,8 +379,7 @@ def test_an_interrupted_part_resumes_on_its_own(workspace, monkeypatch):
         )
         for index in (1, 2):
             _run("simulate", config, "--part", f"{index}/2")
-    whole = [r["batch_index"] for part in _part_records(Path("metadata-stopped")).values() for r in part]
-    assert len(generated) == len(whole) - 2  # the two frames written before the stops are not written again
+    assert len(generated) == _SEGMENTS - 2  # the two frames written before the stops are not written again
     _run("merge", "--parts", "metadata-stopped")
     _assert_same_frames(Path("output-stopped/signal"), _strain(Path("output-whole/signal")))
 
@@ -468,7 +534,7 @@ def test_parts_that_write_every_detector_to_one_file_add_up(workspace, channel):
 @pytest.mark.requires_gwpy
 @pytest.mark.requires_lalsuite
 def test_parts_of_a_continuous_wave_stream_in_one_gwf_file_add_up(tmp_path, monkeypatch):
-    """Every part writes every frame, with both detectors in each."""
+    """Every part writes a frame, with both detectors in it."""
     from gwpy.timeseries import TimeSeries
 
     monkeypatch.chdir(tmp_path)
@@ -515,6 +581,57 @@ def test_the_record_names_the_channels_that_are_in_each_file(workspace, shared, 
         assert output["channels"] == list(read_hdf5(Path(output["path"])))
 
 
+@pytest.mark.requires_gwpy
+@pytest.mark.requires_lalsuite
+def test_parts_of_short_frames_are_the_whole_run(tmp_path, monkeypatch):
+    """Frames of 0.2 s: added up frame by frame, the start times differ in the last bit from start + index * 0.2."""
+    monkeypatch.chdir(tmp_path)
+    _population(Path("population.csv"), (5.0, 7.0))
+    for tag in ("whole", "split"):
+        config = _config(tag)
+        config["globals"]["simulator-arguments"].update(
+            {"duration": 0.2, "total-duration": 7.2, "sampling-frequency": 4000}
+        )
+        config["orchestration"]["signal"]["minimum-frequency"] = 60
+        _write(f"{tag}.yaml", config)
+    _run("simulate", "whole.yaml")
+    for index in (1, 2):
+        _run("simulate", "split.yaml", "--part", f"{index}/2")
+    first, second = _part_records(Path("metadata-split")).values()
+    assert min(record["batch_index"] for record in second) >= 3  # where the two ways of adding up differ
+    under_way = {event["event_id"] for event in first[-1]["signal"]["injections"]}
+    assert under_way & {event["event_id"] for event in second[0]["signal"]["injections"]}
+    _run("merge", "--parts", "metadata-split")
+    _assert_same_frames(Path("output-split/signal"), _strain(Path("output-whole/signal")))
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("boundary", [1000, 1001])
+def test_a_part_has_the_events_the_whole_run_gives_its_frames(boundary, tmp_path, monkeypatch):
+    """The event starts between the end of a frame as the run adds it up and as start + index * 0.2.
+
+    1000 is a boundary inside the run and 1001 its end, up to which events belong to the run.
+    """
+    monkeypatch.chdir(tmp_path)
+    end = float(_START)
+    for _ in range(boundary):
+        end += 0.2
+    direct = _START + boundary * 0.2
+    assert end - direct > 2e-5
+    _population(Path("population.csv"), (5.0, (end + direct) / 2 - _START))
+    config = _config("fine")
+    config["globals"]["simulator-arguments"].update({"duration": 0.2, "total-duration": 1001 * 0.2})
+    config["orchestration"]["population"]["part"] = {"index": boundary, "count": 1001}
+    monkeypatch.setattr(AdapterOrchestrator, "_pre_coalescence_duration", lambda *_: 0.0)
+    checked = Config(**config)
+    part = AdapterOrchestrator.from_config(checked.orchestration, checked.globals.simulator_arguments)
+
+    assert part.begin_part() == boundary - 1
+    assert part._part_plan().events == (1,)
+    assert part._part_plan().carry_from == boundary - 1  # the event is not under way before
+    assert part.start_time.value < (end + direct) / 2 < part.end_time.value
+
+
 @pytest.mark.requires_lalsuite
 def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path, monkeypatch):
     """The second run is shorter, so it has no record of the last frames to replace the old one with."""
@@ -533,6 +650,21 @@ def test_a_part_generated_again_leaves_no_record_of_the_run_it_replaces(tmp_path
     (records,) = _part_records(Path("metadata-again")).values()
     assert [record["batch_index"] for record in records] == list(range(_SEGMENTS - 2))
     assert len(load_split_stream(Path("metadata-again")).frames) == 2 * (_SEGMENTS - 2)
+
+
+@pytest.mark.requires_lalsuite
+def test_two_parts_that_hold_one_frame_are_refused(workspace, caplog):
+    """The records name the part that wrote them, which here says it wrote a frame of the next one too."""
+    first, second = (Path(f"metadata-split/parts/000{index}-of-0003") for index in (1, 2))
+    last = max(first.glob("orchestration-*.metadata.json"), key=lambda path: int(path.name.split("-")[1].split(".")[0]))
+    records = {file: json.loads(file.read_text()) for file in second.glob("orchestration-*.metadata.json")}
+    segment = json.loads(last.read_text())["population"]["part"]["segment"]
+    for file, record in records.items():
+        record["population"]["part"]["segment"] -= 1
+        record["population"]["part"]["first_segment"] = segment
+        file.write_text(json.dumps(record))
+    assert f"both hold segment {segment}" in _fails(caplog, "merge", "--parts", "metadata-split")
+    assert not list(Path("output-split/signal").glob("*.hdf5"))
 
 
 def test_a_json_and_a_yaml_record_of_one_batch_are_refused_only_from_different_directories(tmp_path):
@@ -817,9 +949,7 @@ def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog
     shutil.rmtree("output-split/signal/parts/0002-of-0003")
     shutil.rmtree("metadata-split/parts/0002-of-0003")
     _run("simulate", "split.yaml", "--part", "2/3", "--output-dir", "elsewhere")
-    assert re.search(
-        "wrote different files|different directories", _fails(caplog, "merge", "--parts", "metadata-split")
-    )
+    assert "written to different directories" in _fails(caplog, "merge", "--parts", "metadata-split")
     assert not list(Path("output-split/signal").glob("*.hdf5"))
     assert not list(Path("elsewhere/signal").glob("*.hdf5"))
 

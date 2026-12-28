@@ -97,3 +97,7 @@ reason = "The next pull request splits a stream by time instead of by events. It
 [[change]]
 item = "coverage-lowered: src/gwmock/cli/adapter_orchestration.py"
 reason = "The removed tests covered branches of the split by events, which the next pull request takes out. It raises the entry again with the tests of the split by time."
+
+[[change]]
+item = "skip-added: tests/cli/test_parts.py::test_parts_of_a_run_that_generates_events_in_batches"
+reason = "New test of parts with 'execution: batched', which needs ripplegw, a package of the optional jax extra. The test-jax job in CI installs it and runs the test."

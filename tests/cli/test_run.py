@@ -117,7 +117,7 @@ def _with_batch(challenge: dict[str, Any], scheduler: str) -> dict[str, Any]:
     }
     challenge["sources"]["burst"]["batch"] = {"chunks": {"enabled": True, "n-chunks": 3}}
     challenge["seal"] = {}
-    challenge["globals"]["simulator-arguments"]["total-duration"] = 32  # a segment or more for each part
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 32  # a run has at least a segment for each part
     return challenge
 
 
@@ -1061,6 +1061,29 @@ def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
         ["/bin/bash", "-c", script], capture_output=True, text=True, check=True, env={"PATH": path}
     )
     assert done.stdout.split() == ["own" if has_its_own else "submitting"]
+
+
+def test_a_stream_is_split_into_no_more_parts_than_segments(challenge):
+    """A large 'n-chunks' for a short span must give the same strain, without a job for a part that has no segment."""
+    challenge["seal"] = {}
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 32
+    _write(challenge)
+    _run("--local")
+    whole = {path: _strain(path) for path in sorted(Path("output").rglob("strain/*.hdf5"))}
+    for directory in ("output", "metadata", "pipeline", "release"):
+        shutil.rmtree(directory)
+    Path("withheld.tar").unlink()
+    challenge = _with_batch(challenge, "slurm")
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = 40
+    _write(challenge)
+    _run("--local")
+    arguments = challenge["globals"]["simulator-arguments"]
+    n_segments = arguments["total-duration"] // arguments["duration"]
+    parts = {path.name for path in Path("output").rglob("parts/*")}
+    assert parts == {f"{k:04d}-of-{n_segments:04d}" for k in range(1, n_segments + 1)}
+    assert whole
+    for path, strain in whole.items():
+        np.testing.assert_allclose(_strain(path), strain, rtol=1e-12, atol=0.0)
 
 
 def test_a_source_without_events_gives_one_part(challenge):

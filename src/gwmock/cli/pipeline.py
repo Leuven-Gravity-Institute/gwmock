@@ -41,6 +41,7 @@ from gwmock.cli.utils.streams import (
     merge_globals,
     refuse_repeated_names,
     refuse_running_limits_without_effect,
+    segment_starts,
 )
 from gwmock.utils.errors import DeterministicRefusalError
 
@@ -228,7 +229,6 @@ class Pipeline:
 
     def _plan(self) -> Iterator[Job]:
         from gwmock.cli.utils.parts import config_for_part
-        from gwmock.cli.utils.streams import segment_starts
 
         self._refuse_chunks_without_effect()
         refuse_running_limits_without_effect(self._raw, self.streams)
@@ -238,6 +238,7 @@ class Pipeline:
             splits = orchestration.noise is None and orchestration.population is not None
             count = _number_of_parts(config.batch, f"stream '{stream}'") if splits else None
             if count is not None:
+                count = min(count, len(segment_starts(config)))
                 config_for_part(config, PopulationPart(index=1, count=count))  # refuses what cannot be split
             yield Job(f"{GENERATE}-{stream}", GENERATE, stream, count, (SAMPLE,), config.batch)
         merge = self._stage_batch(MERGE)
@@ -523,11 +524,6 @@ class Pipeline:
         file = self._events_file(stream)
         return None if file is None else json.loads(file.read_text(encoding="utf-8"))["events_sha256"]
 
-    def _number_of_events(self, stream: str) -> int:
-        file = self._events_file(stream)
-        assert file is not None  # noqa: S101 - only a source's stream is split
-        return json.loads(file.read_text(encoding="utf-8"))["n_events"]
-
     def _sample(self) -> None:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
         from gwmock_signal.projection.solar_system import resolve_table
@@ -579,14 +575,6 @@ class Pipeline:
             events = sampled["events"]
             if digest_events(events) != sampled["events_sha256"]:
                 raise PipelineError(f"{file} was changed after the events of stream '{stream}' were sampled.")
-        if part is not None:
-            # More parts than events would each write a frame of zeros, so the events are split into fewer.
-            index, count = (int(number) for number in part.split("/"))
-            used = min(count, max(1, self._number_of_events(stream)))
-            if index > used:
-                logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
-                return
-            part = f"{index}/{used}"
         config = self.streams[stream] if part is None else config_for_part(self.streams[stream], parse_part(part))
         begun = self._begun(task)
         if not begun.exists():

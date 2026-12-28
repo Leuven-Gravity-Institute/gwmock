@@ -36,12 +36,10 @@ The configuration cannot change once the first task has finished, except for its
 `batch` settings: a longer time limit, for example. `n-chunks` of a stream can
 change until the stream has begun.
 
-`n-chunks` is the largest number of parts. A source with fewer events is split
-into as many parts as it has events, and the tasks beyond that number end at
-once without writing anything. They still wait in the queue, so choose a number
-that suits the span. `chunks` is refused where it would have no effect: without
-`n-chunks` or `enabled`, with an unknown setting, or for noise, glitches, the
-sampling or the seal.
+`n-chunks` is the largest number of parts. A run with fewer segments is split
+into as many parts as it has segments. `chunks` is refused where it would have
+no effect: without `n-chunks` or `enabled`, with an unknown setting, or for
+noise, glitches, the sampling or the seal.
 
 To limit how many parts run at once, add `max-running` to `chunks`:
 
@@ -50,13 +48,13 @@ chunks: { enabled: true, n-chunks: 400, max-running: 50 }
 ```
 
 It applies to each stream, and to the merge of each network, on its own. A
-running part keeps the signals that reach beyond its last frame in
-`.gwmock_checkpoints/`. With long signals this takes tens of gigabytes for each
-part, so the limit also bounds the disk space. The number can change between two
-submissions. In the shared `batch` it is the default for the sources, and each
-may set its own. It is refused where it limits nothing, and beside a limit of
-the scheduler's own (`array` or `max_materialize`). `enabled: false` keeps it
-for later.
+running part keeps the signals that reach beyond its latest frame in
+`.gwmock_checkpoints/`. With many long signals this can take ten gigabytes or
+more for each part, so the limit also bounds the disk space. The number can
+change between two submissions. In the shared `batch` it is the default for the
+sources, and each may set its own. It is refused where it limits nothing, and
+beside a limit of the scheduler's own (`array` or `max_materialize`).
+`enabled: false` keeps it for later.
 
 ### Settings for the other stages
 
@@ -385,7 +383,7 @@ so it holds only what differs.
 ### Split a signal stream into parts
 
 A stream of many long signals can take more time than one job may run. Its
-events can be shared between the tasks of a job array:
+segments can be shared between the tasks of a job array:
 
 ```yaml
 streams:
@@ -411,7 +409,7 @@ gwmock simulate mdc.yaml --stream triangle-bns --part k/400
 ```
 
 which also works by hand, and without `--stream` for a file with one run. Once
-every task has finished, add the parts up:
+every task has finished, put the parts together:
 
 ```bash
 gwmock merge --parts metadata/triangle/bns
@@ -419,54 +417,55 @@ gwmock merge --parts metadata/triangle/bns
 
 The argument is the stream's metadata directory. The merged frames are written
 where the unsplit stream writes them, or to `--output-dir`, each with a metadata
-record that names the parts in it. The merge is refused, before it writes
+record that names the part it comes from. The merge is refused, before it writes
 anything, when a part is missing or unfinished, or when parts of different
 splits, configurations or populations are mixed.
 
 How the split works:
 
-- **By events.** Every part draws the whole population from the same seed and
-  generates its own block of consecutive events. The blocks have about the same
-  total signal length, so the parts take similar times even when some signals
-  last minutes and others days. The longest part exceeds the mean by at most the
-  longest single signal. For continuous waves, and where any length is unknown
-  or all are zero, the blocks have the same number of events instead. Each event
-  is generated once, also when its signal crosses several frames. Splitting the
-  run by time, with one `start-time` per job, generates such a signal again in
-  every job it reaches.
-- **Frames.** A part writes the frames its events reach and no others. One very
-  long signal can fill the share of several parts; those left without events
-  write a single frame of zeros. The space the parts need before they are merged
-  is therefore the whole run once, plus about one signal length per part. Choose
-  fewer parts for very long signals: a 1.4+1.3 solar mass binary from 2.5 Hz
-  lasts about 18 hours, which is 32 frames of 2048 s.
+- **By time.** Every part draws the whole population from the same seed and
+  writes its own block of consecutive segments. The blocks hold about the same
+  total length of signal, so the parts take similar times also when many signals
+  overlap in one stretch of the run and few in another. For continuous waves,
+  and where any length is unknown, the blocks have the same number of segments.
+  A run cannot have more parts than segments.
+- **Signals across a boundary.** A long signal that is generated one segment at
+  a time costs nothing extra: each part generates its own segments of it. A
+  signal that is generated whole is generated again by every part it reaches, so
+  choose parts that are long compared with these signals. In a month of binary
+  black holes split into 200 parts, this is estimated to add about 5% to the
+  work.
+- **Disk space.** Each frame is written by one part, so the parts take as much
+  space as the whole stream, and the merged frames as much again. Delete the
+  `parts` directories once the merged frames are checked. While a part runs, its
+  checkpoint takes space too.
 - **Files.** Part 3 of 400 writes in `parts/0003-of-0400` inside the stream's
   signal and metadata directories, and keeps its checkpoint in a directory of
   its own. Run a stopped task again and it resumes. Files of a first frame that
   was not finished are kept, renamed to end in `.interrupted-1`. A finished part
   is generated again only with `--overwrite`, which deletes its earlier metadata
-  records. Delete the `parts` directories once the merged frames are checked.
-- **Accuracy.** The merged frames equal those of the unsplit run to the rounding
-  of the additions, about `1e-16` of the strain. With `execution: batched` the
-  waveforms themselves depend slightly on which events are generated together,
-  so frames shared by two parts differ by more: `5e-4` of the peak strain in a
-  test with binary black holes.
+  records.
+- **Accuracy.** The merged frames equal those of the unsplit run exactly. With
+  `execution: batched` the waveforms depend slightly on which events are
+  generated together, so the frames that hold a signal from before the part's
+  first frame can differ: by `2.4e-4` of the peak strain in a test with binary
+  black holes.
 - **Format.** The signal output files must end in `.gwf`, `.hdf5` or `.h5`, in
   lower case. `--part` is refused for any other ending, such as `.npy`, since
   the parts could not be merged.
 - **Seed.** `globals.simulator-arguments.seed` must be set, so that every part
   draws the same population.
 - **Versions.** Run every part of a stream with the same versions of the
-  packages. A version that divides the events differently cannot continue a part
-  of another, and `gwmock merge` refuses to add such parts up.
+  packages. A version that divides the run differently cannot continue a part of
+  another, and `gwmock merge` refuses such parts. This holds for parts made
+  before the split was by time: generate them again.
 
-Noise and glitches cannot be split, by events or by time. Noise continues from
-one frame to the next, and a job that starts at a later frame would draw the
-first frame's noise again. `--part` is refused for a stream that generates them,
-and `gwmock batch` writes that stream as one job, as it does a stochastic
-background, which has no events. A stream with a
-[duty cycle](configuration.md#duty-cycle) is refused too; put the duty cycle in
-the noise stream.
+Noise and glitches cannot be split. Noise continues from one frame to the next,
+and a job that starts at a later frame would draw the first frame's noise again.
+`--part` is refused for a stream that generates them, and `gwmock batch` writes
+that stream as one job, as it does a stochastic background, which has no events.
+A stream with a [duty cycle](configuration.md#duty-cycle) is refused too; put
+the duty cycle in the noise stream.
 
 <!-- prettier-ignore -->
 !!! note "Limits on array size"
