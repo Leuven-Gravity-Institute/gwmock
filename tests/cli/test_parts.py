@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -907,8 +908,8 @@ def _name_a_file_of_another_part(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
-def _configure_another_directory(metadata: Path) -> None:
-    for record in (metadata / "parts/0002-of-0003").glob("orchestration-*.metadata.json"):
+def _configure_another_directory(metadata: Path, part: str = "0002-of-0003") -> None:
+    for record in (metadata / "parts" / part).glob("orchestration-*.metadata.json"):
         content = json.loads(record.read_text())
         content["config"]["orchestration"]["signal"]["output"]["output_directory"] += "/below"
         record.write_text(json.dumps(content))
@@ -939,6 +940,7 @@ def _remove_everything(metadata: Path) -> None:
         (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
         (_name_a_file_twice, "more than once"),
         (_configure_another_directory, "output files"),
+        (partial(_configure_another_directory, part="0001-of-0003"), "is not in the 'parts/0001-of-0003' directory"),
         (_cut_a_record_short, "cannot be read as a metadata record"),
         (_name_a_file_of_another_part, "is not in the 'parts/0003-of-0003' directory"),
         (_remove_everything, "holds no parts"),
