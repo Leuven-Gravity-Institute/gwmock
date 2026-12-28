@@ -30,6 +30,7 @@ everything -- so the condition to revisit is a *reader-writer from another proce
 from __future__ import annotations
 
 import contextlib
+import inspect
 import multiprocessing as mp
 import os
 import threading
@@ -41,7 +42,7 @@ from typing import Any
 import pytest
 import yaml
 
-from gwmock.cli.simulate_utils import update_metadata_index
+from gwmock.cli.simulate_utils import _exclusive_index_lock, update_metadata_index
 
 pytestmark = pytest.mark.unit
 
@@ -58,7 +59,7 @@ def _writer(directory: str, name: str, batch: int, ready: Barrier, barrier: Barr
     This one is armed on the read, and timed, because under the fix the second process is locked
     out and can never arrive.
     """
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(_exclusive_index_lock)
 
     real_load = module.yaml.safe_load
 
@@ -149,7 +150,7 @@ def test_a_failed_write_leaves_the_previous_index_intact(tmp_path: Path, monkeyp
     def _fail_to_publish(source: Any, destination: Any) -> None:
         raise OSError("no space left on device")
 
-    monkeypatch.setattr("gwmock.cli.simulate_utils.os.replace", _fail_to_publish)
+    monkeypatch.setattr("os.replace", _fail_to_publish)
     with pytest.raises(OSError, match="no space left on device"):
         update_metadata_index(tmp_path, [Path("data-1.gwf")], "orchestration-1.metadata.json")
     monkeypatch.undo()

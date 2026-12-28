@@ -33,6 +33,7 @@ path a config can name.
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import logging
@@ -43,7 +44,7 @@ import numpy as np
 import pytest
 
 from gwmock.cli import simulate_utils
-from gwmock.cli.simulate_utils import execute_plan
+from gwmock.cli.simulate_utils import execute_plan, save_batch_metadata
 from gwmock.cli.utils import checkpoint as checkpoint_utils
 from gwmock.cli.utils.checkpoint import ForeignCheckpointError, run_fingerprint
 from gwmock.cli.utils.config import GlobalsConfig, PopulationConfig, SimulatorConfig, SimulatorOutputConfig
@@ -95,7 +96,8 @@ def test_swapping_the_population_behind_a_resume_is_refused(tmp_path: Path, monk
     population.write_text(OLD_CATALOGUE)
 
     # Fail the last batch, so the run stops with a checkpoint on disk instead of cleaning it up.
-    real_save = simulate_utils.save_metadata_record
+    record_module = inspect.getmodule(save_batch_metadata)
+    real_save = record_module.save_metadata_record
 
     def _fail_on_the_last_batch(*args, **kwargs):
         record = args[0] if args else kwargs.get("record")
@@ -103,7 +105,7 @@ def test_swapping_the_population_behind_a_resume_is_refused(tmp_path: Path, monk
             raise RuntimeError("interrupted")
         return real_save(*args, **kwargs)
 
-    monkeypatch.setattr(simulate_utils, "save_metadata_record", _fail_on_the_last_batch)
+    monkeypatch.setattr(record_module, "save_metadata_record", _fail_on_the_last_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         execute_plan(_plan(checkpoint_directory, population), output_directory, metadata_directory, overwrite=True)
     monkeypatch.undo()
@@ -226,14 +228,15 @@ def test_the_recorded_fingerprint_is_what_the_next_run_compares(
     population.write_text(OLD_CATALOGUE)
     plan = _plan(checkpoint_directory, population)
 
-    real_save = simulate_utils.save_metadata_record
+    record_module = inspect.getmodule(save_batch_metadata)
+    real_save = record_module.save_metadata_record
 
     def _fail_on_the_last_batch(*args, **kwargs):
         if "mock-2" in str(kwargs.get("metadata_file", "")) or "mock-2" in str(args[0] if args else ""):
             raise RuntimeError("interrupted")
         return real_save(*args, **kwargs)
 
-    monkeypatch.setattr(simulate_utils, "save_metadata_record", _fail_on_the_last_batch)
+    monkeypatch.setattr(record_module, "save_metadata_record", _fail_on_the_last_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         execute_plan(plan, output_directory, metadata_directory, overwrite=True)
     monkeypatch.undo()
@@ -434,14 +437,15 @@ def test_a_real_resume_over_a_remote_population_reports_the_gap(
             )
         return plan
 
-    real_save = simulate_utils.save_metadata_record
+    record_module = inspect.getmodule(save_batch_metadata)
+    real_save = record_module.save_metadata_record
 
     def _fail_on_the_last_batch(*args, **kwargs):
         if "mock-2" in str(kwargs.get("metadata_file", "")) or "mock-2" in str(args[0] if args else ""):
             raise RuntimeError("interrupted")
         return real_save(*args, **kwargs)
 
-    monkeypatch.setattr(simulate_utils, "save_metadata_record", _fail_on_the_last_batch)
+    monkeypatch.setattr(record_module, "save_metadata_record", _fail_on_the_last_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         execute_plan(_plan_with_remote(), output_directory, metadata_directory, overwrite=True)
     monkeypatch.undo()
