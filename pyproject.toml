@@ -242,7 +242,13 @@ output = "coverage.xml"
 src = ["src"]
 tests = ["tests"]
 record = "tests/spec_changes.toml"
-settings = ["tool.pytest", "tool.coverage", "tool.ruff", "tool.pyright"]
+settings = [
+  "tool.pytest",
+  "tool.coverage",
+  "tool.ruff",
+  "tool.pyright",
+  "tool.importlinter",
+]
 # The first three are the defaults of suiteguard; then the settings of the other linters, and the outputs
 # that the end-to-end runs must reproduce.
 files = [
@@ -308,6 +314,7 @@ strict = [
   "src/gwmock/cli/repository/utils.py",
   "src/gwmock/cli/repository/verify.py",
   "src/gwmock/cli/run.py",
+  "src/gwmock/cli/utils/__init__.py",
   "src/gwmock/cli/utils/segment_layout.py",
   "src/gwmock/data/__init__.py",
   "src/gwmock/data/serialize/__init__.py",
@@ -325,8 +332,38 @@ strict = [
   "src/gwmock/utils/download.py",
   "src/gwmock/utils/errors.py",
   "src/gwmock/utils/retry.py",
+  "src/gwmock/utils/segment_layout.py",
   "src/gwmock/version.py",
 ]
+
+[tool.importlinter]
+# Which part of the package may import which. A commit hook checks it, and pre-commit.ci runs that hook on
+# every pull request. gwmock/__init__.py has no layer of its own: what it imports counts for each part that
+# imports from it, which gwmock.simulator does.
+root_package = "gwmock"
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "A part of gwmock imports only from the layers below its own"
+type = "layers"
+containers = ["gwmock"]
+# From the top down. Parts that share a line do not import from each other.
+layers = [
+  "cli",
+  "mixin",
+  "noise | signal | population | simulator | monitor | repository",
+  "data | strain_schema",
+  "utils | _optional",
+  "version",
+]
+# Each new part of the package has to be given a layer. import-linter skips a folder without __init__.py
+# and compiled modules; tests/test_source_tree.py fails on them.
+exhaustive = true
+exhaustive_ignores = ["__main__"]
+broken_contract_guidance = """
+Move the code that both parts need down to a layer that both may import from: gwmock.utils, or gwmock.data \
+for code that works on time series. Or let the caller, such as gwmock.cli, pass the value in. A new part of \
+the package goes into `layers`, in the lowest layer that is above all it imports from."""
 
 [tool.pytest.ini_options]
 addopts = [

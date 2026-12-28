@@ -25,3 +25,15 @@ reason = "Adds a commit hook that runs pyright. pre-commit.ci skips it, because 
 [[change]]
 item = "setting-changed: pyproject.toml [tool.suiteguard.spec]"
 reason = "Adds tool.pyright to the watched settings, so that a later change to them, such as taking a file off the strict list, has to be declared. Nothing is removed."
+
+[[change]]
+item = "setting-changed: .pre-commit-config.yaml"
+reason = "Adds a commit hook that checks the layers of the package with import-linter. pre-commit.ci runs it too. No other hook changes."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.pyright]"
+reason = "Adds two files that pass strict mode to the strict list. Nothing is removed."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.suiteguard.spec]"
+reason = "Adds tool.importlinter to the watched settings, so that a later change to the layers has to be declared. Nothing is removed."

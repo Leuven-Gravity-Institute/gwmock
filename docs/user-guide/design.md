@@ -114,6 +114,19 @@ src/gwmock/
 └── version.py
 ```
 
+Each part imports only from the layers below its own:
+
+1. `cli`
+2. `mixin`
+3. `noise`, `signal`, `population`, `simulator`, `monitor` and `repository`,
+   which do not import from each other
+4. `data` and `strain_schema`
+5. `utils` and `_optional`
+6. `version`
+
+A commit hook checks this; the layers are under `[tool.importlinter]` in
+`pyproject.toml`.
+
 Full API documentation for every module is in the
 [API Reference](../reference/index.md); tests mirror this layout under `tests/`.
 
