@@ -21,6 +21,7 @@ the packages that write a run, and a resume under others is refused unless the u
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from importlib.metadata import PackageNotFoundError
@@ -29,7 +30,7 @@ from pathlib import Path
 import pytest
 
 from gwmock.cli import simulate_utils
-from gwmock.cli.simulate_utils import execute_plan
+from gwmock.cli.simulate_utils import execute_plan, save_batch_metadata
 from gwmock.cli.utils import checkpoint
 from gwmock.cli.utils.checkpoint import (
     RUN_PACKAGES,
@@ -69,7 +70,8 @@ def interrupted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str
         "metadata": tmp_path / "metadata",
         "checkpoints": tmp_path / "checkpoints",
     }
-    real_save = simulate_utils.save_metadata_record
+    record_module = inspect.getmodule(save_batch_metadata)
+    real_save = record_module.save_metadata_record
 
     def _fail_on_the_last_batch(*args, **kwargs):
         record = args[0] if args else kwargs.get("record")
@@ -78,7 +80,7 @@ def interrupted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str
         return real_save(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(simulate_utils, "save_metadata_record", _fail_on_the_last_batch)
+        patch.setattr(record_module, "save_metadata_record", _fail_on_the_last_batch)
         with pytest.raises(RuntimeError, match="interrupted"):
             execute_plan(_plan(paths["checkpoints"]), paths["output"], paths["metadata"], overwrite=True)
     saved = json.loads((paths["checkpoints"] / "simulation.checkpoint.json").read_text())

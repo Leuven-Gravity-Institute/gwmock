@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,8 @@ import yaml
 
 from gwmock.cli import simulate_utils
 from gwmock.cli.simulate_utils import update_signal_index
+
+LOCK_MODULE = inspect.getmodule(simulate_utils._exclusive_index_lock)
 
 pytestmark = pytest.mark.unit
 
@@ -94,9 +97,9 @@ def _without_fcntl(monkeypatch: pytest.MonkeyPatch) -> None:
     their return to this path would be a regression -- but they are tripwires, and nothing here
     simulates Windows.
     """
-    monkeypatch.setattr(simulate_utils, "fcntl", None)
-    monkeypatch.delattr(simulate_utils.os, "fchmod", raising=False)
-    monkeypatch.delattr(simulate_utils.os, "fchown", raising=False)
+    monkeypatch.setattr(LOCK_MODULE, "fcntl", None)
+    monkeypatch.delattr("os.fchmod", raising=False)
+    monkeypatch.delattr("os.fchown", raising=False)
 
 
 def _with_flock_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -110,7 +113,7 @@ def _with_flock_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
         def flock(_fileno: int, _operation: int) -> None:
             raise OSError(errno.ENOLCK, "no locks available")
 
-    monkeypatch.setattr(simulate_utils, "fcntl", _RejectingFcntl)
+    monkeypatch.setattr(LOCK_MODULE, "fcntl", _RejectingFcntl)
 
 
 @pytest.mark.parametrize("degrade", [_without_fcntl, _with_flock_unsupported], ids=["no-fcntl", "flock-rejected"])

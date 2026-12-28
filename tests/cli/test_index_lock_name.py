@@ -22,14 +22,21 @@ These tests change the suffix and require every writer to record into the file t
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from gwmock.cli import simulate_utils
-from gwmock.cli.simulate_utils import rebuild_signal_index, update_signal_index
+from gwmock.cli.simulate_utils import (
+    _exclusive_index_lock,
+    _index_lock_file,
+    rebuild_signal_index,
+    update_signal_index,
+)
+
+LOCK_MODULE = inspect.getmodule(_exclusive_index_lock)
 
 SUFFIX = ".guard"
 
@@ -44,15 +51,15 @@ def _batch(events: list[tuple[int, float]]) -> dict[str, Any]:
 @pytest.fixture
 def locked(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Change the suffix, and collect the sidecars the lock taker locks."""
-    monkeypatch.setattr(simulate_utils, "INDEX_LOCK_SUFFIX", SUFFIX)
+    monkeypatch.setattr(inspect.getmodule(_index_lock_file), "INDEX_LOCK_SUFFIX", SUFFIX)
     seen: list[Path] = []
-    align = simulate_utils._align_lock_mode
+    align = LOCK_MODULE._align_lock_mode
 
     def spy(lock_file: Path, index_file: Path) -> None:
         seen.append(lock_file)
         align(lock_file, index_file)
 
-    monkeypatch.setattr(simulate_utils, "_align_lock_mode", spy)
+    monkeypatch.setattr(LOCK_MODULE, "_align_lock_mode", spy)
     return seen
 
 
@@ -68,7 +75,7 @@ def _assert_recorded_beside_the_lock(directory: Path, locked: list[Path]) -> Non
     ]
 
 
-@pytest.mark.skipif(simulate_utils.fcntl is None, reason="the index is locked only where fcntl exists")
+@pytest.mark.skipif(LOCK_MODULE.fcntl is None, reason="the index is locked only where fcntl exists")
 def test_an_update_records_its_digest_in_the_sidecar_it_locks(tmp_path: Path, locked: list[Path]) -> None:
     metadata = _batch([(11, 111.0)])
     (tmp_path / "orchestration-0.metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -76,7 +83,7 @@ def test_an_update_records_its_digest_in_the_sidecar_it_locks(tmp_path: Path, lo
     _assert_recorded_beside_the_lock(tmp_path, locked)
 
 
-@pytest.mark.skipif(simulate_utils.fcntl is None, reason="the index is locked only where fcntl exists")
+@pytest.mark.skipif(LOCK_MODULE.fcntl is None, reason="the index is locked only where fcntl exists")
 def test_a_rebuild_records_its_digest_in_the_sidecar_it_locks(tmp_path: Path, locked: list[Path]) -> None:
     (tmp_path / "orchestration-0.metadata.json").write_text(json.dumps(_batch([(11, 111.0)])), encoding="utf-8")
     rebuild_signal_index(tmp_path)

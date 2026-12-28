@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import inspect
 import logging
 import os
 import re
@@ -68,7 +69,7 @@ def _forget_degraded_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture rather than a call inside the refusal helper: doing it there is what hid the case where a
     mount recovers and degrades again, since every episode looked like the first.
     """
-    monkeypatch.setattr(simulate_utils, "_DEGRADED_TARGETS", set())
+    monkeypatch.setattr(inspect.getmodule(simulate_utils._note_flush_outcome), "_DEGRADED_TARGETS", set())
 
 
 def _metadata(event_id: int, batch: int) -> dict[str, Any]:

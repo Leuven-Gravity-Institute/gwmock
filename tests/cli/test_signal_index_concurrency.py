@@ -39,6 +39,7 @@ the cost of one timeout per process.
 from __future__ import annotations
 
 import errno
+import inspect
 import multiprocessing as mp
 import os
 import stat
@@ -51,7 +52,7 @@ from typing import Any
 import pytest
 import yaml
 
-from gwmock.cli.simulate_utils import update_signal_index
+from gwmock.cli.simulate_utils import _exclusive_index_lock, update_signal_index
 
 pytestmark = pytest.mark.unit
 
@@ -102,7 +103,8 @@ def _writer(
     unfixed code having never raced -- measured at 10/10 with 2.5 s of induced skew. The caller
     turns that into a loud failure.
     """
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(update_signal_index)
+    lock_module = inspect.getmodule(_exclusive_index_lock)
 
     original = module._withdraw_batch
 
@@ -121,18 +123,18 @@ def _writer(
     # Time the exclusive acquisition: under the fix exactly one child waits out the other's
     # critical section here, which is the positive evidence that the lock did the serialising.
     # On unfixed code there is no flock call at all, so this stays zero.
-    if module.fcntl is not None:
-        real_flock = module.fcntl.flock
+    if lock_module.fcntl is not None:
+        real_flock = lock_module.fcntl.flock
 
         def _timed_flock(descriptor: int, operation: int) -> Any:
-            if operation != module.fcntl.LOCK_EX:
+            if operation != lock_module.fcntl.LOCK_EX:
                 return real_flock(descriptor, operation)
             started = time.perf_counter()
             result = real_flock(descriptor, operation)
             evidence["lock_wait"] = max(evidence["lock_wait"], time.perf_counter() - started)
             return result
 
-        module.fcntl.flock = _timed_flock
+        lock_module.fcntl.flock = _timed_flock
     ready.wait(timeout=30)
     update_signal_index(Path(directory), _metadata(event_id, batch), f"orchestration-{batch}.metadata.json")
 
@@ -281,7 +283,7 @@ def test_a_filesystem_without_advisory_locks_still_writes(tmp_path: Path, monkey
     storage this feature targets. The guarantee is lost there, which the docstring says; the run
     is not.
     """
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(_exclusive_index_lock)
 
     def _unsupported(descriptor: int, operation: int) -> None:
         raise OSError(errno.ENOLCK, "no locks available")
@@ -298,7 +300,7 @@ def test_a_refused_lock_is_not_swallowed(tmp_path: Path, monkeypatch: pytest.Mon
     The escape hatch above must not become a blanket ``except OSError``, or a genuine permission
     problem would silently drop the serialisation it is meant to enforce.
     """
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(_exclusive_index_lock)
 
     def _refused(descriptor: int, operation: int) -> None:
         raise OSError(errno.EACCES, "permission denied")
@@ -320,7 +322,7 @@ def test_a_failed_write_leaks_no_descriptor(tmp_path: Path, monkeypatch: pytest.
         raise OSError("disk on fire")
 
     before = len(os.listdir(f"/proc/{os.getpid()}/fd")) if Path("/proc/self/fd").exists() else None
-    monkeypatch.setattr("gwmock.cli.simulate_utils.yaml.safe_dump", _boom)
+    monkeypatch.setattr("yaml.safe_dump", _boom)
     for batch in range(1, 6):
         with pytest.raises(OSError, match="disk on fire"):
             update_signal_index(tmp_path, _metadata(11 + batch, batch), f"orchestration-{batch}.metadata.json")
@@ -354,7 +356,7 @@ def test_index_survives_a_write_that_fails_partway(tmp_path: Path, monkeypatch: 
     def _fail_to_publish(source, destination):  # type: ignore[no-untyped-def]
         raise OSError("no space left on device")
 
-    monkeypatch.setattr("gwmock.cli.simulate_utils.os.replace", _fail_to_publish)
+    monkeypatch.setattr("os.replace", _fail_to_publish)
     with pytest.raises(OSError, match="no space left on device"):
         update_signal_index(tmp_path, _metadata(8, 1), "orchestration-1.metadata.json")
     monkeypatch.undo()
