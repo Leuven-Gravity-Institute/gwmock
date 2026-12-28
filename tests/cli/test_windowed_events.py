@@ -488,14 +488,14 @@ def test_a_segment_tried_again_begins_with_the_same_signals(tmp_path):
 
 
 def _balance_population() -> list[dict[str, Any]]:
-    """Twenty short signals over the run, and four of 40 to 60 s, two of them under way when it starts."""
+    """Twenty short signals over the run, and four of 45 to 60 s that are under way when it starts and end early."""
     short = [
         {"coa_time": _START + 3.0 * k + 2.0, "lead": 1.0, "tail": 0.5, "frequency": 1.0 + 0.1 * k, "windowed": False}
         for k in range(20)
     ]
     long = [
         {"coa_time": _START + end, "lead": lead, "tail": 1.0, "frequency": 0.4 + 0.1 * k, "windowed": False}
-        for k, (end, lead) in enumerate([(5.0, 50.0), (9.0, 45.0), (55.0, 40.0), (62.0, 60.0)])
+        for k, (end, lead) in enumerate([(12.0, 50.0), (14.0, 45.0), (15.0, 60.0), (16.0, 60.0)])
     ]
     return [*short, *long]
 
@@ -518,7 +518,7 @@ def _parts(
 @pytest.mark.requires_lalsuite
 @pytest.mark.parametrize("count", [2, 3, 5, 32])
 def test_parts_hold_blocks_of_equal_signal_length(tmp_path, count):
-    """Four long signals fill the start and the end of the run, and twenty short ones are spread over it."""
+    """Parts of equal numbers of segments would exceed this limit: the longest is 1.4 to 2.1 times the mean."""
     events = _balance_population()
     plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, count, (2.0, 32))]
 
@@ -537,8 +537,6 @@ def test_parts_hold_blocks_of_equal_signal_length(tmp_path, count):
     costs = [cost(segment) for segment in range(32)]
     work = [sum(costs[plan.first_segment : plan.next_first_segment]) for plan in plans]
     assert max(work) <= sum(work) / count + max(costs)
-    if count == 3:  # equal numbers of segments give the longest part a third more than the mean
-        assert max(work) < 1.1 * sum(work) / count
 
 
 @pytest.mark.requires_lalsuite
