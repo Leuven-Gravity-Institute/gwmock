@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import copy
 import csv
+import itertools
 import json
 import re
 import shutil
 import subprocess
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,14 @@ from gwmock.cli.adapter_orchestration import AdapterOrchestrator
 from gwmock.cli.batch import _batch_command_impl
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import Config, PopulationPart
-from gwmock.cli.utils.parts import config_for_part, load_split_stream, parse_part
+from gwmock.cli.utils.parts import (
+    SplitStream,
+    _add_frames,
+    _Output,
+    config_for_part,
+    load_split_stream,
+    parse_part,
+)
 from gwmock.cli.utils.simulation_plan import _dedupe_metadata_files_prefer_json
 from gwmock.simulator.base import Simulator
 from gwmock.strain_schema import read_run_metadata
@@ -908,8 +915,8 @@ def _name_a_file_of_another_part(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
-def _configure_another_directory(metadata: Path, part: str = "0002-of-0003") -> None:
-    for record in (metadata / "parts" / part).glob("orchestration-*.metadata.json"):
+def _configure_another_directory(metadata: Path) -> None:
+    for record in (metadata / "parts/0002-of-0003").glob("orchestration-*.metadata.json"):
         content = json.loads(record.read_text())
         content["config"]["orchestration"]["signal"]["output"]["output_directory"] += "/below"
         record.write_text(json.dumps(content))
@@ -940,7 +947,6 @@ def _remove_everything(metadata: Path) -> None:
         (_drop_an_output_everywhere, r"names 1 channel\(s\) for the 2 detectors"),
         (_name_a_file_twice, "more than once"),
         (_configure_another_directory, "output files"),
-        (partial(_configure_another_directory, part="0001-of-0003"), "is not in the 'parts/0001-of-0003' directory"),
         (_cut_a_record_short, "cannot be read as a metadata record"),
         (_name_a_file_of_another_part, "is not in the 'parts/0003-of-0003' directory"),
         (_remove_everything, "holds no parts"),
@@ -1004,9 +1010,33 @@ def test_the_directory_is_compared_also_where_the_names_hold_directories(workspa
     assert len(load_split_stream(Path("metadata-nested")).frames) == 2 * _SEGMENTS
 
 
+def test_the_directory_of_the_stream_is_found_whatever_the_other_directories_are_named():
+    """Every path of up to three directories above the parts' and up to three below, of the names that could mislead."""
+    labels = "0001-of-0002", "0002-of-0002"
+    pieces = ("signal", "parts", *labels)
+    paths = [Path(*names) for length in range(4) for names in itertools.product(pieces, repeat=length)]
+    assert len(paths) == 85
+    for above, below in itertools.product(paths, paths):
+        split = SplitStream(count=2)
+        files = [above / "parts" / label / below / "E1.hdf5" for label in labels]
+        _add_frames(
+            split,
+            [_Output(path, Path("record"), label, ["E1"], (0, 8)) for path, label in zip(files, labels, strict=True)],
+        )
+        assert list(split.frames) == [above / below / "E1.hdf5"]
+
+
 @pytest.mark.requires_lalsuite
-@pytest.mark.parametrize("output_directory", ["runs/parts/0001-of-0002", "runs/signal"])
-def test_file_names_can_hold_directories_named_like_those_of_the_parts(workspace, output_directory):
+@pytest.mark.parametrize(
+    "output_directory",
+    [
+        "runs/parts/0001-of-0002",
+        "runs/signal",
+        "signal/parts/0001-of-0002",
+        "parts/0002-of-0002/signal/parts/0002-of-0002",
+    ],
+)
+def test_other_directories_can_be_named_like_those_of_the_parts(workspace, output_directory):
     config = _config("alike")
     config["globals"]["output-directory"] = output_directory
     names = ["parts/0001-of-0002/E1-{{ start_time }}.hdf5", "a/signal/parts/0002-of-0002/E2-{{ start_time }}.hdf5"]
