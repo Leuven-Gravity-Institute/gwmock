@@ -181,7 +181,8 @@ def _configuration_key(record: Mapping[str, Any]) -> str:
     output = orchestration["signal"]["output"]
     output["file_name"] = record["population"]["part"]["file_name"]
     label = part_label(PopulationPart(**part))
-    output["output_directory"] = str(_stream_directory(Path(output["output_directory"]) / "file", label)[0])
+    directory, name = _stream_directory(Path(output["output_directory"]) / "file", label)
+    output["output_directory"] = str(directory / name.parent)
     settings = config.get("globals") or {}
     return json.dumps(
         [settings.get("simulator-arguments"), settings.get("output-directory"), orchestration], sort_keys=True
