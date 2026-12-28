@@ -95,8 +95,8 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
 
     Raises:
         ValueError: If the configuration cannot be split: it generates noise, has no population, has a duty
-            cycle or no seed, names an output file outside its directory, in one named like a part's or
-            one that cannot be merged, is itself a part, or has fewer segments than parts.
+            cycle or no seed, names an output file outside its directory or one that cannot be merged, is
+            itself a part, or has fewer segments than parts.
     """
     orchestration = config.orchestration
     if orchestration.population is None or orchestration.signal is None:
@@ -114,12 +114,6 @@ def config_for_part(config: Config, part: PopulationPart) -> Config:
         raise ValueError(
             f"--part gives each part an output directory of its own, and the file name {outside[0]!r} leads out of "
             "it; every part would write the same file. Put the directory in 'output-directory'."
-        )
-    alike = [str(name) for name in names if any(map(_PART_LABEL.fullmatch, Path(name).parts))]
-    if alike:
-        raise ValueError(
-            f"--part names the directories of the parts like '0001-of-0002', and the file name {alike[0]!r} holds such a "
-            "directory itself, so the merge could not tell them apart. Rename it."
         )
     unmergeable = [str(name) for name in names if Path(name).suffix not in _MERGEABLE]
     if unmergeable:
@@ -180,9 +174,10 @@ def _configuration_key(record: Mapping[str, Any]) -> str:
     # The names are rendered for each batch, so the configured ones are compared, and the directory is the part's.
     output = orchestration["signal"]["output"]
     output["file_name"] = record["population"]["part"]["file_name"]
-    label = part_label(PopulationPart(**part))
-    directory, name = _stream_directory(Path(output["output_directory"]) / "file", label)
-    output["output_directory"] = str(directory / name.parent)
+    directory = Path(output["output_directory"])
+    if directory.parts[-2:] == (PARTS_DIRECTORY, part_label(PopulationPart(**part))):
+        directory = directory.parent.parent
+    output["output_directory"] = str(directory)
     settings = config.get("globals") or {}
     return json.dumps(
         [settings.get("simulator-arguments"), settings.get("output-directory"), orchestration], sort_keys=True
@@ -322,10 +317,11 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
     frames, directories = set(), set()
     n_channels = 0
     working_directory = Path(((record.get("config") or {}).get("globals") or {}).get("working-directory") or ".")
+    configured = Path(record["config"]["orchestration"]["signal"]["output"]["output_directory"])
     for output in record.get("outputs") or []:
         path = Path(output["path"])
         path = path if path.is_absolute() else working_directory / path
-        directory, name = _stream_directory(path, label)
+        directory, name = _stream_directory(path, configured, label)
         whole = directory / name
         if whole in frames:
             raise ValueError(
@@ -350,10 +346,15 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
     return frozenset(directories)
 
 
-def _stream_directory(path: Path, label: str) -> tuple[Path, Path]:
-    """The directory of the unsplit stream and the path in it, before and after the ``parts/<label>`` in *path*."""
-    pieces = path.parts
-    for position in range(len(pieces) - 2, 0, -1):
-        if pieces[position - 1 : position + 1] == (PARTS_DIRECTORY, label):
-            return Path(*pieces[: position - 1]), Path(*pieces[position + 1 :])
+def _stream_directory(path: Path, configured: Path, label: str) -> tuple[Path, Path]:
+    """The directory of the unsplit stream and the path in it, before and after the ``parts/<label>`` in *path*.
+
+    The part's directory as *configured* is searched for whole, and from the start: a file name can hold directories
+    named like the part's too.
+    """
+    pieces, wanted = path.parts, configured.parts
+    if wanted[-2:] == (PARTS_DIRECTORY, label):
+        for end in range(len(wanted), len(pieces)):
+            if pieces[end - len(wanted) : end] == wanted:
+                return Path(*pieces[: end - 2]), Path(*pieces[end:])
     raise ValueError(f"{path} is not in the '{PARTS_DIRECTORY}/{label}' directory its record belongs to.")

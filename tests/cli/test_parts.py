@@ -807,14 +807,6 @@ def test_a_file_name_that_leads_out_of_the_part_s_directory_is_refused(name):
         config_for_part(Config(**config), PopulationPart(index=1, count=2))
 
 
-@pytest.mark.parametrize("name", ["parts/0001-of-0002/{{ counter }}.hdf5", "0002-of-0003/a/{{ counter }}.hdf5"])
-def test_a_file_name_with_a_directory_named_like_a_part_s_is_refused(name):
-    config = _config()
-    config["orchestration"]["signal"]["output"]["file_name"] = ["{{ detectors }}-{{ counter }}.hdf5", name]
-    with pytest.raises(ValueError, match="holds such a directory itself"):
-        config_for_part(Config(**config), PopulationPart(index=1, count=2))
-
-
 @pytest.mark.parametrize("name", ["frame-{{ counter }}.hdf5", "a/../frame.hdf5", "a/b/../../..frame.hdf5"])
 def test_a_file_name_that_stays_in_the_part_s_directory_is_accepted(name):
     config = _config()
@@ -1008,6 +1000,23 @@ def test_the_directory_is_compared_also_where_the_names_hold_directories(workspa
     shutil.rmtree("metadata-nested/parts/0002-of-0002")
     _run("simulate", "nested.yaml", "--part", "2/2")
     assert len(load_split_stream(Path("metadata-nested")).frames) == 2 * _SEGMENTS
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("output_directory", ["runs/parts/0001-of-0002", "runs/signal"])
+def test_file_names_can_hold_directories_named_like_those_of_the_parts(workspace, output_directory):
+    config = _config("alike")
+    config["globals"]["output-directory"] = output_directory
+    names = ["parts/0001-of-0002/E1-{{ start_time }}.hdf5", "a/signal/parts/0002-of-0002/E2-{{ start_time }}.hdf5"]
+    config["orchestration"]["signal"]["output"]["file_name"] = names
+    _write("alike.yaml", config)
+    for index in (1, 2):
+        _run("simulate", "alike.yaml", "--part", f"{index}/2")
+    assert load_split_stream(Path("metadata-alike")).frames.keys() == {
+        Path(output_directory, "signal", name.replace("{{ start_time }}", str(int(_START + _DURATION * segment))))
+        for name in names
+        for segment in range(_SEGMENTS)
+    }
 
 
 @pytest.mark.requires_lalsuite
