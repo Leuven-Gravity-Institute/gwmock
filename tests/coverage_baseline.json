@@ -180,8 +180,8 @@
         "lines": 99.64
     },
     "src/gwmock/cli/utils/parts.py": {
-        "branches": 89.06,
-        "lines": 95.67
+        "branches": 89.39,
+        "lines": 95.72
     },
     "src/gwmock/cli/utils/retry.py": {
         "branches": 0.0,
