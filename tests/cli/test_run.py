@@ -1063,7 +1063,7 @@ def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
     assert done.stdout.split() == ["own" if has_its_own else "submitting"]
 
 
-def test_a_source_without_events_gives_one_part(challenge):
+def test_a_source_without_events_still_gives_every_frame(challenge):
     challenge = _with_batch(challenge, "slurm")
     challenge["sources"]["burst"]["population"]["arguments"]["components"][0]["rate_density"] = 1e-9
     _write(challenge)
