@@ -529,8 +529,8 @@ def simulate_command(
         typer.Option(
             "--part",
             metavar="K/N",
-            help="Generate only part K of N of a signal stream, split by its events, so that N jobs can share "
-            "the work. Each part writes to directories of its own; 'gwmock merge --parts' adds them up.",
+            help="Generate only part K of N of a signal stream, a block of its segments, so that N jobs can share "
+            "the work. Each part writes to directories of its own; 'gwmock merge --parts' puts them together.",
         ),
     ] = None,
 ) -> None:

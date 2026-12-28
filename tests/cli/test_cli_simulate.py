@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import tempfile
 import time
@@ -1701,7 +1702,7 @@ class TestHostMetadata:
                     return '{"url":"https://example.invalid/repo","vcs_info":{"vcs":"git","commit_id":"abc123def"}}'
                 return None
 
-        with patch("gwmock.cli.simulate_utils.importlib_metadata.distribution", return_value=_DistributionStub()):
+        with patch("importlib.metadata.distribution", return_value=_DistributionStub()):
             host = _get_host_metadata()
 
         assert host["git_sha"] == "abc123def"
@@ -1710,10 +1711,10 @@ class TestHostMetadata:
         """With no distribution VCS metadata and no source repo, git_sha is None."""
         with (
             patch(
-                "gwmock.cli.simulate_utils.importlib_metadata.distribution",
+                "importlib.metadata.distribution",
                 side_effect=stdlib_metadata.PackageNotFoundError,
             ),
-            patch("gwmock.cli.simulate_utils._get_source_tree_git_sha", return_value=None),
+            patch.object(inspect.getmodule(_get_host_metadata), "_get_source_tree_git_sha", return_value=None),
         ):
             host = _get_host_metadata()
 
@@ -1723,10 +1724,12 @@ class TestHostMetadata:
         """When the distribution carries no VCS metadata, the source-tree commit is used."""
         with (
             patch(
-                "gwmock.cli.simulate_utils.importlib_metadata.distribution",
+                "importlib.metadata.distribution",
                 side_effect=stdlib_metadata.PackageNotFoundError,
             ),
-            patch("gwmock.cli.simulate_utils._get_source_tree_git_sha", return_value="deadbeef-dirty"),
+            patch.object(
+                inspect.getmodule(_get_host_metadata), "_get_source_tree_git_sha", return_value="deadbeef-dirty"
+            ),
         ):
             host = _get_host_metadata()
 
@@ -1745,8 +1748,8 @@ class TestHostMetadata:
                 return None
 
         with (
-            patch("gwmock.cli.simulate_utils.importlib_metadata.distribution", return_value=_DistributionStub()),
-            patch("gwmock.cli.simulate_utils._get_source_tree_git_sha") as mock_source,
+            patch("importlib.metadata.distribution", return_value=_DistributionStub()),
+            patch.object(inspect.getmodule(_get_host_metadata), "_get_source_tree_git_sha") as mock_source,
         ):
             host = _get_host_metadata()
 
@@ -1759,7 +1762,7 @@ class TestSourceTreeGitSha:
 
     def test_returns_none_when_git_missing(self):
         """No git executable on PATH yields None rather than raising."""
-        with patch("gwmock.cli.simulate_utils.shutil.which", return_value=None):
+        with patch("shutil.which", return_value=None):
             assert _get_source_tree_git_sha() is None
 
     def test_returns_commit_from_clean_tree(self):
@@ -1770,8 +1773,8 @@ class TestSourceTreeGitSha:
             return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
         with (
-            patch("gwmock.cli.simulate_utils.shutil.which", return_value="/usr/bin/git"),
-            patch("gwmock.cli.simulate_utils.subprocess.run", side_effect=_run),
+            patch("shutil.which", return_value="/usr/bin/git"),
+            patch("subprocess.run", side_effect=_run),
         ):
             assert _get_source_tree_git_sha() == "cafe1234"
 
@@ -1784,8 +1787,8 @@ class TestSourceTreeGitSha:
             return SimpleNamespace(returncode=0, stdout=" M src/gwmock/foo.py\n", stderr="")
 
         with (
-            patch("gwmock.cli.simulate_utils.shutil.which", return_value="/usr/bin/git"),
-            patch("gwmock.cli.simulate_utils.subprocess.run", side_effect=_run),
+            patch("shutil.which", return_value="/usr/bin/git"),
+            patch("subprocess.run", side_effect=_run),
         ):
             assert _get_source_tree_git_sha() == "cafe1234-dirty"
 
@@ -1796,15 +1799,15 @@ class TestSourceTreeGitSha:
             return SimpleNamespace(returncode=128, stdout="", stderr="not a git repository")
 
         with (
-            patch("gwmock.cli.simulate_utils.shutil.which", return_value="/usr/bin/git"),
-            patch("gwmock.cli.simulate_utils.subprocess.run", side_effect=_run),
+            patch("shutil.which", return_value="/usr/bin/git"),
+            patch("subprocess.run", side_effect=_run),
         ):
             assert _get_source_tree_git_sha() is None
 
     def test_returns_none_on_subprocess_error(self):
         """A subprocess failure (e.g. timeout) is swallowed to None."""
         with (
-            patch("gwmock.cli.simulate_utils.shutil.which", return_value="/usr/bin/git"),
-            patch("gwmock.cli.simulate_utils.subprocess.run", side_effect=OSError("boom")),
+            patch("shutil.which", return_value="/usr/bin/git"),
+            patch("subprocess.run", side_effect=OSError("boom")),
         ):
             assert _get_source_tree_git_sha() is None

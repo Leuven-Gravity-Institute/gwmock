@@ -176,16 +176,16 @@ not the same fact as a run without a duty cycle.
 
 Schema 1.11.0 added `population.part`, `null` for a run that is not split. For
 [one part of a split signal stream](cluster.md#split-a-signal-stream-into-parts)
-it gives the part's `index` and `count`, how many events it generates
-(`n_events`), the frame this record describes (`segment`, counted in the whole
-run), the first frame the part writes, whether this is its `last`, and
-`population_sha256`, a digest of the whole population that is the same in every
-part, and `file_name`, the output name as configured.
+it gives the part's `index` and `count`, how many events reach it (`n_events`),
+the frame this record describes (`segment`, counted in the whole run), the first
+frame the part writes, whether this is its `last`, and `population_sha256`, a
+digest of the whole population that is the same in every part, and `file_name`,
+the output name as configured.
 
 Schema 1.12.0 added `population.events_sha256`, a digest of the run's event
 list. It is equal for two streams that inject the same events, such as one
 source in two networks. It also added `population.part.split_sha256`, a digest
-of which events each part generates. That one is the same in every part, and
+of which segments each part writes. That one is the same in every part, and
 `gwmock merge` refuses parts whose digests differ. An older record has neither
 key.
 

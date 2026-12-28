@@ -41,6 +41,7 @@ from gwmock.cli.utils.streams import (
     merge_globals,
     refuse_repeated_names,
     refuse_running_limits_without_effect,
+    segment_starts,
 )
 from gwmock.utils.errors import DeterministicRefusalError
 
@@ -56,6 +57,8 @@ _STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
 _STAGES_KEY = "stages"
 _SCHEDULERS = ("slurm", "htcondor")
 _SUBMIT_TIMEOUT = 300
+#: How the parts divide a stream. Work begun without this note, or with another, divided the events.
+_SPLIT = "time"
 #: The arguments that name the tables of the Earth and the Sun for the delays, with those used unless others are given.
 _EPHEMERIS_TABLES = {"earth_ephemeris": "earth00-40-DE405.dat.gz", "sun_ephemeris": "sun00-40-DE405.dat.gz"}
 #: How a job's settings name its Slurm cluster, where one login serves several.
@@ -208,7 +211,7 @@ class Pipeline:
                 f"'{_STAGES_KEY}' under 'batch' does not take {', '.join(unknown)}; it takes "
                 f"{', '.join(_STAGES_WITH_SETTINGS)}. The settings of a stream go under its source or network."
             )
-        # The shared split is for the sources' events; a merge is split only when its own settings say so.
+        # The shared split is for the streams of the sources; a merge is split only when its own settings say so.
         base = {key: value for key, value in shared.items() if key not in (_STAGES_KEY, "chunks")}
         return BatchConfig.model_validate(merge_globals(base, stages.get(stage) or {}))
 
@@ -223,12 +226,11 @@ class Pipeline:
         for what, section in sections.items():
             if isinstance(section, Mapping) and section.get("chunks"):
                 raise ValueError(
-                    f"'chunks' is set for {what}, which cannot be split. Only a source's events and the merge can."
+                    f"'chunks' is set for {what}, which cannot be split. Only the stream of a source and the merge can."
                 )
 
     def _plan(self) -> Iterator[Job]:
         from gwmock.cli.utils.parts import config_for_part
-        from gwmock.cli.utils.streams import segment_starts
 
         self._refuse_chunks_without_effect()
         refuse_running_limits_without_effect(self._raw, self.streams)
@@ -238,6 +240,7 @@ class Pipeline:
             splits = orchestration.noise is None and orchestration.population is not None
             count = _number_of_parts(config.batch, f"stream '{stream}'") if splits else None
             if count is not None:
+                count = min(count, len(segment_starts(config)))
                 config_for_part(config, PopulationPart(index=1, count=count))  # refuses what cannot be split
             yield Job(f"{GENERATE}-{stream}", GENERATE, stream, count, (SAMPLE,), config.batch)
         merge = self._stage_batch(MERGE)
@@ -364,6 +367,12 @@ class Pipeline:
             )
         for stream, count in state["parts"].items():
             job = self.jobs[f"{GENERATE}-{stream}"]
+            if count and state.get("split") != _SPLIT and self.left(job) and self._has_begun(stream, job):
+                raise PipelineError(
+                    f"Stream '{stream}' was started by an earlier version of gwmock, which divided the events among the "
+                    "parts. This version divides the time, and parts of both cannot be merged. Finish the stream with "
+                    "the version it was started with, or use another 'working-directory' under 'globals'."
+                )
             if job.count != count and self._has_begun(stream, replace(job, count=count)):
                 raise PipelineError(
                     f"Stream '{stream}' was started in {count or 1} part(s) and the file now asks for {job.count or 1}. "
@@ -382,8 +391,12 @@ class Pipeline:
         """Take note of the configuration, before the first task of a run."""
         self._check_seal()
         self._check_merged()
+        _write(self._state_file, self._new_state())
+
+    def _new_state(self) -> dict[str, Any]:
+        """What the work is started from now."""
         parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
-        _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts})
+        return {"configuration_sha256": self.digest, "parts": parts, "split": _SPLIT}
 
     def _check_low_band(self, network: str) -> None:
         """Refuse noise that leaves an empty band below its cutoff unless the configuration says that it may."""
@@ -469,6 +482,8 @@ class Pipeline:
         if self._state() is None:
             self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
         self._check_state()
+        if self._state() not in (None, self._new_state()):
+            _write(self._state_file, self._new_state())  # the streams that differ have not begun, or have finished
         # Two processes with one task would write the same files.
         lock = self.directory / "locks" / self._marker(task).stem
         with _locked(lock, f"{task} is running already, here or in a job."):
@@ -523,11 +538,6 @@ class Pipeline:
         file = self._events_file(stream)
         return None if file is None else json.loads(file.read_text(encoding="utf-8"))["events_sha256"]
 
-    def _number_of_events(self, stream: str) -> int:
-        file = self._events_file(stream)
-        assert file is not None  # noqa: S101 - only a source's stream is split
-        return json.loads(file.read_text(encoding="utf-8"))["n_events"]
-
     def _sample(self) -> None:
         """Draw every source once and keep its events, and download what the other jobs would each download."""
         from gwmock_signal.projection.solar_system import resolve_table
@@ -579,14 +589,6 @@ class Pipeline:
             events = sampled["events"]
             if digest_events(events) != sampled["events_sha256"]:
                 raise PipelineError(f"{file} was changed after the events of stream '{stream}' were sampled.")
-        if part is not None:
-            # More parts than events would each write a frame of zeros, so the events are split into fewer.
-            index, count = (int(number) for number in part.split("/"))
-            used = min(count, max(1, self._number_of_events(stream)))
-            if index > used:
-                logger.info("%s has %d event(s), so part %s has nothing to do.", stream, used, part)
-                return
-            part = f"{index}/{used}"
         config = self.streams[stream] if part is None else config_for_part(self.streams[stream], parse_part(part))
         begun = self._begun(task)
         if not begun.exists():

@@ -81,8 +81,8 @@ selected, since several streams would otherwise write to the same place.
 
 #### Flag `--part` (optional)
 
-Generate only one part of a signal stream, so that several jobs share its
-events. Part 3 of 100:
+Generate only one part of a signal stream, a block of its segments, so that
+several jobs share the work. Part 3 of 100:
 
 ```bash
 gwmock simulate mdc.yaml --stream triangle-bbh --part 3/100
@@ -1397,8 +1397,8 @@ under `globals` replace the first part.
 gwmock merge --config mdc.yaml
 ```
 
-For every network this adds up the parts of split sources, then sums the noise,
-the glitches and the sources into one file per detector and frame, in
+For every network this puts the parts of split sources together, then sums the
+noise, the glitches and the sources into one file per detector and frame, in
 `output/<network>/strain/`. Before a network's first file is written, all its
 streams are checked: a detector that no record names, a stream with a frame or a
 state vector missing, a stream run from other settings than this file's, and a

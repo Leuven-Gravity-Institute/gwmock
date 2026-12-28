@@ -117,6 +117,7 @@ def _with_batch(challenge: dict[str, Any], scheduler: str) -> dict[str, Any]:
     }
     challenge["sources"]["burst"]["batch"] = {"chunks": {"enabled": True, "n-chunks": 3}}
     challenge["seal"] = {}
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 32  # a run has at least a segment for each part
     return challenge
 
 
@@ -287,6 +288,50 @@ def test_another_number_of_parts_is_refused_once_a_stream_has_begun(challenge):
     _run("--dry-run")  # sampled, but no part has begun
     _done(pipeline, "generate:one-burst:2/3")
     assert "'one-burst' was started in 3 part(s)" in _run("--dry-run", code=1)
+
+
+def _of_the_earlier_version(pipeline: Pipeline) -> None:
+    """Take the note of the split out of the state, which an earlier version did not write."""
+    state = json.loads(pipeline._state_file.read_text())
+    assert state.pop("split") == "time"
+    pipeline._state_file.write_text(json.dumps(state))
+
+
+def test_a_stream_that_an_earlier_version_left_unfinished_is_refused(challenge):
+    """Its parts hold events, and the ones to come would hold time."""
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    pipeline._start()
+    _done(pipeline, "sample", "generate:one-burst:2/3")
+    _run("--dry-run")
+    _of_the_earlier_version(pipeline)
+    for arguments in (("--dry-run",), ("--local",), ("--task", "generate:one-burst:1/3")):
+        assert "'one-burst' was started by an earlier version of gwmock" in _run(*arguments, code=1)
+    _done(pipeline, "generate:one-burst:1/3", "generate:one-burst:3/3")
+    _run("--dry-run")  # all its parts are of one version
+
+
+def test_a_stream_that_an_earlier_version_did_not_begin_is_split_by_time(challenge):
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    _run("--task", "sample")
+    _of_the_earlier_version(pipeline)
+    for index in (1, 2, 3):
+        _run("--task", f"generate:one-burst:{index}/3")
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_the_number_of_parts_can_change_until_the_first_task_given_by_hand(challenge, earlier):
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    _run("--task", "sample")
+    if earlier:
+        _of_the_earlier_version(pipeline)
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = 2
+    _write(challenge)
+    _run("--task", "generate:one-burst:1/2")
+    _run("--dry-run")
+    _run("--task", "generate:one-burst:2/2")
 
 
 def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
@@ -697,6 +742,15 @@ def test_slurm_jobs_wait_for_the_ones_they_need(challenge, programs):
     assert "--array" not in Path("pipeline/jobs/0001/sample.submit").read_text()
 
 
+def test_nothing_is_submitted_while_slurm_does_not_answer(challenge, programs):
+    """The jobs of an earlier submission could still be running."""
+    (programs / "squeue").write_text("#!/bin/bash\necho controller is down >&2; exit 1\n")
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run(code=1).split())
+    assert "Slurm does not say which jobs are running: controller is down" in message
+    assert not _calls(programs, "sbatch")
+
+
 def test_only_what_has_not_finished_is_submitted_again(challenge, programs):
     path = _write(_with_batch(challenge, "slurm"))
     _run()
@@ -854,7 +908,7 @@ def test_a_shared_limit_that_no_source_takes_is_refused(challenge):
         ({}, "1-3%2"),
         ({"max-running": 1}, "1-3%1"),
         ({"max-running": 2}, "1-3%2"),
-        ({"max_running": 1, "n_chunks": 5}, "1-5%1"),
+        ({"max_running": 1, "n_chunks": 4}, "1-4%1"),
         ({"enabled": False}, None),
         ({"enabled": False, "parallel": False}, None),
     ],
@@ -1019,7 +1073,7 @@ def test_the_written_scripts_do_the_whole_challenge(challenge, programs):
             output, _ = process.communicate(timeout=100)
             assert process.returncode == 0, f"{node}: {output[-2000:]}"
         done.update(ready)
-    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+    assert len(list(Path("release").rglob("*.hdf5"))) == 8
     assert Path("withheld.tar").exists()
 
 
@@ -1062,35 +1116,37 @@ def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
     assert done.stdout.split() == ["own" if has_its_own else "submitting"]
 
 
-def test_parts_beyond_the_events_do_nothing(challenge):
-    """A large 'n-chunks' for a short span must give the same strain, without a frame of zeros for each part."""
+def test_a_stream_is_split_into_no_more_parts_than_segments(challenge):
+    """A large 'n-chunks' for a short span must give the same strain, without a job for a part that has no segment."""
     challenge["seal"] = {}
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 32
     _write(challenge)
     _run("--local")
     whole = {path: _strain(path) for path in sorted(Path("output").rglob("strain/*.hdf5"))}
-    n_events = json.loads(Path("pipeline/events/burst.json").read_text())["n_events"]
     for directory in ("output", "metadata", "pipeline", "release"):
         shutil.rmtree(directory)
     Path("withheld.tar").unlink()
     challenge = _with_batch(challenge, "slurm")
-    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = n_events + 5
+    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = 40
     _write(challenge)
     _run("--local")
+    arguments = challenge["globals"]["simulator-arguments"]
+    n_segments = arguments["total-duration"] // arguments["duration"]
     parts = {path.name for path in Path("output").rglob("parts/*")}
-    assert parts == {f"{k:04d}-of-{n_events:04d}" for k in range(1, n_events + 1)}
+    assert parts == {f"{k:04d}-of-{n_segments:04d}" for k in range(1, n_segments + 1)}
     assert whole
     for path, strain in whole.items():
         np.testing.assert_allclose(_strain(path), strain, rtol=1e-12, atol=0.0)
 
 
-def test_a_source_without_events_gives_one_part(challenge):
+def test_a_source_without_events_still_gives_every_frame(challenge):
     challenge = _with_batch(challenge, "slurm")
     challenge["sources"]["burst"]["population"]["arguments"]["components"][0]["rate_density"] = 1e-9
     _write(challenge)
     _run("--local")
     assert json.loads(Path("pipeline/events/burst.json").read_text())["n_events"] == 0
-    assert {path.name for path in Path("output").rglob("parts/*")} == {"0001-of-0001"}
-    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+    assert {path.name for path in Path("output").rglob("parts/*")} == {f"{k:04d}-of-0003" for k in (1, 2, 3)}
+    assert len(list(Path("release").rglob("*.hdf5"))) == 8
 
 
 def _source(chunks):

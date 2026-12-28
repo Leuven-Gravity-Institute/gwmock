@@ -22,6 +22,7 @@ record in the batch metadata, the ``glitch_index.yaml`` cache over it, the looku
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -443,7 +444,7 @@ def test_a_write_that_fails_part_way_names_the_index_it_replaced(
     now current and the other is not.
     """
     _populate(tmp_path)
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(rebuild_truth_indexes)
 
     real_rebuild = module._rebuild_index
 
@@ -497,7 +498,7 @@ def test_a_digest_failure_after_the_write_is_not_reported_as_untouched(
     and told the operator the file still held what it held before, which by then was gone.
     """
     _populate(tmp_path)
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(rebuild_truth_indexes)
 
     real_record = module._record_digest
 
@@ -528,7 +529,7 @@ def test_a_digest_failure_on_the_last_index_is_left_to_speak_for_itself(
 ) -> None:
     """Nothing was skipped, so the original error already describes the whole outcome."""
     _populate(tmp_path)
-    import gwmock.cli.simulate_utils as module
+    module = inspect.getmodule(rebuild_truth_indexes)
 
     real_record = module._record_digest
 

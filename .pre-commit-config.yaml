@@ -88,3 +88,12 @@ repos:
             language: system
             pass_filenames: false
             files: ^(src/.*\.pyi?|pyproject\.toml|uv\.lock)$
+
+          - id: import-linter
+            name: import-linter (layers of the package)
+            # It reads the imports from the source, so neither gwmock nor its dependencies need to be installed.
+            entry: env PYTHONPATH=src lint-imports --no-cache pyproject.toml
+            language: python
+            additional_dependencies: ['import-linter==2.18']
+            pass_filenames: false
+            files: ^(src/.*\.py|pyproject\.toml|\.pre-commit-config\.yaml)$

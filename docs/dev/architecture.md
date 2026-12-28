@@ -63,7 +63,7 @@ gwmock/
 │   ├── __init__.py
 │   ├── main.py              # Typer CLI entry point
 │   ├── simulate.py          # Simulation command
-│   ├── simulate_utils.py
+│   ├── simulate_utils.py    # Run loop: executes a simulation plan batch by batch
 │   ├── validate.py          # Output-vs-metadata hash validation command
 │   ├── batch.py             # Batch helpers
 │   ├── merge.py             # Merge helpers
@@ -72,7 +72,8 @@ gwmock/
 │   ├── repository/          # Zenodo commands (create/upload/publish/…)
 │   └── utils/               # Config loading & resolution, templating,
 │                            # backend resolver, checkpointing, metadata,
-│                            # simulation plan, hashing, retry
+│                            # simulation plan, hashing, retry,
+│                            # batch records, indexes, resuming a run
 ├── simulator/
 │   ├── __init__.py
 │   ├── base.py              # Base Simulator class

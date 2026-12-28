@@ -73,7 +73,7 @@ def merge_command(  # pylint: disable=too-many-locals,too-many-branches,too-many
         typer.Option(
             "--parts",
             help=(
-                "Add up the parts of a stream run with 'gwmock simulate --part'. Give the stream's metadata "
+                "Put together the parts of a stream run with 'gwmock simulate --part'. Give the stream's metadata "
                 "directory, the one holding 'parts'. The set is refused unless it is complete. The files "
                 "are written where the unsplit stream would have written them, or to --output-dir."
             ),

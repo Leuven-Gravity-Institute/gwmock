@@ -6,12 +6,11 @@ import hashlib
 import json
 import logging
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from fractions import Fraction
 from functools import cached_property
 from itertools import accumulate, repeat
 from pathlib import Path
@@ -34,6 +33,7 @@ from gwmock.cli.utils.config import (
     check_default_noise_arguments,
 )
 from gwmock.cli.utils.config_resolution import resolve_timing
+from gwmock.cli.utils.parts import more_parts_than_segments
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.data.time_series.time_series_list import TimeSeriesList
 from gwmock.mixin.time_series import TimeSeriesMixin
@@ -152,19 +152,22 @@ class AdapterOrchestrationResult:
 
 @dataclass(frozen=True, slots=True)
 class PartPlan:
-    """What one part of a split signal stream generates.
+    """What one part of a split signal stream generates: the segments from one index up to another.
 
     Attributes:
-        events: Catalogue positions of the part's events, in the order they are generated.
+        events: Catalogue positions of the events that reach the part, in the order they are consumed.
         first_segment: Index of the first segment the part writes.
         next_first_segment: Index of the first segment the next part writes, or the run's number of
-            segments for the last part. The part writes every segment up to it.
-        split_sha256: Digest of the events of every part, in order: equal for parts of one split only.
+            segments for the last part.
+        carry_from: Index of the segment from which the part repeats what the unsplit run carries into
+            ``first_segment`` (:meth:`AdapterOrchestrator._carry_into_part`); ``first_segment`` if nothing.
+        split_sha256: Digest of the segments of every part: equal for parts of one split only.
     """
 
     events: tuple[int, ...]
     first_segment: int
     next_first_segment: int
+    carry_from: int
     split_sha256: str
 
 
@@ -375,6 +378,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         population_config = orchestration_config.population
         self.part = None if population_config is None else population_config.part
         self._part_plan_cache: PartPlan | None = None
+        #: Whether a part is repeating segments before its own, for the signals it takes over from them.
+        self._carrying = False
         #: Whether the run has been checked for a span that no event reaches. Once per orchestrator.
         self._empty_span_checked = False
         #: Whether the batched path has checked the catalogue's columns. Once per orchestrator.
@@ -779,7 +784,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
     @property
     def state(self) -> dict[str, Any]:
-        """The state to continue from; for a part it names the split its count of events belongs to."""
+        """The state to continue from; for a part it names the split its segments belong to."""
         state = Simulator.state.__get__(self)
         return state if self.part is None else {**state, "split_sha256": self._part_plan().split_sha256}
 
@@ -789,8 +794,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             state = dict(state)
             if state.pop("split_sha256", None) != self._part_plan().split_sha256:
                 raise ValueError(
-                    "This part was saved by a version of gwmock or gwmock-signal that divided the events among the "
-                    "parts differently, so its events are not the ones this version would continue with. Use the "
+                    "This part was saved by a version of gwmock or gwmock-signal that divided the run among the "
+                    "parts differently, so its frames are not the ones this version would continue with. Use the "
                     "version that wrote it, or run every part of the stream again with this one, passing "
                     "--ignore-checkpoint and --overwrite."
                 )
@@ -1003,6 +1008,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if self.duty_cycle is not None:
             # Before anything is written, so a refused batch leaves no strain behind.
             self._check_duty_cycle_outputs()
+        if self.part is not None:
+            self._carry_into_part()
         signal_segment: TimeSeries | None = TimeSeriesMixin.simulate(self) if self.signal_adapter is not None else None
         noise_result = self._run_noise_batch() if self.noise_adapter is not None else None
         result = AdapterOrchestrationResult(signal_segment=signal_segment, noise_result=noise_result)
@@ -1234,7 +1241,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             parameters = dict(self._population_events[int(event_id)])
             if self._event_ended_before_segment_start(parameters):
                 continue
-            yield self._windowed_chunk(int(event_id), parameters, grid)
+            yield from self._windowed_chunks(int(event_id), parameters, grid)
             if self._event_continues_past_segment_end(parameters):
                 continuing.append(int(event_id))
         self.windowed_event_ids = continuing
@@ -1244,6 +1251,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             # place in the loaded catalogue rather than by the order generation happened to take.
             event_id = int(order[int(self.population_index)])
             parameters = dict(self._population_events[event_id])
+            if self._carrying and not self._event_starts_before_segment_end(parameters):
+                break  # before the gap: the part's own first segment records the events inside it
             gap = self._gap_excluding_event(parameters)
             if gap is not None:
                 # Consumed without being generated, and recorded: the run writes no frame covering
@@ -1262,12 +1271,12 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             if self._needs_window(event_id, parameters):
                 # Generated in windows: this segment's now, and every later segment it reaches
                 # its own, from `windowed_event_ids` above.
-                strain = self._windowed_chunk(event_id, parameters, grid)
+                window = self._windowed_chunks(event_id, parameters, grid)
                 self._batch_injections.append({"event_id": event_id, "parameters": dict(parameters)})
                 self.population_index = cast(int, self.population_index) + 1
                 if self._event_continues_past_segment_end(parameters):
                     self.windowed_event_ids = [*self.windowed_event_ids, event_id]
-                yield strain
+                yield from window
                 continue
             strain = self.signal_adapter.simulate(
                 parameters,
@@ -1390,6 +1399,16 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         tail = self._post_coalescence_duration(parameters)
         end_time_value = float(getattr(self.end_time, "value", self.end_time))
         return tail is None or float(parameters["coa_time"]) + float(tail) >= end_time_value
+
+    def _windowed_chunks(
+        self, event_id: int, parameters: Mapping[str, Any], grid: SamplingGrid
+    ) -> tuple[TimeSeries, ...]:
+        """The current segment's window of an event that is generated in windows, or nothing for a segment thrown away.
+
+        A part throws away the segments it repeats from before its own (:meth:`_carry_into_part`), and a window leaves
+        nothing for a later segment.
+        """
+        return () if self._carrying else (self._windowed_chunk(event_id, parameters, grid),)
 
     def _windowed_chunk(self, event_id: int, parameters: Mapping[str, Any], grid: SamplingGrid) -> TimeSeries:
         """Generate the current segment's window of an event that is generated in windows.
@@ -1560,22 +1579,18 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return self._full_placement_order()
 
     def _full_placement_order(self) -> tuple[int, ...]:
-        """The placement order of the whole catalogue, whichever part of it this run generates."""
+        """The placement order of the whole catalogue, whichever part of the run this is."""
         if self._placement_order_cache is None:
             self._placement_order_cache = tuple(sorted(range(len(self._population_events)), key=self._placement_key))
         return self._placement_order_cache
 
     def _part_plan(self) -> PartPlan:
-        """The events and the first segment of this part, and the segment where the next part starts.
+        """The segments of this part, and the events that reach them.
 
-        The events that reach the run are taken in placement order and cut into ``count`` blocks of equal total
-        signal length, to within the length of one signal (:meth:`_part_bounds`). A part therefore reaches only the
-        segments around its own events and writes no others: a part per hour of a month does not write the month's
-        other frames full of zeros.
-
-        Part 1 starts at the run's first segment and every other part at the segment its first event
-        starts in. A part ends once its events are placed and the next part has started
-        (:meth:`part_ends_with`), so the parts together write every segment, quiet stretches included.
+        The run's segments are cut into ``count`` blocks of consecutive segments that hold about the same length of
+        signal (:meth:`_part_bounds`), so every segment is written by one part. An event that reaches several parts
+        belongs to all of them: each generates its windows of a signal generated a segment at a time, and one
+        generated whole is generated again.
 
         Every part works this out from the whole catalogue, so all of them agree without talking to each other.
         """
@@ -1584,86 +1599,137 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         if self.part is None:
             raise ValueError("this run is not a part of a split stream")
         layout = self.segment_layout
-        epochs = self._written_epochs()
-        if self._source_type == "cw":
-            # Every source is present in every segment, so a part has fewer sources, not fewer segments.
-            reaching = tuple(range(len(self._population_events)))
-        else:
-            reaching = tuple(
-                position
-                for position in self._full_placement_order()
-                if self._placement_key(position) < epochs[-1] + layout.duration
-                and not self._event_ended_before(self._population_events[position], layout.start_time)
-            )
-        bounds = self._part_bounds(reaching, (layout.start_time, epochs[-1] + layout.duration))
-
-        def first_segment(part_index: int) -> int:
-            if part_index == 1 or self._source_type == "cw":
-                return 0
-            if bounds[part_index - 1] >= len(reaching):
-                return layout.count - 1
-            start = self._placement_key(reaching[bounds[part_index - 1]])
-            # The rule that claims an event for a segment: the first one ending after the event starts.
-            return next(index for index, epoch in enumerate(epochs) if start < epoch + layout.duration)
-
         index = self.part.index
+        epochs = self._written_epochs()
+        starts: list[float] | None = None
+        order: tuple[int, ...] = tuple(range(len(self._population_events)))
+        if self._source_type != "cw":  # whose sources are present in every segment
+            order = self._full_placement_order()
+            starts = [self._placement_key(position) for position in order]
+        bounds = self._part_bounds(order, starts, epochs)
+        first, following = bounds[index - 1 : index + 1]
+        carry_from = first
+        if starts is not None:
+            # What has ended with the segment before is not carried into this part.
+            begin = layout.start_time if first == 0 else epochs[first - 1] + layout.duration
+            end = epochs[following - 1] + layout.duration
+            reaching = [
+                (position, start)
+                for position, start in zip(order, starts, strict=True)
+                if start < end and not self._event_ended_before(self._population_events[position], begin)
+            ]
+            order = tuple(position for position, _ in reaching)
+            if first > 0:
+                carry_from = self._first_carried(reaching, epochs, first)
         self._part_plan_cache = PartPlan(
-            events=reaching[bounds[index - 1] : bounds[index]],
-            first_segment=first_segment(index),
-            next_first_segment=layout.count if index == self.part.count else first_segment(index + 1),
-            split_sha256=hashlib.sha256(json.dumps([bounds, reaching]).encode()).hexdigest(),
+            events=order,
+            first_segment=first,
+            next_first_segment=following,
+            carry_from=carry_from,
+            split_sha256=hashlib.sha256(json.dumps(["segments", bounds]).encode()).hexdigest(),
         )
         return self._part_plan_cache
 
-    def _part_bounds(self, reaching: Sequence[int], run: tuple[float, float]) -> list[int]:
-        """Where the parts begin and end in *reaching*, the events in placement order, for a *run* of that GPS span.
+    def _first_carried(self, reaching: Sequence[tuple[int, float]], epochs: Sequence[float], first: int) -> int:
+        """The segment from which to repeat the unsplit run, for a part that begins at segment *first*.
 
-        The time a signal takes to generate grows with its length, and lengths differ a thousandfold: from 2.5 Hz a
-        heavy binary black hole lasts minutes and a light one days. Blocks of equal event counts would give one part
-        every long signal that was under way when the run began. The bounds are therefore placed on the running
-        total of the signals' lengths (:meth:`_generated_length`), each after the event that brings it nearest to
-        its share. A part whose share falls inside one long signal can be left without events.
+        That is where the unsplit run generates the earliest signal, of those generated whole, that lasts into the
+        part. Signals generated a segment at a time are only noted, for which the segment before the part does.
 
-        Where a length is unknown, all are zero, or the source has none, the blocks have equal event counts.
+        Args:
+            reaching: The catalogue position and start of each event that reaches the part, in order of start.
+            epochs: The start of every segment of the run.
+            first: The part's first segment.
 
         Returns:
-            One more bound than there are parts, from 0 to the number of events, never falling.
+            The segment's index, or *first* if no signal is under way when the part begins.
+        """
+        duration = self.segment_layout.duration
+        ends = [epoch + duration for epoch in epochs[:first]]
+        carried = [(position, start) for position, start in reaching if start < ends[-1]]
+        if not carried:
+            return first
+        windowed = self._execution_mode() == "per-event" and self.effects.earth_rotation
+        for position, start in carried:
+            if not (windowed and self._needs_window(position, self._population_events[position])):
+                # The rule that claims an event for a segment: the first one ending after the event starts.
+                return bisect_right(ends, start)
+        return first - 1
+
+    def _part_bounds(self, order: Sequence[int], starts: Sequence[float] | None, epochs: Sequence[float]) -> list[int]:
+        """The first segment of every part, and the number of segments at the end.
+
+        The time a segment takes to generate grows with the signal inside it, and a run can begin with days of signal
+        under way or hold hours without any. The bounds are therefore placed on the running total of the seconds of
+        signal inside the segments, each segment counted with its own duration besides, for the work of writing it.
+        Each bound is the one nearest to its share, so a part exceeds the mean by at most the largest segment. The
+        totals are rounded, so that a last bit does not settle a tie differently in each part.
+
+        Where a length is unknown, and for continuous waves, the parts have equal numbers of segments.
+
+        Args:
+            order: Catalogue positions of the events.
+            starts: When the signal of each of them starts, or None for continuous waves.
+            epochs: The start of every segment of the run.
+
+        Returns:
+            One more bound than there are parts, always rising.
+
+        Raises:
+            DeterministicRefusalError: If there are more parts than segments.
         """
         count = cast(Any, self.part).count
-        equal = [index * len(reaching) // count for index in range(count + 1)]
-        if self._source_type == "cw":
+        n_segments = len(epochs)
+        if count > n_segments:
+            raise DeterministicRefusalError(more_parts_than_segments(count, n_segments))
+        equal = [index * n_segments // count for index in range(count + 1)]
+        if starts is None:
             return equal
-        lengths = [self._generated_length(position, run) for position in reaching]
-        if not lengths or None in lengths or not any(lengths):
+        tails = [self._post_coalescence_duration(self._population_events[position]) for position in order]
+        times = [self._population_events[position].get("coa_time") for position in order]
+        if None in tails or None in times:
             return equal
-        # Exact sums: rounding would add up over many short signals, and could settle a tie differently in each part.
-        total = list(accumulate(cast(list[Fraction], lengths), initial=Fraction(0)))
+        begins = np.array(starts, dtype=float)
+        lengths = np.maximum(np.array(times, dtype=float) + np.array(tails, dtype=float) - begins, 0.0)
+        duration = self.segment_layout.duration
+
+        def signal_before(gps_time: float) -> float:
+            return float(np.clip(gps_time - begins, 0.0, lengths).sum())
+
+        inside = (signal_before(epoch + duration) - signal_before(epoch) for epoch in epochs)
+        costs = list(accumulate((duration + signal for signal in inside), initial=0.0))
+        total = [round(cost / costs[-1] * 2**30) for cost in costs]
         bounds = [0]
         for index in range(1, count):
             share = index * total[-1]  # both sides times the number of parts
-            after = bisect_left(total, share, key=lambda length: length * count)
-            nearer_before = share - total[after - 1] * count < total[after] * count - share
-            bounds.append(after - 1 if nearer_before else after)
-        return [*bounds, len(reaching)]
+            after = bisect_left(total, share, key=lambda cost: cost * count)
+            nearest = after - 1 if share - total[after - 1] * count < total[after] * count - share else after
+            # Every part has a segment, also where one segment holds the share of several.
+            bounds.append(min(max(nearest, bounds[-1] + 1), n_segments - (count - index)))
+        return [*bounds, n_segments]
 
-    def _generated_length(self, position: int, run: tuple[float, float]) -> Fraction | None:
-        """The seconds of signal a *run* of that GPS span generates for the event at *position*, ``None`` if unknown.
+    def _carry_into_part(self) -> None:
+        """Bring a part that has not begun to the state in which the unsplit run reaches its first segment.
 
-        An event generated whole counts in full, also what lies outside the run. One generated a segment at a time
-        (:meth:`_needs_window`) counts inside the run only.
+        The segments from ``PartPlan.carry_from`` on are repeated with the events that last into the part, and
+        thrown away: what they leave is the carried tails and the list of events generated a segment at a time.
+        The part's frames are then the unsplit run's, to the last bit where events are generated one by one.
         """
-        parameters = self._population_events[position]
-        lead = self._pre_coalescence_duration(parameters)
-        tail = self._post_coalescence_duration(parameters)
-        if parameters.get("coa_time") is None or lead is None or tail is None:
-            return None
-        coalescence = Fraction(float(parameters["coa_time"]))
-        start, end = coalescence - Fraction(float(lead)), coalescence + Fraction(float(tail))
-        first, last = map(Fraction, run)
-        # Without Earth rotation every event is generated whole, and the query would warn of the long ones.
-        if (start < first or end > last) and self.effects.earth_rotation and self._needs_window(position, parameters):
-            start, end = max(start, first), min(end, last)
-        return max(end - start, Fraction(0))
+        plan = self._part_plan()
+        begun = self.population_index or self.windowed_event_ids or self.cached_data_chunks
+        if self.counter != plan.first_segment or plan.carry_from == plan.first_segment or begun:
+            return
+        epochs = self._written_epochs()
+        logger.info("Generating the signals that are under way when this part begins.")
+        self._carrying = True
+        try:
+            for segment in range(plan.carry_from, plan.first_segment):
+                self.counter, self.start_time = segment, Quantity(epochs[segment], unit="s")
+                TimeSeriesMixin.simulate(self)
+        finally:
+            self._carrying = False
+            self.counter = plan.first_segment
+            self.start_time = Quantity(epochs[plan.first_segment], unit="s")
 
     def _written_epochs(self) -> list[float]:
         """The start time of every segment, added up as ``update_state`` does.
@@ -1686,21 +1752,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         return first
 
     def part_ends_with(self, segment_index: int) -> bool:
-        """Whether the part has nothing left to write after *segment_index*, the segment last generated.
-
-        True once every event of the part is placed, no signal is left to carry forward, and the next part
-        has started, or at the run's last segment.
-        """
-        plan = self._part_plan()
-        if segment_index >= self.segment_layout.count - 1:
-            return True
-        return (
-            self._source_type != "cw"
-            and segment_index + 1 >= plan.next_first_segment
-            and int(self.population_index) >= len(plan.events)
-            and not self.windowed_event_ids
-            and not self.cached_data_chunks
-        )
+        """Whether *segment_index*, the segment last generated, is the part's last."""
+        return segment_index + 1 >= self._part_plan().next_first_segment
 
     def part_record(self) -> dict[str, Any] | None:
         """What a metadata record says about the part, for the merge to check the set of parts by.
@@ -2109,6 +2162,8 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
         while position < len(order):
             event_id = int(order[position])
             parameters = dict(self._population_events[event_id])
+            if self._carrying and not self._event_starts_before_segment_end(parameters):
+                break  # before the gap: the part's own first segment records the events inside it
             gap = self._gap_excluding_event(parameters)
             if gap is not None:
                 # Counted apart from the skips below because the reason differs: this event is not
@@ -2410,9 +2465,7 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
 
         strain = None
         self._batch_injections = []
-        source_ids = range(len(self._population_events)) if self.part is None else self._part_plan().events
-        for source_id in source_ids:
-            source = self._population_events[source_id]
+        for source_id, source in enumerate(self._population_events):
             parameters = {**self.waveform_arguments, **dict(source)}
             strain = self.signal_adapter.simulate(
                 parameters,
@@ -2441,10 +2494,9 @@ class AdapterOrchestrator(TimeSeriesMixin, Simulator):
             # them. The index now accumulates per batch, so appending here is what it looks like.
             self._batch_injections.append({"event_id": source_id, "parameters": dict(source)})
 
-        if strain is None:  # a part with no source: more parts than sources
-            return TimeSeriesList()
-        strain.metadata.update({"continuous_wave_sources": len(source_ids)})
-        return TimeSeriesList([strain])
+        total_strain = cast(TimeSeries, strain)  # there is a source
+        total_strain.metadata.update({"continuous_wave_sources": len(self._population_events)})
+        return TimeSeriesList([total_strain])
 
     def _simulate_stationary_signal_segment(self) -> TimeSeriesList:
         """Generate one stationary signal chunk spanning the active segment."""
