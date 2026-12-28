@@ -345,8 +345,8 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
     detectors = record["signal"]["detector_network"]
     if n_channels != len(detectors) or len(outputs) != len(names):
         raise ValueError(
-            f"{file} names {len(outputs)} of {len(names)} file(s), with {n_channels} channel(s) for the {len(detectors)} "
-            f"detectors {', '.join(detectors)}. The record is incomplete; run the part again with --overwrite. Nothing was merged."
+            f"{file} names {n_channels} channel(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
+            "is incomplete; run the part again with --overwrite. Nothing was merged."
         )
     return frozenset(directories)
 
