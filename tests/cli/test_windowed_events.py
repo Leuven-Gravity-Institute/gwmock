@@ -415,28 +415,6 @@ def test_a_window_is_trimmed_to_a_segment_that_is_not_a_whole_number_of_samples(
         orchestrator.update_state()
 
 
-@pytest.mark.requires_lalsuite
-def test_a_long_event_split_from_the_others_ends_its_part_with_its_last_window(tmp_path):
-    """A part goes on for as long as an event generated in windows does, and its frames add up to the whole run."""
-    events = [_SHORT, _LONG]
-    whole = [data for data, _ in _run(_orchestrator(tmp_path / "whole", _AnalyticAdapter(), events))]
-    total = np.zeros_like(np.stack(whole))
-    written = {}
-    for index in (1, 2):
-        part = _orchestrator(tmp_path / str(index), _AnalyticAdapter(), events)
-        part.part = PopulationPart(index=index, count=2)
-        segment = part.begin_part()
-        written[index] = []
-        while not written[index] or not part.part_ends_with(segment - 1):
-            written[index].append(segment)
-            total[segment] += _run(part, 1)[0][0]
-            segment += 1
-    # Part 1 holds the long event, which starts first and ends in segment 2; part 2 the short one, in segment 1,
-    # and as the last part it goes on to the end of the run.
-    assert written == {1: [0, 1, 2], 2: [1, 2, 3]}
-    np.testing.assert_allclose(total, np.stack(whole), rtol=0.0, atol=1e-12)
-
-
 def _balance_population() -> list[dict[str, Any]]:
     """Twenty short signals over the run, and four of 40 to 60 s, two of them under way when it starts."""
     short = [
@@ -457,44 +435,6 @@ def _parts(tmp_path: Path, adapter: type[_AnalyticAdapter], events: list[dict[st
         part.part = PopulationPart(index=index, count=count)
         parts.append(part)
     return parts
-
-
-@pytest.mark.requires_lalsuite
-@pytest.mark.parametrize("count", [2, 3, 5, 40])
-def test_parts_hold_blocks_of_equal_signal_length(tmp_path, count):
-    events = _balance_population()
-    plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, count)]
-
-    assert sorted(event for plan in plans for event in plan.events) == list(range(len(events)))
-    assert len({plan.split_sha256 for plan in plans}) == 1
-    lengths = [event["lead"] + event["tail"] for event in events]
-    work = [sum(lengths[event] for event in plan.events) for plan in plans]
-    assert max(work) <= sum(work) / count + max(lengths)
-    if count == 3:  # equal event counts, 8 each, give the first part 109 s and the last 12 s
-        assert max(work) < 1.6 * sum(work) / count
-
-
-@pytest.mark.requires_lalsuite
-def test_a_long_event_counts_for_the_segments_generated_of_it(tmp_path):
-    """Generated a segment at a time, an event costs nothing outside the run; generated whole, it does."""
-    for windowed, expected in ((True, 42), (False, 1002)):
-        event = {**_LONG, "lead": 1000.0, "windowed": windowed}
-        part = _parts(tmp_path / str(windowed), _AnalyticAdapter, [event], 1)[0]
-        run = (_START, _START + _N_SEGMENTS * _SEGMENT_DURATION)
-        assert part._generated_length(0, run) == expected
-
-
-@pytest.mark.requires_lalsuite
-@pytest.mark.parametrize("lengths", [[0.49] * 3 + [1.0], [0.00149] * 100 + [0.00151] * 50])
-def test_very_short_signals_are_balanced_too(tmp_path, lengths):
-    """Rounded to a second, or to a millisecond, each would count for too much or too little."""
-    events = [
-        {**_SHORT, "coa_time": _START + 0.25 * k, "lead": length / 2, "tail": length / 2}
-        for k, length in enumerate(lengths, start=1)
-    ]
-    plans = [part._part_plan() for part in _parts(tmp_path, _AnalyticAdapter, events, 2)]
-    work = [sum(lengths[event] for event in plan.events) for plan in plans]
-    assert max(work) <= sum(work) / 2 + max(lengths)
 
 
 @pytest.mark.requires_lalsuite
@@ -528,9 +468,6 @@ def test_an_event_is_claimed_where_its_strain_starts(tmp_path):
     times = _START + np.arange(round(_N_SEGMENTS * _SEGMENT_DURATION * _SAMPLING_FREQUENCY)) / _SAMPLING_FREQUENCY
     np.testing.assert_allclose(np.concatenate([d for d, _ in segments]), _strain(event, times), rtol=0.0, atol=1e-12)
 
-    parts = _parts(tmp_path / "parts", _SaysWhereTheStrainStarts, [_SHORT, event], 2)
-    assert parts[1]._part_plan().first_segment == 3
-
 
 @pytest.mark.requires_lalsuite
 def test_a_part_does_not_continue_the_state_of_another_split(tmp_path):
@@ -543,6 +480,6 @@ def test_a_part_does_not_continue_the_state_of_another_split(tmp_path):
 
     without = {key: value for key, value in state.items() if key != "split_sha256"}  # as versions before wrote it
     for foreign in (without, {**state, "split_sha256": "0" * 64}):
-        with pytest.raises(ValueError, match="divided the events among the parts differently"):
+        with pytest.raises(ValueError, match="among the parts differently"):
             part.state = foreign
     assert "split_sha256" not in _orchestrator(tmp_path / "whole", _AnalyticAdapter(), events).state

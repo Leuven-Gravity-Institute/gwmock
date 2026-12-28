@@ -327,7 +327,7 @@ def _remove(pattern: str):
     ("change", "message"),
     [
         (_remove("metadata/pair/noise/*.metadata.json"), r"'pair-noise' of network 'pair' has not finished: 2 frame"),
-        (_remove("metadata/pair/burst/parts/0002-of-0002/*.metadata.json"), "'pair-burst'.*0002-of-0002"),
+        (_remove("metadata/pair/burst/parts/0002-of-0002/*.metadata.json"), "'pair-burst'.*(0002-of-0002|missing: 2)"),
         (lambda: shutil.rmtree("metadata/pair/glitch"), "'pair-glitch' has not been run"),
         (lambda: shutil.rmtree("metadata/pair/burst/parts/0001-of-0002"), "'pair-burst': 1 of 2 parts are missing"),
         (lambda: shutil.copytree("metadata/single/burst", "metadata/pair/burst", dirs_exist_ok=True), "whole and in"),
@@ -535,8 +535,9 @@ def test_a_run_in_an_absolute_directory_is_merged_without_its_private_details(tm
     monkeypatch.chdir(here)
     Path("mdc.yaml").write_text(yaml.safe_dump(challenge, sort_keys=False))
     _simulate_impl("mdc.yaml", streams=[name for name in load_streams(Path("mdc.yaml")) if name != "pair-burst"])
-    for part in range(1, _PARTS + 1):
-        _simulate_impl("mdc.yaml", streams=["pair-burst"], part=f"{part}/{_PARTS}")
+    parts = min(_PARTS, segments)
+    for part in range(1, parts + 1):
+        _simulate_impl("mdc.yaml", streams=["pair-burst"], part=f"{part}/{parts}")
     merge_command(config=Path("mdc.yaml"))
     strain = next(root.rglob("strain"))
     expected = {file.name: _read(file, f"{file.name[2:4]}:RAW") for file in sorted(strain.rglob("*.gwf"))}

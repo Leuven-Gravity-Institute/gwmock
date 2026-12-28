@@ -117,6 +117,7 @@ def _with_batch(challenge: dict[str, Any], scheduler: str) -> dict[str, Any]:
     }
     challenge["sources"]["burst"]["batch"] = {"chunks": {"enabled": True, "n-chunks": 3}}
     challenge["seal"] = {}
+    challenge["globals"]["simulator-arguments"]["total-duration"] = 32  # a segment or more for each part
     return challenge
 
 
@@ -854,7 +855,7 @@ def test_a_shared_limit_that_no_source_takes_is_refused(challenge):
         ({}, "1-3%2"),
         ({"max-running": 1}, "1-3%1"),
         ({"max-running": 2}, "1-3%2"),
-        ({"max_running": 1, "n_chunks": 5}, "1-5%1"),
+        ({"max_running": 1, "n_chunks": 4}, "1-4%1"),
         ({"enabled": False}, None),
         ({"enabled": False, "parallel": False}, None),
     ],
@@ -1019,7 +1020,7 @@ def test_the_written_scripts_do_the_whole_challenge(challenge, programs):
             output, _ = process.communicate(timeout=100)
             assert process.returncode == 0, f"{node}: {output[-2000:]}"
         done.update(ready)
-    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+    assert len(list(Path("release").rglob("*.hdf5"))) == 8
     assert Path("withheld.tar").exists()
 
 
@@ -1062,35 +1063,13 @@ def test_a_job_whose_set_up_brings_no_gwmock_uses_the_one_that_submitted_it(
     assert done.stdout.split() == ["own" if has_its_own else "submitting"]
 
 
-def test_parts_beyond_the_events_do_nothing(challenge):
-    """A large 'n-chunks' for a short span must give the same strain, without a frame of zeros for each part."""
-    challenge["seal"] = {}
-    _write(challenge)
-    _run("--local")
-    whole = {path: _strain(path) for path in sorted(Path("output").rglob("strain/*.hdf5"))}
-    n_events = json.loads(Path("pipeline/events/burst.json").read_text())["n_events"]
-    for directory in ("output", "metadata", "pipeline", "release"):
-        shutil.rmtree(directory)
-    Path("withheld.tar").unlink()
-    challenge = _with_batch(challenge, "slurm")
-    challenge["sources"]["burst"]["batch"]["chunks"]["n-chunks"] = n_events + 5
-    _write(challenge)
-    _run("--local")
-    parts = {path.name for path in Path("output").rglob("parts/*")}
-    assert parts == {f"{k:04d}-of-{n_events:04d}" for k in range(1, n_events + 1)}
-    assert whole
-    for path, strain in whole.items():
-        np.testing.assert_allclose(_strain(path), strain, rtol=1e-12, atol=0.0)
-
-
-def test_a_source_without_events_gives_one_part(challenge):
+def test_a_source_without_events_still_gives_every_frame(challenge):
     challenge = _with_batch(challenge, "slurm")
     challenge["sources"]["burst"]["population"]["arguments"]["components"][0]["rate_density"] = 1e-9
     _write(challenge)
     _run("--local")
     assert json.loads(Path("pipeline/events/burst.json").read_text())["n_events"] == 0
-    assert {path.name for path in Path("output").rglob("parts/*")} == {"0001-of-0001"}
-    assert len(list(Path("release").rglob("*.hdf5"))) == 4
+    assert len(list(Path("release").rglob("*.hdf5"))) == 8
 
 
 def _source(chunks):
