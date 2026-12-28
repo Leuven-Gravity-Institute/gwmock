@@ -354,11 +354,11 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
 def _stream_directory(path: Path, name: Path, configured: Path, label: str) -> Path:
     """The directory of the unsplit stream that the part *label* wrote *name* for, as *path*.
 
-    Both *path* without *name* and the *configured* directory end in the part's own ``parts/<label>``. Only the end is
-    looked at: directories above it and in *name* can be named like a part's too.
+    *path* without *name* ends in the *configured* directory, and that in the part's own ``parts/<label>``. Only the
+    end is looked at: directories above it and in *name* can be named like a part's too.
     """
     own = (PARTS_DIRECTORY, label)
     part, end = path.parts[: -len(name.parts)], path.parts[-len(name.parts) :]
-    if end != name.parts or not part[-2:] == configured.parts[-2:] == own:
+    if end != name.parts or configured.parts[-2:] != own or part[-len(configured.parts) :] != configured.parts:
         raise ValueError(f"{path} is not the file {name} in the '{'/'.join(own)}' directory its record belongs to.")
     return Path(*part[:-2])

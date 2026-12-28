@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -922,10 +923,11 @@ def _name_a_file_of_another_part(metadata: Path) -> None:
     record.write_text(json.dumps(content))
 
 
-def _configure_no_part_everywhere(metadata: Path) -> None:
+def _configure_everywhere(metadata: Path, directory: str) -> None:
     for record in metadata.glob("parts/*/orchestration-*.metadata.json"):
         content = json.loads(record.read_text())
-        content["config"]["orchestration"]["signal"]["output"]["output_directory"] = "signal"
+        output = content["config"]["orchestration"]["signal"]["output"]
+        output["output_directory"] = directory.format(part=record.parent.name)
         record.write_text(json.dumps(content))
 
 
@@ -962,7 +964,8 @@ def _remove_everything(metadata: Path) -> None:
         (_name_a_file_twice, "more than once"),
         (_swap_the_files, "is not the file E1-"),
         (_configure_another_directory, "output files"),
-        (_configure_no_part_everywhere, "in the 'parts/0001-of-0003' directory"),
+        (partial(_configure_everywhere, directory="signal"), "in the 'parts/0001-of-0003' directory"),
+        (partial(_configure_everywhere, directory="other/parts/{part}"), "in the 'parts/0001-of-0003' directory"),
         (_cut_a_record_short, "cannot be read as a metadata record"),
         (_name_a_file_of_another_part, "in the 'parts/0003-of-0003' directory"),
         (_remove_everything, "holds no parts"),
@@ -1079,8 +1082,23 @@ def test_a_single_part_keeps_a_directory_named_like_its_own_in_the_file_names(wo
     config["orchestration"]["signal"]["output"]["file_name"] = "a/parts/0001-of-0001/{{ detectors }}-{{ counter }}.hdf5"
     _write("single.yaml", config)
     _run("simulate", "single.yaml", "--part", "1/1")
-    _run("merge", "--parts", "metadata-single")
-    assert len(list(Path("output-single/signal/a/parts/0001-of-0001").glob("*.hdf5"))) == 2 * _SEGMENTS
+    frames = load_split_stream(Path("metadata-single")).frames
+    assert {path.parent for path in frames} == {Path("output-single/signal/a/parts/0001-of-0001")}
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("above", ["", "../beside/"])
+def test_parts_in_an_absolute_output_directory_are_read_with_and_without_the_private_details(workspace, above):
+    config = _config("absolute")
+    directory = Path.cwd() / f"{above}signal"
+    config["orchestration"]["signal"]["output"]["output_directory"] = str(directory)
+    _write("absolute.yaml", config)
+    for index in (1, 2):
+        _run("simulate", "absolute.yaml", "--part", f"{index}/2")
+    whole = load_split_stream(Path("metadata-absolute"))
+    assert {path.parent for path in whole.frames} == {directory}
+    without = load_split_stream(Path("metadata-absolute"), complete=lambda _, record: record)
+    assert {path.parent for path in without.frames} == {Path(f"{above}signal")}
 
 
 @pytest.mark.requires_lalsuite
