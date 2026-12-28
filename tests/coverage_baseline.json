@@ -16,8 +16,8 @@
         "lines": 100.0
     },
     "src/gwmock/cli/adapter_orchestration.py": {
-        "branches": 89.95,
-        "lines": 94.43
+        "branches": 91.12,
+        "lines": 95.09
     },
     "src/gwmock/cli/batch.py": {
         "branches": 90.56,
@@ -52,8 +52,8 @@
         "lines": 97.15
     },
     "src/gwmock/cli/pipeline.py": {
-        "branches": 96.52,
-        "lines": 97.56
+        "branches": 96.83,
+        "lines": 97.66
     },
     "src/gwmock/cli/reindex.py": {
         "branches": 100.0,
@@ -181,7 +181,7 @@
     },
     "src/gwmock/cli/utils/parts.py": {
         "branches": 89.06,
-        "lines": 95.42
+        "lines": 95.67
     },
     "src/gwmock/cli/utils/retry.py": {
         "branches": 0.0,

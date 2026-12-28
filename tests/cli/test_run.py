@@ -698,6 +698,15 @@ def test_slurm_jobs_wait_for_the_ones_they_need(challenge, programs):
     assert "--array" not in Path("pipeline/jobs/0001/sample.submit").read_text()
 
 
+def test_nothing_is_submitted_while_slurm_does_not_answer(challenge, programs):
+    """The jobs of an earlier submission could still be running."""
+    (programs / "squeue").write_text("#!/bin/bash\necho controller is down >&2; exit 1\n")
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run(code=1).split())
+    assert "Slurm does not say which jobs are running: controller is down" in message
+    assert not _calls(programs, "sbatch")
+
+
 def test_only_what_has_not_finished_is_submitted_again(challenge, programs):
     path = _write(_with_batch(challenge, "slurm"))
     _run()
