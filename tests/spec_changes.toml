@@ -105,3 +105,11 @@ reason = "The functions that carry these comments moved here unchanged from src/
 [[change]]
 item = "suppression-added: src/gwmock/cli/utils/index_file.py"
 reason = "The import of fcntl that carries these comments moved here unchanged from src/gwmock/cli/simulate_utils.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/embedded_metadata.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/metadata.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/signal_config.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/config.py, which loses the same comments. None is new."
