@@ -964,6 +964,23 @@ def test_a_part_written_to_another_output_directory_is_refused(workspace, caplog
 
 
 @pytest.mark.requires_lalsuite
+def test_the_directory_is_compared_also_where_the_names_hold_directories(workspace, caplog):
+    config = _config("nested")
+    config["orchestration"]["signal"]["output"]["file_name"] = [
+        "E1-{{ start_time }}.hdf5",
+        "{{ start_time }}/E2-{{ start_time }}.hdf5",
+    ]
+    _write("nested.yaml", config)
+    _run("simulate", "nested.yaml", "--part", "1/2")
+    _run("simulate", "nested.yaml", "--part", "2/2", "--output-dir", "elsewhere")
+    message = _fails(caplog, "merge", "--parts", "metadata-nested")
+    assert "written to different directories: output-nested/signal and elsewhere/signal." in message
+    shutil.rmtree("metadata-nested/parts/0002-of-0002")
+    _run("simulate", "nested.yaml", "--part", "2/2")
+    assert len(load_split_stream(Path("metadata-nested")).frames) == 2 * _SEGMENTS
+
+
+@pytest.mark.requires_lalsuite
 def test_a_missing_part_file_is_found_before_anything_is_written(workspace, caplog):
     sorted(Path("output-split/signal/parts").rglob("*.hdf5"))[-1].unlink()
     assert "are missing" in _fails(caplog, "merge", "--parts", "metadata-split")

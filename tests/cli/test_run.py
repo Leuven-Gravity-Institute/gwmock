@@ -290,6 +290,36 @@ def test_another_number_of_parts_is_refused_once_a_stream_has_begun(challenge):
     assert "'one-burst' was started in 3 part(s)" in _run("--dry-run", code=1)
 
 
+def _of_the_earlier_version(pipeline: Pipeline) -> None:
+    """Take the note of the split out of the state, which an earlier version did not write."""
+    state = json.loads(pipeline._state_file.read_text())
+    assert state.pop("split") == "time"
+    pipeline._state_file.write_text(json.dumps(state))
+
+
+def test_a_stream_that_an_earlier_version_left_unfinished_is_refused(challenge):
+    """Its parts hold events, and the ones to come would hold time."""
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    pipeline._start()
+    _done(pipeline, "sample", "generate:one-burst:2/3")
+    _run("--dry-run")
+    _of_the_earlier_version(pipeline)
+    for arguments in (("--dry-run",), ("--local",), ("--task", "generate:one-burst:1/3")):
+        assert "'one-burst' was started by an earlier version of gwmock" in _run(*arguments, code=1)
+    _done(pipeline, "generate:one-burst:1/3", "generate:one-burst:3/3")
+    _run("--dry-run")  # all its parts are of one version
+
+
+def test_a_stream_that_an_earlier_version_did_not_begin_is_split_by_time(challenge):
+    _with_batch(challenge, "slurm")
+    pipeline = Pipeline(_write(challenge))
+    _run("--task", "sample")
+    _of_the_earlier_version(pipeline)
+    for index in (1, 2, 3):
+        _run("--task", f"generate:one-burst:{index}/3")
+
+
 def test_a_seed_that_can_be_guessed_is_refused_before_any_work(challenge):
     challenge["seal"] = {}
     challenge["seed"] = 20250101

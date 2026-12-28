@@ -459,7 +459,8 @@ How the split works:
 - **Versions.** Run every part of a stream with the same versions of the
   packages. A version that divides the run differently cannot continue a part of
   another, and `gwmock merge` refuses such parts. This holds for parts made
-  before the split was by time: generate them again.
+  before the split was by time: generate them again. `gwmock run` refuses to go
+  on with a stream that such a version left unfinished.
 
 Noise and glitches cannot be split. Noise continues from one frame to the next,
 and a job that starts at a later frame would draw the first frame's noise again.

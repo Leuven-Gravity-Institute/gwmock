@@ -57,6 +57,8 @@ _STAGES_WITH_SETTINGS = (SAMPLE, MERGE, SEAL)
 _STAGES_KEY = "stages"
 _SCHEDULERS = ("slurm", "htcondor")
 _SUBMIT_TIMEOUT = 300
+#: How the parts divide a stream. Work begun without this note, or with another, divided the events.
+_SPLIT = "time"
 #: The arguments that name the tables of the Earth and the Sun for the delays, with those used unless others are given.
 _EPHEMERIS_TABLES = {"earth_ephemeris": "earth00-40-DE405.dat.gz", "sun_ephemeris": "sun00-40-DE405.dat.gz"}
 #: How a job's settings name its Slurm cluster, where one login serves several.
@@ -365,6 +367,12 @@ class Pipeline:
             )
         for stream, count in state["parts"].items():
             job = self.jobs[f"{GENERATE}-{stream}"]
+            if count and state.get("split") != _SPLIT and self.left(job) and self._has_begun(stream, job):
+                raise PipelineError(
+                    f"Stream '{stream}' was started by an earlier version of gwmock, which divided the events among the "
+                    "parts. This version divides the time, and parts of both cannot be merged. Finish the stream with "
+                    "the version it was started with, or use another 'working-directory' under 'globals'."
+                )
             if job.count != count and self._has_begun(stream, replace(job, count=count)):
                 raise PipelineError(
                     f"Stream '{stream}' was started in {count or 1} part(s) and the file now asks for {job.count or 1}. "
@@ -384,7 +392,7 @@ class Pipeline:
         self._check_seal()
         self._check_merged()
         parts = {job.subject: job.count for job in self.jobs.values() if job.stage == GENERATE}
-        _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts})
+        _write(self._state_file, {"configuration_sha256": self.digest, "parts": parts, "split": _SPLIT})
 
     def _check_low_band(self, network: str) -> None:
         """Refuse noise that leaves an empty band below its cutoff unless the configuration says that it may."""
@@ -470,6 +478,9 @@ class Pipeline:
         if self._state() is None:
             self._start()  # a task given by hand, such as 'sample' on a machine with a network connection
         self._check_state()
+        state = self._state()
+        if state is not None and state.get("split") != _SPLIT:
+            _write(self._state_file, {**state, "split": _SPLIT})  # no stream is left half divided by events
         # Two processes with one task would write the same files.
         lock = self.directory / "locks" / self._marker(task).stem
         with _locked(lock, f"{task} is running already, here or in a job."):

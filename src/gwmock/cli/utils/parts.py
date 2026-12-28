@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -175,7 +175,7 @@ def _configuration_key(record: Mapping[str, Any]) -> str:
     output = orchestration["signal"]["output"]
     output["file_name"] = record["population"]["part"]["file_name"]
     label = part_label(PopulationPart(**part))
-    output["output_directory"] = str(_without_part(Path(output["output_directory"]) / "file", label).parent)
+    output["output_directory"] = str(_stream_directory(Path(output["output_directory"]) / "file", label)[0])
     settings = config.get("globals") or {}
     return json.dumps(
         [settings.get("simulator-arguments"), settings.get("output-directory"), orchestration], sort_keys=True
@@ -277,8 +277,7 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
                 )
             by_segment[part["segment"]] = part
             split.withholds_record = split.withholds_record or withholds_record(record)
-            frames = _add_outputs(split, file, record, directory.name)
-            written_to.setdefault(_directories(frames, part["file_name"]), directory.name)
+            written_to.setdefault(_add_outputs(split, file, record, directory.name), directory.name)
             versions.add(json.dumps([record.get("gwmock_version"), record.get("subpackage_versions")]))
         if by_segment:
             _check_segments(directory.name, by_segment)
@@ -311,25 +310,16 @@ def load_split_stream(metadata_directory: Path, *, complete: _Complete = with_pr
     return split
 
 
-def _directories(frames: Iterable[Path], file_name: str | list[str]) -> frozenset[Path]:
-    """The directories that *file_name*, as configured, was joined to for *frames*.
-
-    A name can itself hold directories, whose values may change with the segment, so they are left out.
-    """
-    names = [file_name] if isinstance(file_name, str) else file_name
-    depths = {len(Path(name).parts) for name in names}
-    return frozenset(frame.parents[max(depths) - 1] for frame in frames) if len(depths) == 1 else frozenset()
-
-
 def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], label: str) -> frozenset[Path]:
-    """Add one record's output files to the frames of *split*, and return which frames those are."""
-    frames = set()
+    """Add one record's output files to the frames of *split*, and return the directories of the stream they are in."""
+    frames, directories = set(), set()
     n_channels = 0
     working_directory = Path(((record.get("config") or {}).get("globals") or {}).get("working-directory") or ".")
     for output in record.get("outputs") or []:
         path = Path(output["path"])
         path = path if path.is_absolute() else working_directory / path
-        whole = _without_part(path, label)
+        directory, name = _stream_directory(path, label)
+        whole = directory / name
         if whole in frames:
             raise ValueError(
                 f"{file} names {path} more than once. The record was changed; run the part again with --overwrite. "
@@ -343,19 +333,20 @@ def _add_outputs(split: SplitStream, file: Path, record: Mapping[str, Any], labe
         split.spans[whole] = output["t0"], output["duration"]
         sources.append((path, file))
         frames.add(whole)
+        directories.add(directory)
     detectors = record["signal"]["detector_network"]
     if n_channels != len(detectors):
         raise ValueError(
             f"{file} names {n_channels} channel(s) for the {len(detectors)} detectors {', '.join(detectors)}. The record "
             "is incomplete; run the part again with --overwrite. Nothing was merged."
         )
-    return frozenset(frames)
+    return frozenset(directories)
 
 
-def _without_part(path: Path, label: str) -> Path:
-    """The path the unsplit stream writes: *path* without its ``parts/<label>`` directories."""
+def _stream_directory(path: Path, label: str) -> tuple[Path, Path]:
+    """The directory of the unsplit stream and the path in it, before and after the ``parts/<label>`` in *path*."""
     pieces = path.parts
     for position in range(len(pieces) - 2, 0, -1):
         if pieces[position - 1 : position + 1] == (PARTS_DIRECTORY, label):
-            return Path(*pieces[: position - 1], *pieces[position + 1 :])
+            return Path(*pieces[: position - 1]), Path(*pieces[position + 1 :])
     raise ValueError(f"{path} is not in the '{PARTS_DIRECTORY}/{label}' directory its record belongs to.")
