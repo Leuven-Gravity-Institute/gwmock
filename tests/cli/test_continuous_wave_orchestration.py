@@ -33,7 +33,7 @@ import pytest
 pytest.importorskip("jax", reason="the [jax] extra is not installed")
 
 from gwmock.cli.adapter_orchestration import AdapterOrchestrator
-from gwmock.cli.utils.config import Config
+from gwmock.cli.utils.config import Config, PopulationPart
 
 _EPOCH = 1577491218.0
 _FS = 64.0
@@ -175,3 +175,16 @@ class TestTheCatalogueReachesEverySegment:
         peak = float(np.max(np.abs(expected)))
         worst = float(np.max(np.abs(both - expected))) / peak
         assert worst < 1e-9, f"two pulsars together differ from their sum by {worst:.3e} of peak"
+
+
+def test_each_part_holds_every_pulsar_in_segments_of_its_own(tmp_path):
+    """A pulsar is in every segment, so every part generates all of them, in its own segments."""
+    whole = _orchestrator(tmp_path / "whole", duration=64, total=128)
+    for index in (1, 2):
+        part = _orchestrator(tmp_path / str(index), duration=64, total=128)
+        part.part = PopulationPart(index=index, count=2)
+        assert part.begin_part() == index - 1
+        np.testing.assert_array_equal(_segment(part), _segment(whole))
+        assert [record["event_id"] for record in part._batch_injections] == [0, 1]
+        assert part.part_ends_with(index - 1)
+        whole.update_state()

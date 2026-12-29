@@ -150,7 +150,7 @@ __all__ = [
 #: (``gwmock simulate --part``), ``null`` for a run that is not split.
 #:
 #: 1.12.0: ``population.events_sha256`` is the digest of the event list, equal for two streams that
-#: inject the same sources, and ``population.part.split_sha256`` that of which events each part generates.
+#: inject the same sources, and ``population.part.split_sha256`` that of which segments each part writes.
 SCHEMA_VERSION = "1.12.0"
 
 #: Infix of a saved random-number state file beside its record: ``<record stem>_state_<key>.npy``.
@@ -174,12 +174,12 @@ class PartSection(BaseModel):
     Attributes:
         index: The part, from 1 to ``count``.
         count: How many parts the stream is split into.
-        n_events: Events this part generates; the section's own ``n_events`` counts the whole population.
+        n_events: Events that reach this part; the section's own ``n_events`` counts the whole population.
         segment: Index of the segment this record describes, counted in the whole run.
         first_segment: Index of the first segment the part writes.
         last: Whether this is the last segment the part writes.
         population_sha256: Digest of the whole population as drawn, the same in every part.
-        split_sha256: Digest of which events each part generates, the same in every part. None in a record
+        split_sha256: Digest of which segments each part writes, the same in every part. None in a record
             older than schema 1.12.0.
         file_name: The signal output's ``file_name`` as configured, before it is rendered for the batch.
     """
