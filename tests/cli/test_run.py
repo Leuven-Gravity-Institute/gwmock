@@ -2311,17 +2311,27 @@ def test_a_scheduler_that_does_not_answer_in_time_is_reported(challenge, program
         pipeline._command("squeue", timeout=1)
 
 
-def test_a_missing_scancel_is_reported_with_the_jobs_to_cancel(challenge, programs):
+def _uninstall(programs: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Take the program *name* away, the one that this computer may have as well: it must not be reached from a test."""
+    (programs / name).unlink()
+    for tool in ("cat", "grep", "touch"):  # what the stand-ins call
+        found = shutil.which(tool)
+        assert found is not None
+        (programs / tool).symlink_to(found)
+    monkeypatch.setenv("PATH", str(programs))
+
+
+def test_a_missing_scancel_is_reported_with_the_jobs_to_cancel(challenge, programs, monkeypatch):
     (programs / "refuse").write_text("generate-two-burst")
-    (programs / "scancel").unlink()
+    _uninstall(programs, monkeypatch, "scancel")
     _write(_with_batch(challenge, "slurm"))
     message = " ".join(_run(code=1).split())
     assert "could not be cancelled: 'scancel' could not be run" in message
     assert "Cancel them with 'scancel 101 102 103 104'" in message
 
 
-def test_htcondor_without_condor_ping_takes_the_jobs(challenge, programs):
-    (programs / "condor_ping").unlink()
+def test_htcondor_without_condor_ping_takes_the_jobs(challenge, programs, monkeypatch):
+    _uninstall(programs, monkeypatch, "condor_ping")
     _write(_with_batch(challenge, "htcondor"))
     _run()
     assert len(_calls(programs, "condor_submit_dag")) == 1
