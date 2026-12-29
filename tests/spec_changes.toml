@@ -133,3 +133,7 @@ reason = "The methods that carry these comments moved here unchanged from src/gw
 [[change]]
 item = "suppression-added: src/gwmock/cli/orchestration/segments.py"
 reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.importlinter]"
+reason = "Adds layers for the modules of gwmock.cli and for the parts of gwmock.cli.orchestration. The existing contract does not change. Two imports from gwmock.cli.utils go up a layer and are listed as exceptions; nothing checked them before."
