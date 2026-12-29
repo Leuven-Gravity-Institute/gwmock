@@ -49,7 +49,7 @@ To leave one out, delete its entry under `catalogues`.
   the file, and the glitch population against its digest.
 
 - A cluster with HTCondor or Slurm, where a job can have 16 GB of memory, and
-  about 25 TB of disk space while the jobs run.
+  about 10 TB of disk space.
 
 ## Running it
 

@@ -15,7 +15,7 @@ one month of data for the Einstein Telescope, for a 10 km triangle and for two
 | [5. Release](#5-release)                                     | publish `release/`                   |
 
 Run every command from one working directory, on a file system that all the jobs
-can reach. It needs about 25 TB for the month: see [Disk space](#disk-space).
+can reach. It needs about 10 TB for the month: see [Disk space](#disk-space).
 
 ## 1. Prepare the configuration
 
@@ -147,13 +147,10 @@ loading modules, put those commands under `extra_lines`
 You may want to change:
 
 - **`max-running`**, the number of parts of one stream that run at once. A
-  higher number finishes sooner, but each running `bns` or `bbh` part can keep
-  tens of gigabytes on disk until it ends. It can change between two
-  submissions.
+  higher number finishes sooner. It can change between two submissions.
 - **`n-chunks`**, the number of parts. More parts are shorter, for a cluster
-  with a short time limit, but they take more disk space: every part writes all
-  the frames its signals reach. Settle it before you submit: it cannot change
-  once a stream has begun.
+  with a short time limit. A stream has at most as many parts as frames, 1300
+  here. Settle it before you submit: it cannot change once a stream has begun.
 - **Memory.** If a job is stopped for using too much, raise the request of its
   source and submit again.
 
@@ -169,9 +166,9 @@ gwmock simulate mdc.yaml --stream triangle-bns --part 100/200 \
 `trial/metadata/parts/0100-of-0200/resource_usage_summary.json` then holds the
 wall time and the peak memory.
 
-The parts share a source's _events_: part 3 of 200 generates the third block of
-consecutive events, over all the frames they reach. Noise and glitches cannot be
-split, because the noise continues from one frame to the next. See
+Each part writes its own block of consecutive frames. The blocks hold about the
+same total length of signal, so the parts take similar times. Noise and glitches
+cannot be split, because the noise continues from one frame to the next. See
 [Split a signal stream into parts](cluster.md#split-a-signal-stream-into-parts).
 
 ## 4. Run it
@@ -235,18 +232,12 @@ for the details.
 A frame of 2048 s at 8192 Hz takes up to 0.13 GB for each detector. The example
 has 1300 frames, five detectors and six streams, so allow:
 
-| Data                                   | Up to                                     |
-| -------------------------------------- | ----------------------------------------- |
-| Parts of the split streams             | 18 TB, of which `bbh` 15 TB               |
-| Checkpoints, with 50 parts of a stream | 6 TB, only while the parts run            |
-| All twelve streams                     | 5.2 TB                                    |
-| Combined strain                        | 0.9 TB                                    |
-| Sealed release                         | 0.9 TB, or none where links to files work |
+| Data                       | Up to                                     |
+| -------------------------- | ----------------------------------------- |
+| Parts of the split streams | 2.6 TB                                    |
+| All twelve streams         | 5.2 TB                                    |
+| Combined strain            | 0.9 TB                                    |
+| Sealed release             | 0.9 TB, or none where links to files work |
 
-The `bbh` parts are the largest because the lightest primordial black holes are
-in band for days, so neighbouring parts write many of the same frames. With 100
-`bbh` parts they take 9 TB, and each runs for about two days. The `parts`
-directories are not deleted. You can delete them once the whole run has
-finished.
-
-Halving `max-running` halves the checkpoints.
+The `parts` directories are not deleted. You can delete them once the whole run
+has finished.
