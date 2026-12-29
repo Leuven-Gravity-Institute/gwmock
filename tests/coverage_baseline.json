@@ -148,8 +148,8 @@
         "lines": 92.88
     },
     "src/gwmock/cli/utils/config.py": {
-        "branches": 83.55,
-        "lines": 94.37
+        "branches": 89.68,
+        "lines": 95.71
     },
     "src/gwmock/cli/utils/config_editor.py": {
         "branches": 67.25,
@@ -166,6 +166,10 @@
     "src/gwmock/cli/utils/discovery.py": {
         "branches": 100.0,
         "lines": 67.39
+    },
+    "src/gwmock/cli/utils/embedded_metadata.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/environment.py": {
         "branches": 76.0,
@@ -184,8 +188,8 @@
         "lines": 100.0
     },
     "src/gwmock/cli/utils/metadata.py": {
-        "branches": 93.82,
-        "lines": 95.84
+        "branches": 93.91,
+        "lines": 96.0
     },
     "src/gwmock/cli/utils/networks.py": {
         "branches": 99.07,
@@ -207,6 +211,10 @@
         "branches": 100.0,
         "lines": 100.0
     },
+    "src/gwmock/cli/utils/signal_config.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
     "src/gwmock/cli/utils/signal_lookup.py": {
         "branches": 90.0,
         "lines": 93.93
@@ -214,6 +222,10 @@
     "src/gwmock/cli/utils/simulation_plan.py": {
         "branches": 98.83,
         "lines": 99.59
+    },
+    "src/gwmock/cli/utils/simulator_config.py": {
+        "branches": 100.0,
+        "lines": 100.0
     },
     "src/gwmock/cli/utils/streams.py": {
         "branches": 96.5,

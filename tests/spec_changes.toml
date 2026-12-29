@@ -109,3 +109,11 @@ reason = "The import of fcntl that carries these comments moved here unchanged f
 [[change]]
 item = "skip-added: tests/cli/test_parts.py::test_parts_of_a_run_that_generates_events_in_batches"
 reason = "New test of parts with 'execution: batched', which needs ripplegw, a package of the optional jax extra. The test-jax job in CI installs it and runs the test."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/embedded_metadata.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/metadata.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/signal_config.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/config.py, which loses the same comments. None is new."
