@@ -121,3 +121,15 @@ reason = "The functions that carry these comments moved here unchanged from src/
 [[change]]
 item = "suppression-added: src/gwmock/cli/cluster_jobs.py"
 reason = "The methods that carry these comments, and the import of subprocess, moved here unchanged from src/gwmock/cli/pipeline.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/duty_cycle.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/placement.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/segments.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."

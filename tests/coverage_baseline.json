@@ -16,8 +16,8 @@
         "lines": 100.0
     },
     "src/gwmock/cli/adapter_orchestration.py": {
-        "branches": 91.12,
-        "lines": 95.09
+        "branches": 93.51,
+        "lines": 97.57
     },
     "src/gwmock/cli/batch.py": {
         "branches": 90.56,
@@ -54,6 +54,34 @@
     "src/gwmock/cli/merge_networks.py": {
         "branches": 93.65,
         "lines": 97.15
+    },
+    "src/gwmock/cli/orchestration/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/orchestration/base.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/orchestration/duty_cycle.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock/cli/orchestration/noise.py": {
+        "branches": 97.61,
+        "lines": 99.19
+    },
+    "src/gwmock/cli/orchestration/placement.py": {
+        "branches": 96.07,
+        "lines": 98.64
+    },
+    "src/gwmock/cli/orchestration/segments.py": {
+        "branches": 95.31,
+        "lines": 98.55
+    },
+    "src/gwmock/cli/orchestration/signal_files.py": {
+        "branches": 96.87,
+        "lines": 98.7
     },
     "src/gwmock/cli/pipeline.py": {
         "branches": 97.74,
