@@ -69,6 +69,8 @@ gwmock/
 │   ├── merge.py             # Merge helpers
 │   ├── config.py            # Configuration command (fetch/interactive editor)
 │   ├── adapter_orchestration.py
+│   ├── orchestration/       # The parts AdapterOrchestrator is built from:
+│   │                        # placement, segments, noise, duty cycle, files
 │   ├── repository/          # Zenodo commands (create/upload/publish/…)
 │   └── utils/               # Config loading & resolution, templating,
 │                            # backend resolver, checkpointing, metadata,
