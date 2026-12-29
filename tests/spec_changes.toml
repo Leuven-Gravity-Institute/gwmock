@@ -117,3 +117,7 @@ reason = "The functions that carry these comments moved here unchanged from src/
 [[change]]
 item = "suppression-added: src/gwmock/cli/utils/signal_config.py"
 reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/config.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/cluster_jobs.py"
+reason = "The methods that carry these comments, and the import of subprocess, moved here unchanged from src/gwmock/cli/pipeline.py, which loses the same comments. None is new."
