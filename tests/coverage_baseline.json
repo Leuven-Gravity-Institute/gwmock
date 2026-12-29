@@ -23,6 +23,10 @@
         "branches": 90.56,
         "lines": 94.35
     },
+    "src/gwmock/cli/cluster_jobs.py": {
+        "branches": 98.48,
+        "lines": 100.0
+    },
     "src/gwmock/cli/config.py": {
         "branches": 86.95,
         "lines": 93.19
@@ -52,8 +56,8 @@
         "lines": 97.15
     },
     "src/gwmock/cli/pipeline.py": {
-        "branches": 96.87,
-        "lines": 97.68
+        "branches": 97.74,
+        "lines": 98.2
     },
     "src/gwmock/cli/reindex.py": {
         "branches": 100.0,

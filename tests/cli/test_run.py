@@ -2288,3 +2288,50 @@ def test_a_system_without_file_locks_runs_the_challenge(challenge, monkeypatch):
 
 def test_ranges():
     assert _ranges([1, 2, 3, 7, 9, 10]) == "1-3,7,9-10"
+
+
+@pytest.mark.parametrize("part", ["0/2", "3/2", "1/3", "1"])
+def test_a_part_that_a_job_does_not_have_is_refused(challenge, part):
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run("--task", f"merge:one:{part}", code=1).split())
+    assert f"There is no task 'merge:one:{part}'" in message
+    assert "merge:one:K/2" in message
+
+
+def test_a_stage_whose_settings_are_not_a_section_is_refused(challenge):
+    _with_batch(challenge, "slurm")["batch"]["stages"] = {"merge": 2}
+    with pytest.raises(ValueError, match="'stages' under 'batch' must be a mapping of stages to their settings"):
+        Pipeline(_write(challenge))
+
+
+def test_a_scheduler_that_does_not_answer_in_time_is_reported(challenge, programs):
+    (programs / "squeue").write_text("#!/bin/bash\nexec sleep 30\n")
+    pipeline = Pipeline(_write(_with_batch(challenge, "slurm")))
+    with pytest.raises(PipelineError, match="'squeue' did not answer within 1 s"):
+        pipeline._command("squeue", timeout=1)
+
+
+def _uninstall(programs: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Take the program *name* away, the one that this computer may have as well: it must not be reached from a test."""
+    (programs / name).unlink()
+    for tool in ("cat", "grep", "touch"):  # what the stand-ins call
+        found = shutil.which(tool)
+        assert found is not None
+        (programs / tool).symlink_to(found)
+    monkeypatch.setenv("PATH", str(programs))
+
+
+def test_a_missing_scancel_is_reported_with_the_jobs_to_cancel(challenge, programs, monkeypatch):
+    (programs / "refuse").write_text("generate-two-burst")
+    _uninstall(programs, monkeypatch, "scancel")
+    _write(_with_batch(challenge, "slurm"))
+    message = " ".join(_run(code=1).split())
+    assert "could not be cancelled: 'scancel' could not be run" in message
+    assert "Cancel them with 'scancel 101 102 103 104'" in message
+
+
+def test_htcondor_without_condor_ping_takes_the_jobs(challenge, programs, monkeypatch):
+    _uninstall(programs, monkeypatch, "condor_ping")
+    _write(_with_batch(challenge, "htcondor"))
+    _run()
+    assert len(_calls(programs, "condor_submit_dag")) == 1
