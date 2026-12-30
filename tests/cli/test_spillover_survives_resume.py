@@ -42,6 +42,7 @@ from astropy.units.quantity import Quantity
 from gwmock.cli.utils.checkpoint import CheckpointManager
 from gwmock.data.time_series.time_series import TimeSeries
 from gwmock.data.time_series.time_series_list import TimeSeriesList
+from tests.cli.interrupted_run import interrupt_after_the_first_batch
 
 
 def _chunk(start: float = 100.0, samples: int = 8, event_id: int = 3) -> TimeSeries:
@@ -328,22 +329,14 @@ def test_a_resumed_run_places_the_tail_end_to_end(tmp_path):
     to ``save_checkpoint`` itself, so gutting the one call site in ``execute_plan`` leaves them all
     green -- measured. It is also the only one that exercises the two halves together.
 
-    Deterministic despite involving a signal: the interrupt waits for
-    ``simulation.checkpoint.json`` to appear rather than for a wall-clock delay, so it lands after a
-    batch has committed however slow the machine is. If the file never appears the test fails on the
-    timeout rather than passing vacuously.
+    The run interrupts itself right after its first batch is in the checkpoint, so the resume has the
+    other two left to do.
 
     Compared against an uninterrupted run in a separate directory rather than against a literal:
     the peaks depend on the waveform model and would otherwise need updating whenever ripple changes.
     On the unfixed code the third peak is exactly 0.0 against 7.280e-23.
     """
     pytest.importorskip("ripplegw", reason="ripplegw not installed")
-    import json
-    import signal as signal_module
-    import subprocess
-    import time
-
-    executable = _gwmock_executable()
 
     reference = tmp_path / "reference"
     resumed = tmp_path / "resumed"
@@ -357,29 +350,7 @@ def test_a_resumed_run_places_the_tail_end_to_end(tmp_path):
     assert len(expected) == 3, f"the reference run wrote {len(expected)} frames, not 3"
     assert expected[-1] > 0.0, "the reference run has no signal in the last frame, so this proves nothing"
 
-    checkpoint = resumed / ".gwmock_checkpoints" / "simulation.checkpoint.json"
-    process = subprocess.Popen(  # noqa: S603 - absolute path, resolved by `_gwmock_executable`
-        [executable, "simulate", "config.yaml"], cwd=resumed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        deadline = time.monotonic() + 600.0
-        while not checkpoint.exists() and process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert checkpoint.exists(), "no checkpoint was written, so there was nothing to resume from"
-        # The one way this test could pass without testing anything: if the interrupt lands after
-        # the *last* batch has checkpointed, the resume has nothing left to do and the frames match
-        # trivially. Reading the checkpoint here rules that out rather than trusting the timing.
-        completed = set(json.loads(checkpoint.read_text()).get("completed_batch_indices") or [])
-        assert completed, "the checkpoint records no completed batch, so there is nothing to resume from"
-        assert len(completed) < 3, (
-            f"the interrupt landed with batches {sorted(completed)} complete out of 3; the resume "
-            f"would have nothing to carry, so this run proves nothing"
-        )
-        process.send_signal(signal_module.SIGINT)
-        process.wait(timeout=120)
-    finally:
-        if process.poll() is None:  # pragma: no cover - only on an unexpected hang
-            process.kill()
+    interrupt_after_the_first_batch(resumed, "config.yaml")
 
     _run_to_completion(resumed)
 

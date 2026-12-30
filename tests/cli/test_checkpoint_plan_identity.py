@@ -40,6 +40,7 @@ from gwmock.cli.utils.checkpoint import (
     require_matching_config,
     run_fingerprint,
 )
+from tests.cli.interrupted_run import interrupt_after_the_first_batch
 
 #: Only ever formatted into an error message -- nothing here opens it -- so any path serves. Named
 #: rather than written inline so it does not read as a real location a test might depend on.
@@ -199,15 +200,12 @@ def test_a_second_configuration_in_the_same_directory_is_refused_end_to_end(tmp_
     Two configs differing only in their population and output names, run from one directory. Before
     the guard the second wrote 1 frame of 3 and exited 0; it must now refuse and write none.
 
-    Deterministic: the interrupt waits for the checkpoint file to appear rather than for a delay, so
-    it lands after a batch has committed however slow the machine is.
+    The first run is interrupted right after its first batch. One that finishes removes its checkpoint,
+    and the second run then has nothing to refuse.
     """
     pytest.importorskip("ripplegw", reason="ripplegw not installed")
-    import json
     import shutil
-    import signal as signal_module
     import subprocess
-    import time
 
     executable = shutil.which("gwmock")
     if executable is None:
@@ -218,22 +216,7 @@ def test_a_second_configuration_in_the_same_directory_is_refused_end_to_end(tmp_
     (tmp_path / "a.yaml").write_text(_CONFIG.format(population="pop_a.csv", tag="A"))
     (tmp_path / "b.yaml").write_text(_CONFIG.format(population="pop_b.csv", tag="B"))
 
-    checkpoint = tmp_path / ".gwmock_checkpoints" / "simulation.checkpoint.json"
-    first = subprocess.Popen(  # noqa: S603 - absolute path from `shutil.which`
-        [executable, "simulate", "a.yaml"], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        deadline = time.monotonic() + 600.0
-        while not checkpoint.exists() and first.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert checkpoint.exists(), "no checkpoint was written, so there is nothing for the second run to find"
-        completed = set(json.loads(checkpoint.read_text()).get("completed_batch_indices") or [])
-        assert completed, "the checkpoint records no completed batch, so the second run would skip nothing"
-        first.send_signal(signal_module.SIGINT)
-        first.wait(timeout=120)
-    finally:
-        if first.poll() is None:  # pragma: no cover - only on an unexpected hang
-            first.kill()
+    interrupt_after_the_first_batch(tmp_path, "a.yaml")
 
     second = subprocess.run(  # noqa: S603 - absolute path from `shutil.which`
         [executable, "simulate", "b.yaml"], cwd=tmp_path, capture_output=True, text=True, timeout=900, check=False
@@ -261,9 +244,7 @@ def test_a_checkpoint_from_before_the_fingerprint_is_refused_end_to_end(tmp_path
     pytest.importorskip("ripplegw", reason="ripplegw not installed")
     import json
     import shutil
-    import signal as signal_module
     import subprocess
-    import time
 
     executable = shutil.which("gwmock")
     if executable is None:
@@ -272,20 +253,7 @@ def test_a_checkpoint_from_before_the_fingerprint_is_refused_end_to_end(tmp_path
     (tmp_path / "pop_a.csv").write_text(_POPULATION.format(mass_1="1.6", mass_2="1.4"))
     (tmp_path / "a.yaml").write_text(_CONFIG.format(population="pop_a.csv", tag="A"))
 
-    checkpoint = tmp_path / ".gwmock_checkpoints" / "simulation.checkpoint.json"
-    first = subprocess.Popen(  # noqa: S603 - absolute path from `shutil.which`
-        [executable, "simulate", "a.yaml"], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        deadline = time.monotonic() + 600.0
-        while not checkpoint.exists() and first.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert checkpoint.exists(), "no checkpoint was written, so there is nothing to age backwards"
-        first.send_signal(signal_module.SIGINT)
-        first.wait(timeout=120)
-    finally:
-        if first.poll() is None:  # pragma: no cover - only on an unexpected hang
-            first.kill()
+    checkpoint = interrupt_after_the_first_batch(tmp_path, "a.yaml")
 
     aged = json.loads(checkpoint.read_text())
     assert aged.pop("config_sha256", None), "the interrupted run wrote no fingerprint to remove"
@@ -312,11 +280,8 @@ def test_ignore_checkpoint_gets_past_the_refusal(tmp_path):
     nothing is skipped by accident.
     """
     pytest.importorskip("ripplegw", reason="ripplegw not installed")
-    import json
     import shutil
-    import signal as signal_module
     import subprocess
-    import time
 
     executable = shutil.which("gwmock")
     if executable is None:
@@ -325,21 +290,7 @@ def test_ignore_checkpoint_gets_past_the_refusal(tmp_path):
     (tmp_path / "pop_a.csv").write_text(_POPULATION.format(mass_1="1.6", mass_2="1.4"))
     (tmp_path / "a.yaml").write_text(_CONFIG.format(population="pop_a.csv", tag="A"))
 
-    checkpoint = tmp_path / ".gwmock_checkpoints" / "simulation.checkpoint.json"
-    first = subprocess.Popen(  # noqa: S603 - absolute path from `shutil.which`
-        [executable, "simulate", "a.yaml"], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        deadline = time.monotonic() + 600.0
-        while not checkpoint.exists() and first.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert checkpoint.exists()
-        assert json.loads(checkpoint.read_text()).get("completed_batch_indices")
-        first.send_signal(signal_module.SIGINT)
-        first.wait(timeout=120)
-    finally:
-        if first.poll() is None:  # pragma: no cover - only on an unexpected hang
-            first.kill()
+    interrupt_after_the_first_batch(tmp_path, "a.yaml")
 
     # A different output directory is a different run, so this would be refused without the flag --
     # which the test above pins. Here it must go through and produce a complete dataset.
