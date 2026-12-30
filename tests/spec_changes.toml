@@ -109,3 +109,31 @@ reason = "The import of fcntl that carries these comments moved here unchanged f
 [[change]]
 item = "skip-added: tests/cli/test_parts.py::test_parts_of_a_run_that_generates_events_in_batches"
 reason = "New test of parts with 'execution: batched', which needs ripplegw, a package of the optional jax extra. The test-jax job in CI installs it and runs the test."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/embedded_metadata.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/metadata.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/utils/signal_config.py"
+reason = "The functions that carry these comments moved here unchanged from src/gwmock/cli/utils/config.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/cluster_jobs.py"
+reason = "The methods that carry these comments, and the import of subprocess, moved here unchanged from src/gwmock/cli/pipeline.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/duty_cycle.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/placement.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "suppression-added: src/gwmock/cli/orchestration/segments.py"
+reason = "The methods that carry these comments moved here unchanged from src/gwmock/cli/adapter_orchestration.py, which loses the same comments. None is new."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.importlinter]"
+reason = "Adds layers for the modules of gwmock.cli and for the parts of gwmock.cli.orchestration. The existing contract does not change. Two imports from gwmock.cli.utils go up a layer and are listed as exceptions; nothing checked them before."

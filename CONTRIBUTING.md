@@ -89,8 +89,9 @@ submitting a merge request—this guide will help you get started.
     it; taking a file off the list has to be declared (see `suiteguard (spec)` below).
 
     The parts of the package are in layers, and each imports only from the layers below its own: the
-    command line at the top, the adapters in the middle, `gwmock.utils` near the bottom. A commit
-    hook checks this with [import-linter](https://import-linter.readthedocs.io/), and pre-commit.ci
+    command line at the top, the adapters in the middle, `gwmock.utils` near the bottom. The modules
+    of `gwmock.cli` and the parts of `gwmock.cli.orchestration` have layers of their own. A commit hook
+    checks this with [import-linter](https://import-linter.readthedocs.io/), and pre-commit.ci
     runs it for every pull request:
 
     ```shell
@@ -100,8 +101,9 @@ submitting a merge request—this guide will help you get started.
     The layers are under `[tool.importlinter]` in `pyproject.toml`. Move code that two layers need to
     the lower one rather than adding an exception; a changed layer has to be declared (see
     `suiteguard (spec)` below). The check reads import statements, so it does not see a module that is
-    loaded by its name, and it says nothing about the modules inside `gwmock.cli`. It skips a folder
-    without an `__init__.py` and compiled modules; `tests/test_source_tree.py` fails on them.
+    loaded by its name, and it says nothing about the order of the modules inside `gwmock.cli.utils`.
+    It skips a folder without an `__init__.py` and compiled modules; `tests/test_source_tree.py` fails
+    on them.
 
     Mutation testing checks that the tests actually fail when the code is wrong. It mutates a copy of
     the source under `mutants/` and is much slower than the unit suite, so run it on the code you

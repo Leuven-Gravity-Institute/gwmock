@@ -365,6 +365,53 @@ Move the code that both parts need down to a layer that both may import from: gw
 for code that works on time series. Or let the caller, such as gwmock.cli, pass the value in. A new part of \
 the package goes into `layers`, in the lowest layer that is above all it imports from."""
 
+[[tool.importlinter.contracts]]
+id = "cli-layers"
+name = "A module of gwmock.cli imports only from the layers below its own"
+type = "layers"
+containers = ["gwmock.cli"]
+# As above. Modules joined by a colon may import from each other. The modules inside utils and repository are
+# not ordered.
+layers = [
+  "main",
+  "run",
+  "pipeline",
+  "batch | config | find_glitch | find_signal | reindex | repository | seal | validate",
+  "merge : merge_networks",
+  "simulate",
+  "seal_checks | simulate_utils",
+  "adapter_orchestration",
+  "orchestration",
+  "cluster_jobs",
+  "utils",
+  "duty_cycle",
+]
+exhaustive = true
+# These two look at AdapterOrchestrator itself. The check fails on an entry that is no longer needed.
+ignored_imports = [
+  "gwmock.cli.utils.batch_record -> gwmock.cli.adapter_orchestration",
+  "gwmock.cli.utils.streams -> gwmock.cli.adapter_orchestration",
+]
+broken_contract_guidance = """
+Move the code that both modules need down to a layer that both may import from, such as gwmock.cli.utils, or \
+pass the value in from above. A new module goes into `layers`, in the lowest layer that is above all it \
+imports from."""
+
+[[tool.importlinter.contracts]]
+id = "orchestration-layers"
+name = "A part of AdapterOrchestrator imports only from the layers below its own"
+type = "layers"
+containers = ["gwmock.cli.orchestration"]
+layers = ["segments", "duty_cycle | noise | placement | signal_files", "base"]
+exhaustive = true
+# placement reaches the other parts through utils.parts and this import.
+ignored_imports = [
+  "gwmock.cli.utils.streams -> gwmock.cli.adapter_orchestration",
+]
+broken_contract_guidance = """
+What two parts share goes into gwmock.cli.orchestration.base. A new part goes into `layers`, in the lowest \
+layer that is above all it imports from."""
+
 [tool.pytest.ini_options]
 addopts = [
   "--cov=gwmock",
