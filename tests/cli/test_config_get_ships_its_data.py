@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from gwmock.cli import config as config_module
 from gwmock.cli.main import app
 from gwmock.cli.utils.config import get_examples_dir, load_config
 from gwmock.cli.utils.streams import load_streams
@@ -114,6 +115,68 @@ def test_a_multi_stream_copy_that_fails_leaves_the_file_that_was_there(tmp_path:
     assert _get("mdc/et_triangle_and_2l", "config.yaml", "--overwrite").exit_code != 0
     assert Path("config.yaml").read_text(encoding="utf-8") == "my own configuration\n"
     assert [path.name for path in Path().iterdir()] == ["config.yaml"]
+
+
+def test_a_multi_stream_copy_does_not_replace_a_dangling_link(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").symlink_to("not-mounted.yaml")
+
+    result = _get("mdc/et_triangle_and_2l", "config.yaml")
+
+    assert result.exit_code != 0
+    assert "already exists" in str(result.exception)
+    assert os.readlink("config.yaml") == "not-mounted.yaml"
+    assert [path.name for path in Path().iterdir()] == ["config.yaml"]
+
+
+def test_a_multi_stream_copy_does_not_replace_a_file_that_appears_meanwhile(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    place = config_module._place_without_replacing
+
+    def appear_first(staging: Path, destination: Path) -> None:
+        destination.write_text("another writer's\n", encoding="utf-8")
+        place(staging, destination)
+
+    monkeypatch.setattr(config_module, "_place_without_replacing", appear_first)
+
+    assert _get("mdc/et_triangle_and_2l", "config.yaml").exit_code != 0
+    assert Path("config.yaml").read_text(encoding="utf-8") == "another writer's\n"
+    assert [path.name for path in Path().iterdir()] == ["config.yaml"]
+
+
+def test_a_multi_stream_copy_is_written_through_the_file_it_created(tmp_path: Path, monkeypatch):
+    """A link put at the temporary name after its creation is not followed."""
+    monkeypatch.chdir(tmp_path)
+    Path("victim").write_text("untouched\n", encoding="utf-8")
+    open_file = config_module._open_temporary_file
+
+    def swap_after_opening(destination: Path, suffix: str) -> tuple[Path, int]:
+        path, descriptor = open_file(destination, suffix)
+        path.unlink()
+        path.symlink_to("victim")
+        return path, descriptor
+
+    monkeypatch.setattr(config_module, "_open_temporary_file", swap_after_opening)
+
+    _get("mdc/et_triangle_and_2l", "config.yaml")
+    assert Path("victim").read_text(encoding="utf-8") == "untouched\n"
+
+
+def test_a_multi_stream_copy_says_so_where_a_file_cannot_be_placed_safely(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def unsupported(staging: Path, destination: Path) -> None:
+        raise OSError("Operation not supported")
+
+    monkeypatch.setattr(config_module, "_place_without_replacing", unsupported)
+
+    result = _get("mdc/et_triangle_and_2l", "config.yaml")
+    assert result.exit_code != 0
+    assert "--overwrite" in str(result.exception)
+    assert list(Path().iterdir()) == []
+
+    assert _get("mdc/et_triangle_and_2l", "config.yaml", "--overwrite").exit_code == 0
+    assert Path("config.yaml").read_bytes() == _MULTI_STREAM_EXAMPLE.read_bytes()
 
 
 def test_no_multi_stream_example_needs_a_data_file_beside_it():

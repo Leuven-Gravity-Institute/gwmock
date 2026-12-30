@@ -545,6 +545,7 @@ def _config_command_impl(  # pylint: disable=too-many-locals,too-many-branches,t
 
     """
     import logging
+    import os
 
     from gwmock.cli.utils.config import (
         get_examples_dir,
@@ -560,15 +561,30 @@ def _config_command_impl(  # pylint: disable=too-many-locals,too-many-branches,t
             src_path: Source file path.
             dst_path: Destination file path.
             overwrite: Whether to overwrite existing files.
+
+        Raises:
+            FileExistsError: If something is at the destination, a dangling link included, and *overwrite* is off.
+            OSError: If the copy cannot be written, or not without the risk of replacing a file.
         """
-        dst_path.resolve().parent.mkdir(parents=True, exist_ok=True)
-        if dst_path.exists() and not overwrite:
-            raise FileExistsError(f"File already exists: {dst_path}. Use --overwrite to overwrite.")
-        staged = _create_temporary_file(dst_path, ".part")
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        staged, descriptor = _open_temporary_file(dst_path, ".part")
         try:
-            staged.write_bytes(src_path.read_bytes())
-            staged.chmod(src_path.stat().st_mode & 0o666 | 0o200)
-            staged.replace(dst_path)
+            # Through the descriptor of the exclusive create: the name could be swapped for a link meanwhile.
+            with os.fdopen(descriptor, "wb") as writer:
+                writer.write(src_path.read_bytes())
+                os.fchmod(writer.fileno(), src_path.stat().st_mode & 0o666 | 0o200)
+            if overwrite:
+                staged.replace(dst_path)
+                return
+            try:
+                _place_without_replacing(staged, dst_path)
+            except FileExistsError as error:
+                raise FileExistsError(f"File already exists: {dst_path}. Use --overwrite to overwrite.") from error
+            except OSError as error:
+                raise OSError(
+                    f"The file system of {dst_path} cannot place a file without risking to replace another ({error}). "
+                    "Nothing was written. Use --overwrite if no other file is there."
+                ) from error
         except BaseException:
             _remove_quietly(staged)
             raise

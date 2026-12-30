@@ -115,7 +115,11 @@ gwmock run ../short.yaml --local
 
 This samples the events, generates all twelve streams, adds them up and seals
 the result. The strain is in `output/triangle/strain/` and `output/2l/strain/`,
-and the release in `release/`.
+and the release in `release/`. Go back to `mdc.yaml` for the next steps:
+
+```bash
+cd ..
+```
 
 The first run downloads the source catalogues and a 2.3 GB glitch dataset into a
 cache in your home directory. The full run finds them there.
