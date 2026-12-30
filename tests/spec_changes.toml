@@ -137,3 +137,19 @@ reason = "The methods that carry these comments moved here unchanged from src/gw
 [[change]]
 item = "setting-changed: pyproject.toml [tool.importlinter]"
 reason = "Adds layers for the modules of gwmock.cli and for the parts of gwmock.cli.orchestration. The existing contract does not change. Two imports from gwmock.cli.utils go up a layer and are listed as exceptions; nothing checked them before."
+
+[[change]]
+item = "assert-removed: tests/cli/test_checkpoint_plan_identity.py::test_a_checkpoint_from_before_the_fingerprint_is_refused_end_to_end"
+reason = "The assertions on the checkpoint that the interrupted run leaves moved to tests/cli/interrupted_run.py, which this test calls. They are stricter there: exactly the first batch is completed, checked after the run has ended."
+
+[[change]]
+item = "assert-removed: tests/cli/test_checkpoint_plan_identity.py::test_a_second_configuration_in_the_same_directory_is_refused_end_to_end"
+reason = "The assertions on the checkpoint that the interrupted run leaves moved to tests/cli/interrupted_run.py, which this test calls. They are stricter there: exactly the first batch is completed, checked after the run has ended."
+
+[[change]]
+item = "assert-removed: tests/cli/test_checkpoint_plan_identity.py::test_ignore_checkpoint_gets_past_the_refusal"
+reason = "The assertions on the checkpoint that the interrupted run leaves moved to tests/cli/interrupted_run.py, which this test calls. They are stricter there: exactly the first batch is completed, checked after the run has ended."
+
+[[change]]
+item = "assert-removed: tests/cli/test_spillover_survives_resume.py::test_a_resumed_run_places_the_tail_end_to_end"
+reason = "The assertions on the checkpoint that the interrupted run leaves moved to tests/cli/interrupted_run.py, which this test calls. They are stricter there: exactly the first batch is completed, checked after the run has ended."
