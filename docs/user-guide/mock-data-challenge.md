@@ -128,16 +128,18 @@ the `batch` section at the top and in those of `bns`, `bbh` and `nsbh`. Set your
 account, and leave the quotes around the time: YAML reads `72:00:00` as a
 number.
 
-| Jobs                         | For each network                | Memory of a job | Time of a job |
-| ---------------------------- | ------------------------------- | --------------- | ------------- |
-| `bns`                        | 200 parts, at most 50 at once   | 12 GB           | about 6 hours |
-| `bbh`                        | 200 parts, at most 50 at once   | 12 GB           | about a day   |
-| `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           | about an hour |
-| noise, glitches and bursts   | one job each                    | 8 GB            |               |
-| merging                      | 50 tasks                        | 8 GB            |               |
-| sampling the events, sealing | one job each for the whole file | 8 GB            |               |
+| Jobs                         | For each network                | Memory of a job | Time of a job  |
+| ---------------------------- | ------------------------------- | --------------- | -------------- |
+| `bns`                        | 200 parts, at most 50 at once   | 12 GB           | 5 to 9 hours   |
+| `bbh`                        | 200 parts, at most 50 at once   | 12 GB           | 12 to 25 hours |
+| `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           | about an hour  |
+| noise, glitches and bursts   | one job each                    | 8 GB            |                |
+| merging                      | 50 tasks                        | 8 GB            |                |
+| sampling the events, sealing | one job each for the whole file | 8 GB            |                |
 
-The times are for one core of an AMD EPYC 7401P, a processor of 2017.
+The times were measured for the parts with the most signal and for the first and
+last parts of the month, on one core of an AMD EPYC 7352 or 7413. With room for
+all the running jobs, the month takes about three days.
 
 The jobs use the gwmock you submit with, so its environment must be in a
 directory the compute nodes can read. If your cluster needs more set-up, such as
@@ -147,7 +149,8 @@ loading modules, put those commands under `extra_lines`
 You may want to change:
 
 - **`max-running`**, the number of parts of one stream that run at once. A
-  higher number finishes sooner. It can change between two submissions.
+  higher number finishes sooner, but a running `bbh` part needs up to 20 GB of
+  [temporary files](#disk-space). It can change between two submissions.
 - **`n-chunks`**, the number of parts. More parts are shorter, for a cluster
   with a short time limit. A stream has at most as many parts as frames, 1300
   here. Settle it before you submit: it cannot change once a stream has begun.
@@ -238,6 +241,11 @@ has 1300 frames, five detectors and six streams, so allow:
 | All twelve streams         | 5.2 TB                                    |
 | Combined strain            | 0.9 TB                                    |
 | Sealed release             | 0.9 TB, or none where links to files work |
+
+While they run, the parts also keep temporary files: up to 20 GB for each `bbh`
+part, 5 GB for `bns` and 7 GB for `nsbh`, or 3.2 TB with 50 parts of every
+stream. Each part deletes its own when it finishes, before the combined strain
+is written, so they fit in the 10 TB.
 
 The `parts` directories are not deleted. You can delete them once the whole run
 has finished.
