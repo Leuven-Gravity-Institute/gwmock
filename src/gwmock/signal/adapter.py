@@ -1022,8 +1022,8 @@ class SignalAdapter:
                 when ``None`` or to a backend that does not name it, such as a third-party backend or a
                 gwmock-signal older than the option, which is then called as before
                 (:meth:`places_on_grid`).
-            window: GPS ``(start, end)`` of the part of the signal to return, for an event too long to
-                generate whole (:meth:`needs_window`); forwarded to the backend's ``simulate``.
+            window: GPS ``(start, end)`` of the part of the signal to return, for an event generated in
+                windows (:meth:`needs_window`); forwarded to the backend's ``simulate``.
 
         Returns:
             A DetectorStrainStack instance.
@@ -1118,8 +1118,8 @@ class SignalAdapter:
                 injection adds it by whole samples instead of resampling it a second time. Another
                 backend is called as before and its chunk resampled when injected. Refused with
                 ``background``, whose own lattice decides where the sum lies.
-            window: GPS ``(start, end)`` of the part of the signal to return, for an event too long to
-                generate whole (:meth:`needs_window`). The chunk then covers the window only and ends
+            window: GPS ``(start, end)`` of the part of the signal to return, for an event generated in
+                windows (:meth:`needs_window`). The chunk then covers the window only and ends
                 abruptly at its edges, so it is not marked tapered.
 
         Returns:

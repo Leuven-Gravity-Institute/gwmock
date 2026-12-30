@@ -797,8 +797,12 @@ part of such an event inside a gap is not generated.
 A compact binary whose waveform buffer lasts between two hours and a day is
 generated in the same way if a segment (`duration`) lasts at least 256 s and the
 model can be generated in windows, for instance IMRPhenomXPHM with multibanding
-off. That is faster and needs less memory than the whole waveform. Every other
-event is generated whole.
+off. That is faster and needs less memory than the whole waveform. This choice
+is gwmock-signal's: a backend of your own is told the segment length only if its
+`needs_window` names a `window_duration` parameter. An event the backend does
+not ask to window is generated whole. One it refuses, because it is too long to
+generate whole and its model cannot be generated in windows, fails the run with
+the backend's reason.
 
 A window is projected with Earth rotation only. With `effects: earth-rotation`
 off, every event is generated whole, in one projection. For one longer than a
@@ -1530,10 +1534,12 @@ changed.
 ### Signal tails on disk
 
 A signal longer than a segment continues into the following segments as a
-_tail_. A binary neutron star from a low minimum frequency lasts hours, so a run
-carries the tails of every signal still in band. In memory they would grow with
-the event rate times the square of the signal duration, which at 3 Hz is tens of
-gigabytes for an ET-like network.
+_tail_. A signal
+[generated one segment at a time](#choosing-the-projection-implementation)
+leaves none. A binary neutron star from a low minimum frequency lasts hours, so
+a run carries the tails of all such signals still in band. In memory they would
+grow with the event rate times the square of the signal duration, which at 3 Hz
+is tens of gigabytes for an ET-like network.
 
 `gwmock simulate` therefore writes each tail to
 `.gwmock_checkpoints/tails/<simulator>/` once the segment that generated it is

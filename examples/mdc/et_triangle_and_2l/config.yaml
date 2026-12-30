@@ -1,0 +1,273 @@
+# A one-month Einstein Telescope mock data challenge in one file.
+#
+# The one thing to set is the master seed. Draw one, put it below and keep it private: whoever has it knows every source.
+#     python -c "import secrets; print(secrets.randbits(128))"
+# Then run 'gwmock run mdc.yaml'. It refuses the seed given here, which is public.
+seed: 20250101
+
+# The cluster jobs, for HTCondor. For Slurm, replace the lines marked HTCondor with those marked Slurm, here and in the
+# sources below.
+batch:
+    job-name: mdc
+    scheduler: htcondor # HTCondor
+    resources: { request_cpus: 1, request_memory: 8GB, request_disk: 4GB } # HTCondor
+    # scheduler: slurm # Slurm
+    # resources: { cpus-per-task: 1, mem: 8GB } # Slurm
+    # submit: { account: my_account, time: '72:00:00' } # Slurm
+    stages:
+        merge:
+            chunks: { enabled: true, n-chunks: 50 } # jobs for each network
+
+# What is published goes to 'release', and what must stay private until the reveal to 'withheld.tar'.
+seal:
+    directory: release
+    archive: withheld.tar
+
+globals:
+    simulator-arguments:
+        sampling-frequency: 8192
+        duration: 2048
+        total-duration: 2662400 # 1300 frames of 2048 s
+        start-time: 1419724818 # 2025-01-01 00:00:00 UTC
+
+output:
+    file_name:
+        E-{{ detectors }}_STRAIN_{{ component }}-{{ start_time }}-{{ duration
+        }}.gwf
+    arguments:
+        channel: '{{ detectors }}:RAW_STRAIN'
+
+# Each source is described once. Every network that lists it below sees the same events.
+sources:
+    bns:
+        batch:
+            chunks: { enabled: true, n-chunks: 200, max-running: 50 } # jobs for each network
+            resources: { request_memory: 12GB } # HTCondor
+            # resources: { mem: 12GB } # Slurm
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: bns
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    # Dupletsa et al. 2026
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BNSs.hdf5
+                      sha256: 643c30e213ef1e63df5f685719fcc4c3fcd2c876cedd64ad7c2b59e75e65895b
+        signal:
+            waveform-model: IMRPhenomXP_NRTidalv3
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            # The model on its full frequency grid, which long signals need to be generated in windows.
+            waveform-options:
+                PhenomXPHMThresholdMband: 0
+                PhenomXHMThresholdMband: 0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    # Three populations in one stream: Pop I/II black holes, Pop III black holes and primordial black holes (PBHs).
+    bbh:
+        batch:
+            chunks: { enabled: true, n-chunks: 200, max-running: 50 } # jobs for each network
+            resources: { request_memory: 12GB } # HTCondor
+            # resources: { mem: 12GB } # Slurm
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: bbh
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    # Pop I/II black holes, with their intermediate-mass black holes (Dupletsa et al. 2026)
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BBHs.h5
+                      sha256: ee830ee8212f3c7109d2a08f52ffca58e6cd66ffd7fd5a06764009ee32d6d5fd
+                    # Pop III black holes (Dupletsa et al. 2026)
+                    - doi: 10.5281/zenodo.21682194
+                      archive:
+                          file: injections.zip
+                          sha256: ad6c1d0a1b2bf9de42c909ac8125a04d459d16be7eb1b8974a7636a268141dba
+                      file: injections/BBHs_from_POP3.hdf5
+                      sha256: 9bc491430b29f0f64512f9117c40c291d36750a14eb2961718a21f8a78038074
+                    # Primordial black holes, at 0.43 times the rate of Dupletsa et al. 2026
+                    - doi: 10.5281/zenodo.25008073
+                      file: PBHs_rate_x0.43.h5
+                      sha256: 846be86cab9e9289f8fb5ec0ce0050f1c0de81bda8e2d9be8ae66ae17e184431
+        signal:
+            waveform-model: IMRPhenomXPHM
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            # The model on its full frequency grid, so the waveform does not depend on the buffer length.
+            waveform-options:
+                PhenomXPHMThresholdMband: 0
+                PhenomXHMThresholdMband: 0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    nsbh:
+        batch:
+            chunks: { enabled: true, n-chunks: 100, max-running: 50 } # jobs for each network
+            resources: { request_memory: 16GB } # HTCondor
+            # resources: { mem: 16GB } # Slurm
+        population:
+            backend: gwmock_pop.simulators:CataloguePopulation
+            source-type: nsbh
+            arguments:
+                draw_orientation: true # sky position and orientation from the seed, not the catalogue
+                catalogues:
+                    # Iorio et al. 2023
+                    - doi: 10.5281/zenodo.24127546
+                      file: nsbh_iorio2023_F_alpha1.h5
+                      sha256: 91057e685e5298a9f3b5d5611d41f414e9e10fc25d50f777b285b0afd23c50ac
+        signal:
+            waveform-model: IMRPhenomNSBH
+            waveform-backend: lal
+            waveform-backend-arguments:
+                f_ref: 2.0
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+    # Sine-Gaussian bursts of one energy.
+    burst:
+        population:
+            backend: gwmock_pop.simulators:StandardCandleBurstPopulation
+            arguments:
+                energy: 1.0e-06 # solar masses
+                # rate_density in 1/(Gpc^3 yr), max_distance in Mpc
+                components:
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 36.0
+                          quality_factor: 3.0
+                      rate_density: 7700000.0
+                      max_distance: 39.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 36.0
+                          quality_factor: 9.0
+                      rate_density: 8700000.0
+                      max_distance: 36.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 48.0
+                          quality_factor: 9.0
+                      rate_density: 8000000.0
+                      max_distance: 44.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 48.0
+                          quality_factor: 100.0
+                      rate_density: 3400000.0
+                      max_distance: 27.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 70.0
+                          quality_factor: 3.0
+                      rate_density: 6600000.0
+                      max_distance: 41.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 70.0
+                          quality_factor: 100.0
+                      rate_density: 3800000.0
+                      max_distance: 34.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 235.0
+                          quality_factor: 9.0
+                      rate_density: 33000000.0
+                      max_distance: 25.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 235.0
+                          quality_factor: 100.0
+                      rate_density: 32000000.0
+                      max_distance: 17.0
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 554.0
+                          quality_factor: 9.0
+                      rate_density: 570000000.0
+                      max_distance: 6.7
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 3.0
+                      rate_density: 3500000000.0
+                      max_distance: 2.7
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 9.0
+                      rate_density: 2800000000.0
+                      max_distance: 3.5
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 849.0
+                          quality_factor: 100.0
+                      rate_density: 6500000000.0
+                      max_distance: 3.5
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 3.0
+                      rate_density: 90000000000.0
+                      max_distance: 0.67
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 9.0
+                      rate_density: 400000000000.0
+                      max_distance: 0.93
+                    - family:
+                          burst_model: sine_gaussian
+                          frequency: 1615.0
+                          quality_factor: 100.0
+                      rate_density: 150000000000.0
+                      max_distance: 1.1
+        signal:
+            backend: burst
+            minimum-frequency: 2.5
+            projection-backend: jax
+
+networks:
+    # The 10 km triangle in the Euregio Meuse-Rhine.
+    triangle:
+        detectors: [ET-Triangle-EMR]
+        noise:
+            arguments:
+                psd_file: ET2026a_10km_psd
+                low_frequency_cutoff: 2.5
+                fill_below_cutoff: true # without it a low-pass filter shows the times of glitches
+        glitches:
+            models:
+                # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
+                - population: deepextractor-o3-v1
+                  psd_file: ET2026a_10km_psd
+                  low_frequency_cutoff: 2.5
+                  digest: sha256:a47e0fe9cf2fdc374aef3e33940ead4aa72e594c22cc74be9f7410e201d11ec6
+        sources: [bns, bbh, nsbh, burst]
+
+    # Two misaligned 15 km L-shaped detectors, in Sardinia and the Euregio Meuse-Rhine.
+    2l:
+        detectors: [ET-2L-Misaligned]
+        noise:
+            arguments:
+                psd_file: ET2026a_15km_psd
+                low_frequency_cutoff: 2.5
+                fill_below_cutoff: true # without it a low-pass filter shows the times of glitches
+        glitches:
+            models:
+                # Measured O3 rates and loudness of seven glitch classes; the digest fixes the whole population.
+                - population: deepextractor-o3-v1
+                  psd_file: ET2026a_15km_psd
+                  low_frequency_cutoff: 2.5
+                  digest: sha256:176288671e420a211602f7658316ac67f511f61abc76029e108f9e52f4a6ce71
+        sources: [bns, bbh, nsbh, burst]

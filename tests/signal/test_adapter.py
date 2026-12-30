@@ -1006,7 +1006,7 @@ class TestOutputGrid:
 
 
 class TestWindows:
-    """An event too long to generate whole: the adapter asks the backend, and forwards a window."""
+    """An event generated in windows: the adapter asks the backend, and forwards a window."""
 
     class _WindowedBackend(FakeBackend):
         def __init__(self) -> None:

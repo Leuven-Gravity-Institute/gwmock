@@ -28,8 +28,8 @@
         "lines": 100.0
     },
     "src/gwmock/cli/config.py": {
-        "branches": 86.95,
-        "lines": 93.19
+        "branches": 87.5,
+        "lines": 93.71
     },
     "src/gwmock/cli/duty_cycle.py": {
         "branches": 100.0,
