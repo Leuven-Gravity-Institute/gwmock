@@ -39,7 +39,9 @@ To leave one out, delete its entry under `catalogues`.
 
 ## What you need
 
-- gwmock with its `gwpy`, `jax` and `deepextractor` extras.
+- gwmock with its `gwpy`, `jax` and `deepextractor` extras. Installing it also
+  installs the versions this file needs: gwmock-signal 0.25.4, gwmock-pop 0.22.0
+  and gwmock-noise 0.25.0, or later.
 - Network access on the first run, or a filled cache. There are no input files
   to prepare: the source catalogues come from Zenodo
   ([21682194](https://zenodo.org/records/21682194),
@@ -70,6 +72,13 @@ release: `release/` is what to publish, and `withheld.tar` what to keep until
 the reveal. The guide
 [Generating a Mock Data Challenge](https://leuven-gravity-institute.github.io/gwmock/user-guide/mock-data-challenge/)
 goes through it step by step.
+
+To generate a stream on its own, name it. For a part of it, add `--part`:
+
+```bash
+gwmock simulate mdc.yaml --stream triangle-noise
+gwmock simulate mdc.yaml --stream triangle-bns --part 1/200
+```
 
 ## Seed
 

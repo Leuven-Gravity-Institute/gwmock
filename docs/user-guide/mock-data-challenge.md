@@ -133,13 +133,16 @@ number.
 | `bns`                        | 200 parts, at most 50 at once   | 12 GB           | 5 to 9 hours   |
 | `bbh`                        | 200 parts, at most 50 at once   | 12 GB           | 12 to 25 hours |
 | `nsbh`                       | 100 parts, at most 50 at once   | 16 GB           | about an hour  |
-| noise, glitches and bursts   | one job each                    | 8 GB            |                |
+| noise                        | one job                         | 8 GB            | about 37 hours |
+| glitches and bursts          | one job each                    | 8 GB            | about 12 hours |
 | merging                      | 50 tasks                        | 8 GB            |                |
 | sampling the events, sealing | one job each for the whole file | 8 GB            |                |
 
-The times were measured for the parts with the most signal and for the first and
-last parts of the month, on one core of an AMD EPYC 7352 or 7413. With room for
-all the running jobs, the month takes about three days.
+The times are for one core of an AMD EPYC processor (7352 or 7413 for the
+binaries, 7401P for the rest). For `bns` and `bbh` they come from complete runs
+of the part with the most signal and of the first and last parts, for `nsbh`
+from the part with the most signal, and for the others from 12 frames. With room
+for all the running jobs, the month should take about three days.
 
 The jobs use the gwmock you submit with, so its environment must be in a
 directory the compute nodes can read. If your cluster needs more set-up, such as
