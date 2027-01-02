@@ -26,7 +26,7 @@ an event.
 
 **These tests simulate the stale read locally** by feeding the reader an out-of-date view. The
 real fault needs two hosts and a cache, which no single-host test can produce -- that is the
-whole reason it survived #323's review. The cross-host harness lives outside the repo; what is
+whole reason the tests did not find it. The cross-host harness lives outside the repo; what is
 pinned here is that a stale read is *detected* rather than silently believed.
 """
 

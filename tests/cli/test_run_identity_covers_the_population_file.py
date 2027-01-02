@@ -294,7 +294,7 @@ def test_the_plan_s_populations_are_collected_from_every_batch(tmp_path: Path) -
 
 
 class TestWhatTheLoaderActuallyReads:
-    """Findings from review: the identity has to follow the loader, not a plausible guess at it."""
+    """The identity has to follow the loader, not a plausible guess at it."""
 
     def test_a_tilde_path_is_expanded_before_hashing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The live false negative: a hand-written `~/...` path silently verified nothing.
@@ -459,7 +459,7 @@ def test_a_real_resume_over_a_remote_population_reports_the_gap(
 
 
 class TestTheNormaliser:
-    """The byte-level normalisation, including the two ways it was wrong before review."""
+    """The byte-level normalisation, including the two ways an earlier version was wrong."""
 
     @staticmethod
     def _digest(data: bytes) -> str:

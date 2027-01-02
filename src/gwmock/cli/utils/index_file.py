@@ -341,7 +341,7 @@ def _replace_index_with_retry(temporary: Path, index_file: Path) -> None:
     error while looking like resilience.
 
     **Not gated to Windows**, deliberately. Gating would put the only code path that matters on the one
-    platform no host in this project can execute, which is how untested platform code passes review and
+    platform no host in this project can execute, where a mistake in it would go unnoticed until it
     fails in the field -- the same argument :func:`_fsync_directory` records for leaving its Windows
     branch out. The symptom is not exclusively Windows' either: an index on a CIFS/SMB mount carries the
     server's sharing semantics to a POSIX client. What the ungated version costs on POSIX is bounded and

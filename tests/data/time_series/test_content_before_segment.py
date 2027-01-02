@@ -318,7 +318,7 @@ class TestTheWarning:
         assert dropped == pytest.approx(0.5 - 0.5 / _FS, abs=1.0 / _FS)
 
     def test_the_content_is_still_dropped(self, caplog):
-        """Pins the behaviour this PR does *not* change, so a later fix has to update it knowingly."""
+        """Pins that the early content is dropped even so, so a later fix has to update it knowingly."""
         segment = self._segment()
         chunk = _series(_EPOCH - 0.5, 2048)
 

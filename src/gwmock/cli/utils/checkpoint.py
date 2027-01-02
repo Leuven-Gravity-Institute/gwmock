@@ -159,8 +159,8 @@ def _input_digest(reference: str) -> str:
 
     ``~`` is expanded, because the loader expands it before reading. Without that, a config naming
     ``~/population.csv`` failed to open here and recorded the same "could not hash" marker whatever the
-    file held -- so the guard silently did nothing for exactly the paths people write by hand. Found in
-    review, and the reason this function does not simply take a ``Path``.
+    file held -- so the guard silently did nothing for exactly the paths people write by hand. This is
+    the reason this function does not simply take a ``Path``.
 
     **For a CSV**, line endings are normalised and trailing blank lines dropped before hashing. The run
     consumes the *parsed* catalogue, so a regenerated file differing only in CRLF/LF or a trailing newline

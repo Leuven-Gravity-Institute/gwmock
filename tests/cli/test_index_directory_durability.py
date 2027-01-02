@@ -18,8 +18,8 @@ in the page cache while ``_record_digest`` writes the sidecar. A crash in that w
 **old** index with the **new** digest, and every later write refuses as stale against a good file --
 loud, recoverable by deleting the sidecar, and needing an operator.
 
-**What happens when the flush cannot be done is the interesting half, and two rounds of review got it
-backwards before landing here.** The digest is recorded anyway. Withholding it looks safer -- no digest
+**What happens when the flush cannot be done is the interesting half, and the intuitive answer is
+backwards.** The digest is recorded anyway. Withholding it looks safer -- no digest
 describing a rename that might vanish -- but an empty sidecar *is* the permissive legacy path, so a
 writer on another host with a stale cached view is accepted and silently discards the entries it could
 not see, with no crash needed. Withholding also cannot deliver its own invariant, since clearing happens
