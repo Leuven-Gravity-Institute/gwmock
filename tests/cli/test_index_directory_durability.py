@@ -18,8 +18,8 @@ in the page cache while ``_record_digest`` writes the sidecar. A crash in that w
 **old** index with the **new** digest, and every later write refuses as stale against a good file --
 loud, recoverable by deleting the sidecar, and needing an operator.
 
-**What happens when the flush cannot be done is the interesting half, and two rounds of review got it
-backwards before landing here.** The digest is recorded anyway. Withholding it looks safer -- no digest
+**What happens when the flush cannot be done is the interesting half, and the intuitive answer is
+backwards.** The digest is recorded anyway. Withholding it looks safer -- no digest
 describing a rename that might vanish -- but an empty sidecar *is* the permissive legacy path, so a
 writer on another host with a stale cached view is accepted and silently discards the entries it could
 not see, with no crash needed. Withholding also cannot deliver its own invariant, since clearing happens
@@ -36,7 +36,7 @@ as the ordering it is checked against.
 **What these tests pin, and what they cannot.** They pin the mechanism: the directory is fsynced, after
 the rename, before the digest is recorded. They do **not** demonstrate durability -- that needs power
 loss or a crash-consistency harness, and no test here can produce one. The crash tests replay the
-resulting *state*, not the crash. Found by a reviewer during R24; the ordering is the part a future
+resulting *state*, not the crash. The ordering is the part a future
 change can silently break.
 """
 
@@ -220,7 +220,7 @@ def test_a_stale_reader_is_still_refused_on_a_filesystem_that_cannot_flush(
 ) -> None:
     """The guard still refuses a stale read when the flush fails -- which is what withholding would cost.
 
-    A reviewer supplied this ordering. Writer A's flush is refused; if that withheld the digest, the
+    Writer A's flush is refused; if that withheld the digest, the
     sidecar is empty, and a writer on another host whose cached view predates A's update takes the
     *permissive legacy path* -- it is accepted, and its write discards the entries it could not see. No
     crash, no error, both runs exit 0. Refusing a stale read is loud and costs one batch; believing one
@@ -291,8 +291,8 @@ def test_a_directory_that_cannot_be_opened_for_reading_is_unreadable(tmp_path: P
     """The ``os.open`` failure is a real input, not a defensive branch.
 
     A write-only metadata directory -- mode ``0o333`` -- accepts the ``os.replace`` that installs the
-    index but refuses ``os.open(directory, O_RDONLY | O_DIRECTORY)`` with ``EACCES``. A reviewer
-    supplied this case; the branch had no test and was the one still marked unreachable.
+    index but refuses ``os.open(directory, O_RDONLY | O_DIRECTORY)`` with ``EACCES``. The
+    branch had no test before this one and was still marked unreachable.
     """
     metadata_directory = tmp_path / "metadata"
     metadata_directory.mkdir()
@@ -324,8 +324,7 @@ def test_an_open_failure_that_is_not_about_permissions_prescribes_no_repair(
 
     Every ``OSError`` from the open used to be classified as unreadable, whose warning tells the operator
     to widen the directory's mode -- which repairs nothing when the real cause is an exhausted descriptor
-    table, a directory removed under the run, or a device error. An automated reviewer caught it: the same
-    wrong-repair defect as an earlier round, in the branch that round added.
+    table, a directory removed under the run, or a device error.
 
     Patching ``os.open`` is safe here where patching ``Path.stat`` was not -- nothing else in this path
     calls it with ``O_DIRECTORY``.
@@ -388,7 +387,7 @@ def test_a_mount_that_recovers_and_degrades_again_warns_again(
 ) -> None:
     """An episode that ends and returns is a second episode, not a repeat of the first.
 
-    The suppression was a permanent cache before a reviewer probed this: refuse, recover, refuse again in
+    The suppression was once a permanent cache: refuse, recover, refuse again in
     one process produced a single warning, so an intermittently-refusing mount -- a server restart, a
     remount, a flaky FUSE layer -- went silent for every episode after the first. The tests hid it too,
     by resetting the cache inside the refusal helper.
@@ -414,10 +413,10 @@ def test_many_directories_on_one_refusing_filesystem_warn_once_between_them(
     """Refusing to flush is a property of the filesystem, so it is reported once for the filesystem.
 
     Keyed per index, a run over twenty metadata directories on one refusing mount emitted twenty copies
-    of a multi-line warning and kept twenty cache entries for the life of the process. A reviewer
-    measured both. Keying on ``st_dev`` collapses them. These four directories share one device, so
-    what is demonstrated here is the collapse and nothing more -- the path-spelling collisions the other
-    reviewer found are asserted for the directory scope by
+    of a multi-line warning and kept twenty cache entries for the life of the process.
+    Keying on ``st_dev`` collapses them. These four directories share one device, so
+    what is demonstrated here is the collapse and nothing more -- the path-spelling collisions
+    are asserted for the directory scope by
     `test_one_relative_spelling_in_two_working_directories_is_two_directories`, not here.
     """
     directories = [tmp_path / f"run-{index}" for index in range(4)]
@@ -479,7 +478,7 @@ def test_two_unreadable_directories_on_one_filesystem_each_warn(
 
     Both share ``st_dev``, so keying this by device reported the first and silently swallowed the
     second -- and since the cause is that directory's own permissions, the operator never saw the repair
-    for it. A reviewer supplied the input. The mode is real rather than patched: root ignores it, so the
+    for it. The mode is real rather than patched: root ignores it, so the
     test skips instead of faking a refusal it cannot produce.
     """
     directories = [tmp_path / "run-a", tmp_path / "run-b"]
@@ -571,11 +570,11 @@ def test_one_relative_spelling_in_two_working_directories_is_two_directories(
 ) -> None:
     """The directory key is the absolute path, because the same spelling can name different directories.
 
-    A reviewer supplied this: keyed on the string it was handed, ``Path("metadata")`` reached from two
+    Keyed on the string it was handed, ``Path("metadata")`` reached from two
     working directories is one key, so the second directory's permission problem is suppressed and its
-    repair never shown. The reviewers disagreed on whether the CLI can reach it -- the other argued the
-    path passed in is stable, making duplication the only live direction -- and the disagreement is
-    resolved by fixing the key, since suppressing a warning is the direction that costs a repair.
+    repair never shown. The CLI may never reach this, if the
+    path passed in is stable and duplication is the only live direction. The key is
+    absolute anyway, since suppressing a warning is the direction that costs a repair.
     """
     for name in ("a", "b"):
         (tmp_path / name / "metadata").mkdir(parents=True)
@@ -611,7 +610,7 @@ def test_the_flush_is_skipped_where_the_platform_has_no_directory_open(
 ) -> None:
     """Windows cannot open a directory with ``os.open``, and no host here can test the alternative.
 
-    A reviewer proposed a ``FlushFileBuffers`` path through ``ctypes``. It is deliberately absent:
+    A ``FlushFileBuffers`` path through ``ctypes`` is deliberately absent:
     untested platform code that looks like protection is worse than a documented gap. What is pinned
     here is that its absence is *handled* -- the write still succeeds -- rather than raising an
     ``AttributeError`` on the platform the branch exists for.

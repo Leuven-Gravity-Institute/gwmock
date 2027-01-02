@@ -200,8 +200,7 @@ def test_atomic_write_keeps_the_index_readable_by_others(tmp_path: Path) -> None
 
     ``mkstemp`` creates 0600 and ignores the umask, and ``os.replace`` carries that mode over, so
     an atomic write is a silent way to lock a second account out of the shared metadata directory
-    that the locking exists to support. Both reviewers found this by probing rather than from a
-    test, which is why one exists now.
+    that the locking exists to support.
     """
     previous = os.umask(0o022)
     try:
@@ -225,8 +224,8 @@ def test_lock_sidecar_is_writable_by_whoever_may_write_the_index(tmp_path: Path)
 
     ``flock`` needs a writable descriptor, so an account that may write the index but cannot open
     the sidecar for append gets a ``PermissionError`` at the lock -- the multi-account case this
-    locking exists for, broken at the gate. Found by review, not by the permissions work above,
-    which only looked at the index's own mode.
+    locking exists for, broken at the gate. The test above
+    only looks at the index's own mode.
     """
     previous = os.umask(0o022)
     try:

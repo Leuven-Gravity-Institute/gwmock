@@ -232,8 +232,8 @@ def test_rebuild_refuses_an_unreadable_metadata_file_and_leaves_the_index(tmp_pa
 
 # Shapes that decode as JSON without being a batch metadata record. Each one previously reached a
 # `.get` on a value that has none and raised `AttributeError` -- a traceback where the docstring,
-# the CLI help and the user guide all promise a refusal naming the file. Found in review, with the
-# first of these; the rest are the same defect at the depths the builder also indexes into, since
+# the CLI help and the user guide all promise a refusal naming the file. The
+# first is the simplest; the rest are the same defect at the depths the builder also indexes into, since
 # validating only the top level would have moved the traceback rather than removed it.
 _MALFORMED_RECORDS: list[tuple[str, Any]] = [
     ("a top-level list", []),

@@ -77,7 +77,7 @@ def run_fingerprint(
     Every batch's config hash goes in, not the first: a plan assembled from several metadata records
     can mix configurations, and taking one of them would let the rest through unchecked.
 
-    **Two things it does not cover, both verified in review rather than assumed.** (Neither does it
+    **Two things it does not cover, both verified rather than assumed.** (Neither does it
     cover the code that wrote the run: the package versions are recorded and compared apart from it,
     by :func:`require_matching_versions`, so a refusal can name them.)
 
@@ -159,8 +159,8 @@ def _input_digest(reference: str) -> str:
 
     ``~`` is expanded, because the loader expands it before reading. Without that, a config naming
     ``~/population.csv`` failed to open here and recorded the same "could not hash" marker whatever the
-    file held -- so the guard silently did nothing for exactly the paths people write by hand. Found in
-    review, and the reason this function does not simply take a ``Path``.
+    file held -- so the guard silently did nothing for exactly the paths people write by hand. This is
+    the reason this function does not simply take a ``Path``.
 
     **For a CSV**, line endings are normalised and trailing blank lines dropped before hashing. The run
     consumes the *parsed* catalogue, so a regenerated file differing only in CRLF/LF or a trailing newline
@@ -195,8 +195,8 @@ def _input_digest(reference: str) -> str:
         with path.open("rb") as handle:
             # Text normalisation on a binary catalogue is not harmless, it is a false negative: an HDF5
             # dataset holding int8 13 (`\r`) and one holding 10 (`\n`) normalise to the same bytes, so two
-            # different populations hash identically and the resume they should refuse goes through. Found
-            # in review. Only what the loader parses as text is normalised; everything else is hashed raw.
+            # different populations hash identically and the resume they should refuse goes through.
+            # Only what the loader parses as text is normalised; everything else is hashed raw.
             if _is_text_catalogue(path):
                 return _digest_normalised(handle)
             return _digest_raw(handle)
@@ -251,7 +251,7 @@ def _digest_normalised(handle: IO[bytes]) -> str:
     runs only for the suffixes the loader parses as text, because in an HDF5 dataset `\r` and `\n` are
     values.
 
-    Two ways this was wrong before review caught them: the previous version's carry-byte loop never
+    Two ways this was wrong before: the previous version's carry-byte loop never
     terminated on a file ending in a lone ``\r`` (the byte was re-prepended to an empty read forever,
     hanging the run), and the docstring claimed trailing blank lines were dropped while nothing dropped
     them.
@@ -280,8 +280,8 @@ def _digest_normalised(handle: IO[bytes]) -> str:
             split_carriage_return = b""
         # Interior lone `\r` is left alone, deliberately: inside a quoted CSV field it is content, and
         # rewriting it would make two different catalogues hash the same -- the false-negative direction,
-        # which is the one that matters. An earlier version of this rewrote every `\r` despite the round-2
-        # note saying it must not, and a reviewer caught the contradiction. The cost is that a
+        # which is the one that matters. An earlier version of this rewrote every `\r`.
+        # The cost of leaving it is that a
         # classic-Mac-terminated file no longer matches its LF twin: a false refusal, the safe direction.
         chunk = pending + chunk
         without_trailing_newlines = chunk.rstrip(b"\n")
@@ -296,7 +296,7 @@ def report_unverified_inputs(referenced_inputs: Iterable[Path | str], resuming: 
     The guard's value is that a resume across two catalogues stops. Where the digest is a marker it
     cannot: the fingerprints match whatever the bytes were. A gap an operator cannot see is
     indistinguishable from a guarantee, so it is stated -- but the two kinds of gap deserve different
-    volumes, which a reviewer had to point out.
+    volumes.
 
     *A local file that could not be read* warns. It is specific, actionable, and unexpected: stage the
     file, or fix its permissions, and the check works.

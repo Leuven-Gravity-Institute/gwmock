@@ -17,8 +17,7 @@ metadata directory, and carrying the same two faults that file had before #323: 
 read-modify-write, and an in-place truncating write whose failure the loader then treats as
 "create a new index" -- discarding every entry rather than one.
 
-Found in review of the signal-index repair, by asking what a whole series of reviews had missed:
-nobody had looked at the file written on the line above.
+The signal-index repair left it out, although this file is written on the line above.
 
 **Deliberately weaker than its sibling.** No staleness digest here: that guard's job is to refuse
 a write, and nothing in production reads ``index.yaml`` today, so aborting a run over it would

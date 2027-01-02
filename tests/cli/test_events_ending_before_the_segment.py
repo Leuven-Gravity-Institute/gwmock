@@ -258,8 +258,8 @@ class TestTheRealAdapterAnswers:
     Every other test in this module supplies a ``_StubAdapter`` that defines
     ``post_coalescence_duration``, so all of them passed while the *real* ``SignalAdapter`` had no
     such method at all: the orchestrator's ``getattr`` guard returned ``None`` for every event, the
-    tail was always unknown, and the lower bound never fired in any real run. A reviewer found it
-    by instantiating an ordinary orchestrator and looking; the suite could not, because the suite
+    tail was always unknown, and the lower bound never fired in any real run. The
+    suite could not show it, because the suite
     only ever asked a stand-in that was built to answer.
     """
 
@@ -317,13 +317,12 @@ class TestTheRealAdapterAnswers:
 class TestAgainstRealGeneration:
     """The predicted tail has to be the tail generation actually produces.
 
-    The post-side mirror of ``test_the_predicted_lead_matches_the_generated_buffer``, and named by a
-    reviewer as the single most valuable test missing from this change. Every other test here asks
+    The post-side mirror of ``test_the_predicted_lead_matches_the_generated_buffer``. Every other test here asks
     whether the query *answers*; this one asks whether the answer is *true*. The direction matters:
     a tail shorter than generation produces means an event is skipped while it is still contributing
     signal to the segment -- deleting real data, which is the one outcome strictly worse than the
-    wasted work this change removes. It held when the reviewer probed it by hand; nothing pinned it,
-    so a regression in the adapter's parameter merge or the backend's arithmetic would pass the
+    wasted work this change removes. Without this test
+    a regression in the adapter's parameter merge or the backend's arithmetic would pass the
     whole suite.
     """
 
@@ -465,7 +464,7 @@ class TestTheIndexSurvivesInterleavedSkips:
 
     Consumption is ordered by waveform *start*; skipping is decided by waveform *end*. A long event
     starting early and overlapping the segment can therefore be followed by a short one that starts
-    later and has already finished. Found by a reviewer, who built the case below by hand.
+    later and has already finished.
     """
 
     @pytest.mark.requires_lalsuite

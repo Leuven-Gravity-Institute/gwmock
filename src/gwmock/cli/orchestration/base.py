@@ -123,7 +123,7 @@ class OrchestrationBase(TimeSeriesMixin, Simulator):
 
         ``_substituted_waveform_backend`` records which library `from_config` built the adapter on.
         Replacing the adapter -- which tests do routinely, and which library callers may do --
-        invalidates that: a reviewer showed the recorded value survived the swap, so provenance
+        invalidates that: the recorded value once survived the swap, so provenance
         reported ripple while a LAL-backed stand-in answered every query. Clearing it makes the
         record describe nothing rather than describe the wrong thing, and a caller who knows better
         can set it explicitly.

@@ -74,7 +74,7 @@ def test_a_column_without_a_value_counts_as_absent(column) -> None:
     _check({**event, column: None})
 
 
-#: A reviewer's event near J = 0, whose side truncated post-Newtonian series disagree on: S_z < 0.
+#: An event near J = 0, whose side truncated post-Newtonian series disagree on: S_z < 0.
 _NEAR_ZERO_J = {
     "detector_frame_mass_1": 169.903,
     "detector_frame_mass_2": 49.555,
