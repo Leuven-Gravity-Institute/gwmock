@@ -15,8 +15,7 @@ def _unread(src: Path) -> list[str]:
 
     It reads the ``.py`` files of gwmock, but neither a compiled module nor anything in or below a folder without
     ``__init__.py``. Of a module and a package of the same name it reads the module, and Python imports the package.
-    A module beside gwmock could replace import-linter itself, since the commit hook puts ``src`` first on the import
-    path.
+    A module beside gwmock could replace import-linter itself, since the commit hook runs it in ``src``.
     """
     unread = []
     for folder, _, names in os.walk(src, followlinks=True):
