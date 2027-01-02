@@ -92,7 +92,12 @@ repos:
           - id: import-linter
             name: import-linter (layers of the package)
             # It reads the imports from the source, so neither gwmock nor its dependencies need to be installed.
-            entry: env PYTHONPATH=src lint-imports --no-cache pyproject.toml
+            # import-linter looks for the package in the folder that it runs in, which has to be src.
+            entry: >-
+                python -I -c "import os, sys; from importlinter.cli import
+                lint_imports; os.chdir('src');
+                sys.exit(lint_imports(config_filenames=('../pyproject.toml',),
+                no_cache=True))"
             language: python
             additional_dependencies: ['import-linter==2.18']
             pass_filenames: false

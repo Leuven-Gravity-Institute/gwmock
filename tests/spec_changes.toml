@@ -153,3 +153,7 @@ reason = "The assertions on the checkpoint that the interrupted run leaves moved
 [[change]]
 item = "assert-removed: tests/cli/test_spillover_survives_resume.py::test_a_resumed_run_places_the_tail_end_to_end"
 reason = "The assertions on the checkpoint that the interrupted run leaves moved to tests/cli/interrupted_run.py, which this test calls. They are stricter there: exactly the first batch is completed, checked after the run has ended."
+
+[[change]]
+item = "setting-changed: .pre-commit-config.yaml"
+reason = "The import-linter hook starts Python directly instead of through `env`, which a Windows shell may not have. It reads the same settings and the same source, still without a cache. No other hook changes."

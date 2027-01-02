@@ -13,10 +13,9 @@ SRC = Path(__file__).parents[1] / "src"
 def _unread(src: Path) -> list[str]:
     """Return the modules under ``src`` that import-linter does not read, though Python imports them.
 
-    It reads the ``.py`` files of gwmock, but neither a compiled module nor anything in or below a folder without
-    ``__init__.py``. Of a module and a package of the same name it reads the module, and Python imports the package.
-    A module beside gwmock could replace import-linter itself, since the commit hook puts ``src`` first on the import
-    path.
+    It reads the ``.py`` files of gwmock, but neither a module beside gwmock, nor a compiled module, nor anything in or
+    below a folder without ``__init__.py``. Of a module and a package of the same name it reads the module, and Python
+    imports the package.
     """
     unread = []
     for folder, _, names in os.walk(src, followlinks=True):
