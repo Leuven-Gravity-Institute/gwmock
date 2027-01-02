@@ -73,7 +73,7 @@ Done on 2026-08-09 against an RTX 5060 Ti (compute capability 12.0): **all eight
 matched**, `argmax` included -- which is compared exactly, so the device difference moved no peak off its
 sample. (The run reported "9 passed, 1 skipped" at the time: eight reference comparisons, plus the separate
 test that every runnable entry has a reference, with the gengli entry skipped. An earlier draft of this
-paragraph read that as nine entries, which a reviewer corrected. A second non-hermetic entry has been
+paragraph read that as nine entries, which was wrong. A second non-hermetic entry has been
 added since, so the same run now reports two skips and still eight comparisons.) An earlier measurement on an RTX 2080 Ti agreed. The delta
 itself was characterised separately as a global time shift of 2.3e-16 s, 3.16e-13 relative end to end.
 
@@ -318,7 +318,7 @@ def fingerprint() -> dict[str, str]:
 def _jax_device() -> str:
     """Return the device this run generates on.
 
-    The device, not JAX's availability -- a distinction a reviewer had to draw. With no JAX installed the
+    The device, not JAX's availability. With no JAX installed the
     numerics still run on the CPU, on the same device the references were written on, and the entries
     that need `ripplegw` are skipped rather than run differently. Reporting "none" there described the
     library instead of the hardware, so CI's no-`jax` cell read as a foreign environment for every
@@ -345,8 +345,8 @@ def same_environment(stored: dict[str, str] | None, produced: dict[str, str] | N
     Every key, in both records. An earlier version compared only the keys the *stored* record carried, so
     that references written before a key existed would keep behaving as they had -- and that defeated the
     point of adding one: a CPU reference replayed on a GPU still counted as the same environment, and the
-    bit-mismatch note still blamed "references written somewhere subtly different" for the device. Both
-    reviewers caught it. A note that misattributes is worse than a note that is missing, and the
+    bit-mismatch note still blamed "references written somewhere subtly different" for the device.
+    A note that misattributes is worse than a note that is missing, and the
     references now carry `device` anyway, so there is nothing to be compatible with.
 
     Args:
@@ -382,7 +382,7 @@ def known_different_platform(stored: dict[str, str] | None, produced: dict[str, 
     which handed every flagged entry the wider bound whenever a fingerprint was missing or
     incomplete, *including on the machine that wrote the reference*. Every reference in the tree
     carries a full fingerprint today, so nothing was actually widened; it was a latent widening
-    waiting for the first reference that omitted one, and a reviewer caught it.
+    waiting for the first reference that omitted one.
 
     So anything short of a complete comparison answers ``False`` and the caller keeps the tight
     gate. A reference that cannot say where it was written gets held to the strict bound, and a
@@ -408,8 +408,8 @@ def comparison_bound(
 ) -> tuple[float, str | None]:
     """Return the tolerance this comparison runs at, and why, if it is not the usual one.
 
-    One function rather than a condition spelled out at the call site, for two reasons a review
-    drew out. It makes the conjunction -- a flagged entry *and* an established platform change,
+    One function rather than a condition spelled out at the call site, for two
+    reasons. It makes the conjunction -- a flagged entry *and* an established platform change,
     both required -- directly testable without a generation run. And it hands back the
     explanation alongside the number, so the caller cannot report the relaxed bound without the
     reason for it, or report the reason in a place a failure would skip past.

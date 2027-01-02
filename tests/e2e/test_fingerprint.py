@@ -42,7 +42,7 @@ class TestSameEnvironment:
     def test_a_cpu_reference_does_not_match_a_gpu_run(self) -> None:
         """The case the device key exists for.
 
-        Both reviewers found this returning ``True`` when the comparison used only the stored record's
+        This returned ``True`` when the comparison used only the stored record's
         keys, which left the key inert for every reference in the tree and kept the misleading note.
         """
         assert not same_environment(LINUX_CPU, dict(LINUX_CPU, device="gpu"))
@@ -93,8 +93,7 @@ class TestFingerprint:
 
         Reporting "none" described the library rather than the device, so CI's cell without the `jax`
         extra read as a foreign environment against these CPU-written references -- silencing the
-        bit-mismatch note for the entries that never touch JAX in the first place. A reviewer drew the
-        distinction.
+        bit-mismatch note for the entries that never touch JAX in the first place.
         """
         import builtins
 

@@ -111,8 +111,8 @@ class TestKnownDifferentPlatform:
     def test_an_incomplete_fingerprint_establishes_nothing(self, stored: dict | None) -> None:
         """The fail-closed direction, and the reason this asks the positive question.
 
-        A reviewer found the earlier form -- ``not same_platform(...)``, which answered "same?"
-        and took the loose branch on false -- handing every flagged entry the wider bound whenever
+        The earlier form -- ``not same_platform(...)``, which answered "same?"
+        and took the loose branch on false -- handed every flagged entry the wider bound whenever
         a fingerprint was missing or partial, *including on the machine that wrote the reference*.
         Nothing in the tree was actually widened, because every reference carries a full
         fingerprint; it was a widening waiting for the first one that did not.
@@ -151,7 +151,7 @@ class TestComparisonBound:
         """Both halves pinned, in both directions.
 
         The selection used to be a condition spelled out inside the reference test, where it could
-        only be reached by a full generation run -- so a reviewer could see it was right but
+        only be reached by a full generation run, so
         nothing held it there. Dropping either half of the conjunction, or letting an
         unestablished platform count as foreign, now fails here.
         """
@@ -266,8 +266,8 @@ class TestTheNoteSurvivesAFailure:
 
     The note used to be printed after the assertion, so the one run that most needed it -- a
     flagged entry on a foreign platform whose difference cleared even the *loose* bound -- was
-    the single run that printed nothing, because the assertion left the function first. A
-    reviewer caught it. These drive the real reference test rather than the helper, because the
+    the single run that printed nothing, because the assertion left the function first.
+    These drive the real reference test rather than the helper, because the
     ordering inside that function is the whole of what went wrong; testing
     :func:`comparison_bound` alone would have passed throughout.
     """

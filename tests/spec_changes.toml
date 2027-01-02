@@ -157,3 +157,19 @@ reason = "The assertions on the checkpoint that the interrupted run leaves moved
 [[change]]
 item = "setting-changed: .pre-commit-config.yaml"
 reason = "The import-linter hook starts Python directly instead of through `env`, which a Windows shell may not have. It reads the same settings and the same source, still without a cache. No other hook changes."
+
+[[change]]
+item = "checker-changed: tests/e2e/matrix.py"
+reason = "Rewords comments and docstrings only. No code, test or assertion changes."
+
+[[change]]
+item = "checker-changed: tests/e2e/reference_values.py"
+reason = "Rewords comments and docstrings only. No code, test or assertion changes."
+
+[[change]]
+item = "checker-changed: tests/e2e/test_fingerprint.py"
+reason = "Rewords comments and docstrings only. No code, test or assertion changes."
+
+[[change]]
+item = "checker-changed: tests/e2e/test_platform_tolerance.py"
+reason = "Rewords comments and docstrings only. No code, test or assertion changes."
