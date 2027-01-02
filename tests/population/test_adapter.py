@@ -337,7 +337,7 @@ class TestBulkHostTransfer:
     def test_the_values_are_read_in_one_bulk_conversion(self):
         """The faithful witness: count the conversions, do not infer them from the stored type.
 
-        A reviewer defeated the type-based check by writing a per-element implementation that calls
+        A type-based check passes a per-element implementation that calls
         ``float()`` on each sample -- Python floats in the store, every test passing, and 1.4 s per
         500 elements against 0.4 ms. Counting is what actually pins the behaviour.
         """

@@ -338,7 +338,7 @@ class TestWhatTheLoaderActuallyReads:
     def test_a_regenerated_catalogue_with_different_line_endings_still_resumes(self, tmp_path: Path) -> None:
         """The run consumes the parsed catalogue, so byte-identical parses must not refuse a resume.
 
-        Verified in review: a trailing newline, a blank line, or CRLF/LF each changed the fingerprint while
+        A trailing newline, a blank line, or CRLF/LF each once changed the fingerprint while
         the parsed catalogue was identical. Population files are machine-generated, so a same-content
         regeneration is a normal workflow -- and refusing it costs a long run for nothing.
         """
@@ -503,9 +503,8 @@ class TestTheNormaliser:
     def test_forms_that_parse_alike_hash_alike(self, label: str, data: bytes) -> None:
         """Every way a generator can end the same catalogue must resume, not refuse.
 
-        Both reviewers found the docstring claiming trailing blank lines were dropped while nothing
-        dropped them, so only the CRLF case was actually covered -- the "claims more than it does" class,
-        in the fix for it.
+        The docstring once claimed trailing blank lines were dropped while nothing
+        dropped them, so only the CRLF case was actually covered.
         """
         assert self._digest(data) == self._digest(b"header\na,b\n"), f"{label} refused a valid resume"
 
@@ -539,9 +538,9 @@ class TestTheNormaliser:
     def test_an_interior_lone_carriage_return_is_content_not_a_line_ending(self) -> None:
         """Inside a quoted CSV field a `\r` is data, so collapsing it would hide a real difference.
 
-        Round 2's brief said this explicitly and round 3's code did it anyway -- every lone `\r` was
+        An earlier version did collapse it -- every lone `\r` was
         rewritten to `\n`, so a catalogue with `"a\rb"` in a field hashed the same as one with `"a\nb"`.
-        A reviewer caught the contradiction. The cost of not rewriting is that a classic-Mac-terminated
+        The cost of not rewriting is that a classic-Mac-terminated
         file no longer matches its LF twin, which refuses a resume rather than accepting a wrong one.
         """
         assert self._digest(b'header\n"a\rb",c\n') != self._digest(b'header\n"a\nb",c\n')
@@ -565,7 +564,7 @@ class TestBinaryCatalogues:
     """Line-ending normalisation must not touch a format where those bytes are values."""
 
     def test_two_hdf5_catalogues_differing_by_0x0d_versus_0x0a_do_not_hash_alike(self, tmp_path: Path) -> None:
-        """The false negative a reviewer found: text normalisation applied to a binary catalogue.
+        """A false negative: text normalisation applied to a binary catalogue.
 
         An HDF5 dataset holding int8 13 (`\r`) and one holding 10 (`\n`) are different populations, and the
         format-blind rewrite mapped them to the same bytes -- so the resume this guard exists to refuse
@@ -599,7 +598,7 @@ def test_an_unresolvable_home_directory_degrades_instead_of_crashing(monkeypatch
 
     A container or a stripped service account with no `HOME` and no passwd entry makes `Path.expanduser`
     raise. It was called outside the guarded block, so instead of degrading to a marker like every other
-    failure here, it took the whole run down. An automated reviewer caught it.
+    failure here, it took the whole run down.
     """
 
     def _no_home(self: Path) -> Path:

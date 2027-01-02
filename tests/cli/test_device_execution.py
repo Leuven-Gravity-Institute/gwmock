@@ -640,8 +640,8 @@ class TestTheQueryAnswersForTheBackendThatGenerates:
     That was not a hypothetical. Measured across 24 mass/cutoff combinations before the fix, **9 had
     ripple's tail longer than LAL's**: 1.4+1.35 at 5 Hz answered 819.20 s against a generated
     934.17 s, so an event with up to 115 s of content inside the segment was reported finished and
-    skipped. Low masses and low cutoffs are the Einstein Telescope regime. Two reviewers found this
-    independently, from a test that had pinned a single safe point (30+25 at 30 Hz) as though the
+    skipped. Low masses and low cutoffs are the Einstein Telescope regime. An
+    earlier test had pinned a single safe point (30+25 at 30 Hz) as though the
     asymmetry were an invariant.
     """
 
@@ -709,7 +709,7 @@ class TestTheQueryAnswersForTheBackendThatGenerates:
 class TestTheLeadIsAlignedToo:
     """The lead moved as well, and that is what actually relocates boundary events.
 
-    A reviewer found this after the tail fix: the adapter answers both queries, so aligning it to
+    The tail fix caused this: the adapter answers both queries, so aligning it to
     ripple changed ``pre_coalescence_duration`` too -- and the lead drives ``_placement_key`` and the
     upper bound. LAL and ripple disagree there as well (30+25 at 30 Hz: 3.60 s against 2.81 s with
     gwmock-signal 0.21.1, 6.71 s against 2.81 s with 0.21.2, whose LAL buffer starts below the
@@ -769,7 +769,7 @@ class TestTheLeadIsAlignedToo:
 class TestTheRippleSubstitutionIsHonest:
     """Substituting ripple for a batched config must not break construction or lie in provenance.
 
-    Both cases are reviewer findings against the first version of the fix, which instantiated ripple
+    Both cases failed with the first version of the fix, which instantiated ripple
     eagerly in ``from_config`` and left the metadata reading the raw config key.
     """
 
@@ -829,7 +829,7 @@ class TestTheRippleSubstitutionIsHonest:
     def test_replacing_the_adapter_stops_the_substitution_claim(self, tmp_path):
         """The record describes the adapter `from_config` built, so a swap must invalidate it.
 
-        A reviewer found the value surviving the replacement: provenance kept reporting ripple while
+        The value once survived the replacement: provenance kept reporting ripple while
         a LAL-backed stand-in answered every placement query. Tests substitute adapters routinely, so
         this is the common path, not an exotic one. Clearing on assignment makes the record describe
         nothing rather than describe the wrong thing.
@@ -849,7 +849,7 @@ class TestTheRippleSubstitutionIsHonest:
 
     @pytest.mark.requires_lalsuite
     def test_nothing_is_skipped_on_an_answer_the_run_cannot_stand_behind(self, tmp_path, monkeypatch):
-        """The reproducer a reviewer built against the first version of this fallback.
+        """The case that the first version of this fallback got wrong.
 
         Constructing is harmless; *answering* is not. With ripple missing, the LAL-backed adapter
         reported a 1.4+1.35 event at 5 Hz as finished on its 819.20 s tail, when ripple would have

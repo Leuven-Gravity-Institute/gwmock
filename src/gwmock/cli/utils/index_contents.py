@@ -291,7 +291,7 @@ def _update_index(
         # Recorded whatever the flush managed, and this is a decision with a history. An earlier
         # version of this branch *withheld* the digest when the directory could not be flushed, on the
         # grounds that a digest describing a possibly-non-durable rename can wedge the directory after
-        # a crash. Two reviewers showed that trade is inverted:
+        # a crash. That trade is inverted:
         #
         #   - An empty sidecar is the permissive legacy path, so a writer on another host with a stale
         #     cached view is *accepted* and its write discards the entries it could not see. That is
@@ -306,7 +306,7 @@ def _update_index(
         # the index and the sidecar disagreeing in one direction or the other, and either way the next
         # write refuses -- loud, and repaired by deleting the sidecar.
         #
-        # Not "a rare window", which is what this comment claimed until a reviewer measured the class of
+        # Not "a rare window", which is what this comment once claimed. It depends on the class of
         # mount involved: an NFS client holds the rename until it sends the RPC, so on the filesystems
         # that refuse the flush the exposure is seconds rather than instants. The trade stands anyway --
         # a loud recoverable failure beats a silent one whatever its probability -- but it does not rest
@@ -673,7 +673,7 @@ def _validated_batch_metadata(
     is a real file on disk that this command is pointed at precisely when the directory is already
     in a bad state. ``[]``, ``null``, or a ``signal`` that is a string all decode cleanly and then
     fail at ``.get`` with an ``AttributeError`` -- a traceback where the docstring, the CLI help
-    and the user guide all promise a refusal naming the file. Found in review.
+    and the user guide all promise a refusal naming the file.
 
     Every field the rebuild goes on to touch is checked here, including the nested ones:
     :func:`_record_batch_in_index` indexes into each injection and each output, so validating only
@@ -744,7 +744,7 @@ def _validated_batch_metadata(
         # every present key has to be a string. An earlier version restated the rule as
         # `path is not None`, which is a different condition: an explicit `"path": null` is present,
         # so the builder took it, and the rebuilt index carried `frames: [null]` -- which
-        # `gwmock find-signal --id` then cannot join into its output. Found in review. Whatever the
+        # `gwmock find-signal --id` then cannot join into its output. Whatever the
         # builder includes, this validates; the two conditions are now the same sentence.
         if "path" in output and not isinstance(output["path"], str):
             refuse(f"'outputs[{position}].path'", output["path"], "a string")

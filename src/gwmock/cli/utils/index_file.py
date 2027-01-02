@@ -104,7 +104,7 @@ def _exclusive_index_lock(index_file: Path) -> Iterator[None]:
         Nothing. The lock is held for the duration of the block.
     """
     # No `# pragma: no cover` any more, and that is the point: this branch broke three times in one
-    # day while it was excluded, each time caught by a reviewer reading rather than by a failure.
+    # day while it was excluded, and no test failed.
     # `tests/cli/test_signal_index_without_locking.py` makes it reachable by setting `fcntl` to
     # `None`, and tripwires `os.fchmod` and `os.fchown` so a return of those two names to this path
     # fails a test. It does **not** simulate Windows -- nothing here does, and the real differences
@@ -645,8 +645,8 @@ def _fsync_directory(directory: Path) -> _DirectoryFlush:
 
     POSIX only, and deliberately not emulated elsewhere. Windows cannot open a directory with
     ``os.open``, and the equivalent there would be a ``FlushFileBuffers`` call through ``ctypes`` on a
-    handle obtained with ``CreateFileW`` -- code no host in this project can execute. A reviewer
-    proposed exactly that; it is left out, because untested platform code that looks like protection
+    handle obtained with ``CreateFileW`` -- code no host in this project can execute.
+    It is left out, because untested platform code that looks like protection
     is worse than a documented gap. NTFS journals metadata, so the exposure there is smaller in any
     case.
 

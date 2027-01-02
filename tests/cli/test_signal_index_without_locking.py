@@ -18,8 +18,8 @@ break a write that succeeded before locking existed, on exactly the shared files
 was aimed at.
 
 **Both were unreachable from the test suite, and it showed.** The ``fcntl is None`` branch broke
-three times in a single day, each time while something else was being fixed, and each time it was
-caught by a reviewer reading the diff rather than by anything failing:
+three times in a single day, each time while something else was being fixed, and each time
+no test failed:
 
 1. ``os.fchmod`` -- Unix-only, so the second write failed.
 2. the digest re-read.
@@ -78,19 +78,18 @@ def _reset_the_once_only_warning() -> None:
 def _without_fcntl(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove ``fcntl`` so the unlocked branch runs. **A tripwire, not a platform.**
 
-    Two rounds of review went into getting this docstring honest, and both rounds caught it claiming
-    more than it does.
+    Two stronger claims about it would be false.
 
-    Round 1 killed "any Unix-only call on this branch now raises the ``AttributeError`` it would
+    It does not show that "any Unix-only call on this branch now raises the ``AttributeError`` it would
     raise there" -- deleting names is not a platform, and worse, ``os.fchmod``/``os.fchown`` are
     *off-path*: breakage 1's own fix replaced ``fchmod`` with ``os.chmod``, so the deletions guard
     names nothing executes.
 
-    Round 2 then killed my replacement claim. I had made ``os.chmod`` reject a descriptor "as Windows
-    does" -- but ``PATH_HAVE_FCHMOD`` is forced to 1 for ``MS_WINDOWS`` in CPython's
+    Nor would it be right to make ``os.chmod`` reject a descriptor "as Windows
+    does": ``PATH_HAVE_FCHMOD`` is forced to 1 for ``MS_WINDOWS`` in CPython's
     ``posixmodule.c``, so ``os.chmod(fd, mode)`` *succeeds* on Windows for every interpreter this
-    project supports. That guard would have failed a refactor which is correct on the platform it
-    claimed to model. Verified against CPython source, not against either reviewer's assertion.
+    project supports. Such a guard would fail a refactor which is correct on the platform it
+    claims to model. Verified against CPython source.
 
     So this fixture does exactly one thing: it makes the ``fcntl is None`` branch reachable. The
     tripwires on ``fchmod``/``fchown`` stay because those names really are absent on Windows, and
@@ -179,7 +178,7 @@ def test_the_warning_is_once_per_process_not_once_per_directory(
 ) -> None:
     """Two directories in one process still warn once, which the previous test cannot show.
 
-    A reviewer named the gap precisely: the test above gives each scenario one directory and one call
+    The test above gives each scenario one directory and one call
     site, so a regression that keyed the cache per-directory -- or per-call-site, which a real run
     updating both the signal and metadata indexes would hit -- would warn twice in production and
     still pass. Two directories in a single test is what distinguishes "once per process" from "once

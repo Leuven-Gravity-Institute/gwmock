@@ -515,7 +515,7 @@ class AdapterOrchestrator(SegmentGeneration, NoiseGeneration, DutyCycleOutput, S
         # than relying on which way the rounding happens to fall.
         batched = str(getattr(signal_config, "execution", "per-event")) == "batched"
         if waveform_backend_name is None and batched:
-            # Not eager: a reviewer showed that instantiating ripple here breaks every caller that
+            # Not eager: instantiating ripple here breaks every caller that
             # only wants to *construct* an orchestrator without the [jax] extra -- config
             # validation, stubbed placement, the tests that pass waveform_backend=None -- and worse,
             # it masks a real configuration error behind "rippleGW is not installed".
@@ -530,9 +530,9 @@ class AdapterOrchestrator(SegmentGeneration, NoiseGeneration, DutyCycleOutput, S
                 waveform_backend_name = "ripple"
                 substituted = "ripple"
             except ImportError:
-                # Construction still succeeds -- one reviewer showed that raising here breaks config
+                # Construction still succeeds -- raising here breaks config
                 # validation, stubbed placement and every caller that only builds an orchestrator.
-                # But it must not proceed silently either: another reviewer then showed that a
+                # But it must not proceed silently either: a
                 # LAL-backed adapter answers placement, skips an event ripple would still be
                 # producing, and advances `population_index` -- and because the batched path returns
                 # early on an empty batch, generation never runs and the install error never

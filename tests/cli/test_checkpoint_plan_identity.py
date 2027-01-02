@@ -101,7 +101,7 @@ class TestTheGuardItself:
 class TestTheFingerprintIsTheRunNotTheConfigFile:
     """The config hash alone is not run identity, and treating it as one leaves the bug reachable.
 
-    Found in review after the first version of this fix shipped the narrower identity: the same
+    The first version of this fix had the narrower identity: the same
     config file with a different ``--output-dir`` hashes identically, so the checkpoint is accepted
     and its batches skipped -- measured at 2 frames where a clean run writes 3.
     """
@@ -275,8 +275,8 @@ def test_ignore_checkpoint_gets_past_the_refusal(tmp_path):
     """The refusal must have a way out that is not "delete the file by hand".
 
     Without one it is a dead end for anything that cannot answer a prompt: an automated campaign
-    that knows the checkpoint is stale would fail on it with no forward path. Raised in review, and
-    the reason the default stays a refusal rather than a warning -- the escape is explicit, so
+    that knows the checkpoint is stale would fail on it with no forward path. It is
+    also why the default stays a refusal rather than a warning -- the escape is explicit, so
     nothing is skipped by accident.
     """
     pytest.importorskip("ripplegw", reason="ripplegw not installed")

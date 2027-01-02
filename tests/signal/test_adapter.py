@@ -669,7 +669,7 @@ class TailQueryingBackend:
 class TestPostCoalescenceDurationThroughTheAdapter:
     """The tail query's own parameter handling, which generation's tests do not cover.
 
-    Both cases were named by a reviewer as residual risk after the round-2 fixes: the query is the
+    The query is the
     thing that decides *placement*, so if it and generation disagree about what reaches the
     backend, the number describes a waveform the run will not produce.
     """
