@@ -103,7 +103,7 @@ def test_the_output_matches_its_stored_reference(entry: MatrixEntry, completed_r
     )
 
     if relaxed_because:
-        # Emitted *before* the assertion, which is where a reviewer found it did not belong.
+        # Emitted *before* the assertion, and not after it.
         # Printed afterwards, the one run that most needs to say "this was held to a bound 100x
         # looser than the rest of the suite" -- the one where even that bound failed -- was the
         # single run that said nothing, because the assertion left the function first. The note

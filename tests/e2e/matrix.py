@@ -30,8 +30,7 @@ class MatrixEntry:
         label: Path-derived example label, exactly as ``gwmock config --get`` takes it.
         covers: The code path this entry exercises. Written as a claim that can be checked
             against the code, not as a restatement of the label. The entry is run, but nothing
-            asserts that the run *reaches* the named path -- that much is still a human claim,
-            kept honest by review.
+            asserts that the run *reaches* the named path -- that much is still a human claim.
         requires: Import names that must be present for this entry to run, if any. An entry
             whose dependency is missing is skipped rather than failed.
         lal_waveform: Whether this entry's samples come from a LALSimulation waveform measured
